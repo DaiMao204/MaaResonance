@@ -172,6 +172,30 @@ def parse_account_uid(texts: list[str]) -> str | None:
     return next(iter(digits)) if len(digits) == 1 else None
 
 
+MAIN_MAP_UID_MIN_CONFIDENT_SCORE: float = 0.95
+
+
+def should_confirm_uid_via_drawer(
+    parsed_uid: str | None,
+    *,
+    has_local_account: bool,
+    min_digit_score: float | None = None,
+    expected_uid: str = "",
+) -> bool:
+    """Return True when tiny main-map UID OCR should be confirmed via the large-font avatar drawer."""
+    uid = str(parsed_uid or "").strip()
+    if not uid:
+        return True
+    expected = str(expected_uid or "").strip()
+    if expected and uid != expected:
+        return True
+    if not has_local_account:
+        return True
+    if min_digit_score is not None and float(min_digit_score) < MAIN_MAP_UID_MIN_CONFIDENT_SCORE:
+        return True
+    return False
+
+
 def parse_cargo_capacity(texts: list[str]) -> int | None:
     """Parse max cargo capacity from OCR texts such as 13/545 or 011096."""
     slash_candidates: list[int] = []

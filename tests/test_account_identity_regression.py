@@ -202,6 +202,65 @@ class AccountIdentityRegressionTest(unittest.TestCase):
             self.assertEqual(pipeline[name]["next"], "ManualTwoCityBusinessAccountIdentityDispatch")
             self.assertEqual(pipeline[name]["on_error"][0], "ManualTwoCityBusinessAccountIdentityFailedStop")
 
+    def test_emulator_blurry_uid_falls_back_to_avatar_drawer(self) -> None:
+        fake_ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+
+        # A. 模拟器主界面小字读成 UD:8020083699 -> 自动进头像抽屉核验为 8820083699
+        blurry_entries = [{"box": [123, 706, 74, 9], "score": 0.905623, "text": "UD:8020083699"}]
+        blurry_argv = types.SimpleNamespace(reco_detail={"all": blurry_entries, "filtered": blurry_entries, "best": blurry_entries[0]})
+        with (
+            patch.object(trade, "_read_uid_via_avatar_drawer", return_value="8820083699") as drawer,
+            patch.object(trade, "_load_account_config", return_value=self.account("8820083699")) as load,
+        ):
+            self.assertTrue(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(fake_ctx, blurry_argv))
+        drawer.assert_called_once_with(fake_ctx, "TradeUidDrawer")
+        load.assert_called_once_with("8820083699")
+        self.assertEqual(self.state["account_identity_uid"], "8820083699")
+        self.assertTrue(self.state["account_identity_confirmed"])
+
+        # B. 即使前缀恰好认成 UID: 且本地误存了错号 8020083699，低置信度仍触发抽屉纠偏
+        self.state["account_identity_confirmed"] = False
+        self.state["account_identity_uid"] = ""
+        low_score_entries = [{"box": [123, 706, 74, 9], "score": 0.908, "text": "UID:8020083699"}]
+        low_score_argv = types.SimpleNamespace(reco_detail={"all": low_score_entries, "filtered": low_score_entries, "best": low_score_entries[0]})
+        with (
+            patch.object(trade, "_read_uid_via_avatar_drawer", return_value="8820083699") as drawer_b,
+            patch.object(trade, "_load_account_config", side_effect=lambda u: self.account(u)),
+        ):
+            self.assertTrue(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(fake_ctx, low_score_argv))
+        drawer_b.assert_called_once_with(fake_ctx, "TradeUidDrawer")
+        self.assertEqual(self.state["account_identity_uid"], "8820083699")
+
+        # C. PC 端高置信度且本地已有配置 -> 不触发头像抽屉，保持零额外点击快读
+        pc_entries = [
+            {"box": [125, 706, 24, 7], "score": 0.657, "text": "WID:"},
+            {"box": [145, 706, 49, 7], "score": 0.988, "text": "8820083699"},
+        ]
+        pc_argv = types.SimpleNamespace(reco_detail={"all": pc_entries, "filtered": pc_entries, "best": pc_entries[0]})
+        with (
+            patch.object(trade, "_read_uid_via_avatar_drawer") as drawer_c,
+            patch.object(trade, "_load_account_config", return_value=self.account("8820083699")),
+        ):
+            self.assertTrue(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(fake_ctx, pc_argv))
+        drawer_c.assert_not_called()
+
+        # D. ProfileUidReadAction 在已确认 8820083699 后若遇到主界面糊字，同样通过抽屉确认并保存正确账号
+        with (
+            patch.object(trade, "_read_uid_via_avatar_drawer", return_value="8820083699") as drawer_d,
+            patch.object(trade, "_load_account_config", return_value=self.account("8820083699")),
+        ):
+            self.assertTrue(trade.ProfileUidReadAction().run(fake_ctx, blurry_argv))
+        drawer_d.assert_called_once_with(fake_ctx, "ProfileUidDrawer")
+        self.assertEqual(self.save_profile.call_args.args[0]["uid"], "8820083699")
+
+        # E. 若抽屉同样读取失败，安全中止且不写入配置
+        self.state["account_identity_confirmed"] = False
+        self.save_profile.reset_mock()
+        with patch.object(trade, "_read_uid_via_avatar_drawer", return_value=""):
+            self.assertFalse(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(fake_ctx, blurry_argv))
+        self.assertTrue(self.state["account_identity_failed"])
+        self.save_profile.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
