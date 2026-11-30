@@ -1,0 +1,97 @@
+"""Interpret the Windows client's launch screens before permitting input."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Any
+
+from maa_resonance.logic.wake_up import WAKEUP_POPUP_SAFE_POINT, is_login_auth_blocker, is_title_start_screen
+
+
+@dataclass(frozen=True)
+class LaunchScreen:
+    kind: str
+    point: tuple[int, int] | None = None
+    stage: str = ""
+    progress: tuple[float, int, float] = (-1.0, -1, -1.0)  # percent, completed files, downloaded bytes
+
+
+_GLYPHS = str.maketrans("資載確認進遊戲碼號帳戶錄實驗證機掃擊點經螢觸區關閉獲勵簽維檔檢準裝緩強製開離訊獎處",
+                       "资载确认进游戏码号账户录实验证机扫击点经屏触区关闭获励签维档检准装缓强制开离讯奖处")
+_AUTH = re.compile(r"密码|短信|验证码|实名|手机号|身份证|(?:账号|帐号|账户|帐户|手机|扫码|密码|微信|QQ)(?:登录|登入)|^(?:登录|登入)$", re.I)
+_MANUAL = re.compile(r"客户端版本过低|下载最新客户端|前往(?:官网|应用商店)|清除.*(?:下载|缓存)|清空.*缓存|"
+                     r"退出游戏|系统即将退出|自行重启|(?:下载|安装|校验|连接服务器|请求服务器)失败|校验不通过|"
+                     r"网络不可用|边下边玩|完整资源版|下载将消耗流量")
+_DOWNLOAD_PROMPT = re.compile(r"^(?:需要下载(?:资源包?|更新)|下载资源包)(?:$|[（(，,:：]|共|\d)")
+_EXIT = re.compile(r"(?:请)?(?:触碰|点击|轻触)空白(?:区域|处|位置)?(?:退出|关闭)[。！!]?")
+_NEWS = {"资讯", "咨询", "公告", "更新公告", "活动公告", "维护公告", "ANNOUNCEMENT"}
+_REWARD = re.compile(r"月卡(?:每日|奖励)|每日签到|签到奖励|生日(?:祝福|贺礼|快乐)|获得物品")
+_STAGES = {
+    "正在检测更新": "check", "获取版本信息": "version", "准备下载更新": "prepare",
+    "下载资源": "download", "正在下载": "download", "下载进度": "download", "安装资源": "install",
+    "资源解压": "install", "校验文件完整性": "verify", "文件完整性校验": "verify",
+    "加载配置": "configure", "初始化": "initialize",
+}
+_PERCENT = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)%")
+_FILES = re.compile(r"(?<![\d.])(\d+)\s*/\s*(\d+)(?![\d.])")
+_SIZES = re.compile(r"(\d+(?:\.\d+)?)\s*([KMGT]?B)\s*/\s*(\d+(?:\.\d+)?)\s*([KMGT]?B)", re.I)
+
+
+def _update_progress(texts: list[str]) -> LaunchScreen | None:
+    # The client can show just "(percent) files/total (bytes/total) speed/s",
+    # with separate OCR boxes for each field and no "downloading" label.
+    line = " ".join(texts)
+    percent = _PERCENT.search(line)
+    files = _FILES.search(line)
+    sizes = _SIZES.search(line)
+    stage = next((stage for label, stage in _STAGES.items() if any(t.startswith(label) for t in texts)), "")
+    if not stage:
+        if not sizes or not (percent or files):
+            return None
+        stage = "download"
+    value = float(percent[1]) if percent and float(percent[1]) <= 100 else -1.0
+    count = int(files[1]) if files and int(files[1]) <= int(files[2]) else -1
+    size = -1.0
+    if sizes:
+        units = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+        size = float(sizes[1]) * units[sizes[2].upper()]
+    return LaunchScreen("progress", stage=stage, progress=(value, count, size))
+
+
+def classify_launch_screen(entries: list[dict[str, Any]]) -> LaunchScreen:
+    items = [(re.sub(r"\s+", "", e["text"]).translate(_GLYPHS), (round(e["center_x"]), round(e["center_y"])))
+             for e in entries]
+    texts = [text for text, _ in items]
+    if is_login_auth_blocker(entries) or any(_AUTH.search(text) for text in texts):
+        return LaunchScreen("auth")
+    if any(_MANUAL.search(text) for text in texts):
+        return LaunchScreen("manual")
+    if any(_DOWNLOAD_PROMPT.match(text) for text in texts):
+        for text, (x, y) in items:
+            if text in ("确认", "确定") and 320 <= x < 960 and 440 <= y < 570:
+                return LaunchScreen("download", (x, y))
+        return LaunchScreen("wait")
+
+    headers = {text.upper() for text, (x, y) in items if 120 <= x <= 1060 and 35 <= y <= 300}
+    news = not _NEWS.isdisjoint(headers)
+    reward = any(_REWARD.fullmatch(t) or t in ("月卡每日领取", "每日签到奖励", "月卡每日奖励") for t in headers)
+    has_exit_hint = any(_EXIT.fullmatch(text) and 190 <= x <= 1090 and 510 <= y < 720 for text, (x, y) in items)
+    if news or reward:
+        kind = "notice" if news else "reward"
+        for text, (x, y) in items:
+            if text in ("关闭", "×", "X", "x") and 900 <= x <= 1235 and 30 <= y <= 235:
+                return LaunchScreen(kind, (x, y))
+        if has_exit_hint:
+            return LaunchScreen(kind, WAKEUP_POPUP_SAFE_POINT)
+        # A lone "公告" may also be a navigation icon on the title screen.
+        if reward or len(headers & _NEWS) >= 2 or headers & {"更新公告", "活动公告", "维护公告", "ANNOUNCEMENT"}:
+            return LaunchScreen("wait")
+
+    if has_exit_hint or any(t in ("确认", "确定", "取消", "同意", "拒绝", "关闭") for t in texts):
+        return LaunchScreen("wait")
+    if any(t.startswith(("列车调度指令传输中", "正在环境中生成", "正在为列车内的乘客")) for t in texts):
+        return LaunchScreen("wait")
+    for text, (x, y) in items:
+        if 250 <= x < 1030 and 430 <= y < 680 and "进入游戏" in text and is_title_start_screen([{"text": text}]):
+            return LaunchScreen("title", (x, y))
+    return _update_progress(texts) or LaunchScreen("observe")

@@ -63,7 +63,8 @@ class PcLaunchRecoveryTest(unittest.TestCase):
                     ok, clicks, events, _, _ = self.replay(frames)
                     self.assertFalse(ok)
                     self.assertEqual(clicks, expected_points)
-                    self.assertEqual(events, ["pc_launch_game_manual_login"])
+                    self.assertEqual(events, (["pc_launch_game_clicked_title"] if expected_points else [])
+                                     + ["pc_launch_game_manual_login"])
 
     def test_only_matching_title_and_download_buttons_get_guarded_clicks(self):
         dialog = Frame([label("需要下载资源包", 522, 310), label("确定", 642, 479)])
@@ -105,6 +106,77 @@ class PcLaunchRecoveryTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(clicks, [])
 
+    def test_update_advances_over_initial_timeout_then_enters_lobby(self):
+        dialog = Frame([label("需要下載更新（共23.2MB）"), label("確認", 642, 479)])
+        early = Frame([label("(12.3%)333/910(5.7MB/23.2MB)0.6MB/s")])
+        later = Frame([label("(14.3%)355/910(6.2MB/23.2MB)0.8MB/s")])
+        verify = Frame([label("校驗文件完整性...")])
+        install = Frame([label("安裝資源")])
+        title = Frame([label("下载已经完成，点击任意位置进入游戏", 638, 557)])
+        notice = Frame([label("公告", 500, 95), label("资讯", 300, 95), label("触碰空白区域退出", 640, 655)])
+        reward = Frame([label("月卡每日领取", 630, 208), label("点击空白处关闭", 640, 650)])
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        frames = [dialog] + [early]*110 + [later]*110 + [verify]*110 + [install]*110 + [title, notice, reward, lobby]
+        ok, clicks, events, *_ = self.replay(frames)
+        self.assertTrue(ok)
+        self.assertEqual(clicks, [(642, 479), (638, 557), (40, 360), (40, 360)])
+        for item in ("download", "notice", "title", "reward"):
+            self.assertIn("pc_launch_game_clicked_" + item, events)
+
+    def test_stalled_percent_files_and_bytes_never_extend_wait_for_speed_or_animated_dots(self):
+        frames = [Frame([label(f"(10%)20/120(5MB/50MB){speed}KB/s")]) for speed in range(1, 201)]
+        ok, clicks, events, captures, _ = self.replay(frames)
+        self.assertFalse(ok)
+        self.assertEqual(clicks, [])
+        self.assertIn("pc_launch_game_update_timeout", events)
+        self.assertEqual(captures, 150)
+        dots = [Frame([label("校验文件完整性" + "."*(i%3+1))]) for i in range(200)]
+        self.assertEqual(self.replay(dots)[3], 150)
+
+    def test_new_progress_is_bounded_by_the_whole_session_limit(self):
+        frames = [Frame([label(f"(10%){i}/9999(1MB/100MB)20KB/s")]) for i in range(1900)]
+        ok, clicks, events, captures, _ = self.replay(frames)
+        self.assertFalse(ok)
+        self.assertEqual(clicks, [])
+        self.assertEqual(captures, 1800)
+        self.assertIn("pc_launch_game_update_timeout", events)
+
+    def test_manual_update_prompts_precede_any_background_button_or_lobby(self):
+        for text in ("客户端版本过低，请下载最新客户端", "是否清除当前下载内容？", "取消下载，即将退出游戏",
+                     "下载失败，是否重试？", "文件校验不通过，下载重试？"):
+            with self.subTest(text=text):
+                page = Frame([label(text), label("需要下载更新（共12MB）"), label("确认", 640, 480),
+                              label("点击屏幕进入游戏")], ready_node="StateRecoveryMainMapReadyByOcr")
+                self.assertEqual(self.replay([page])[:3], (False, [], ["pc_launch_game_manual_update"]))
+
+    def test_announcement_requires_a_heading_and_a_separate_dismiss_control(self):
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        close = label("关闭", 1090, 98)
+        header = label("更新公告", 600, 105)
+        ok, clicks, *_ = self.replay([Frame([close, header]), lobby])
+        self.assertTrue(ok)
+        self.assertEqual(clicks, [(1090, 98)])
+        for content in ([close], [label("更新公告", 600, 460), close],
+                        [header, label("关闭", 622, 385)], [header, label("触碰空白区域退出", 600, 350)]):
+            with self.subTest(content=content):
+                self.assertEqual(self.replay([Frame(content)])[0:2], (False, []))
+
+    def test_visible_lobby_must_stay_uncovered_across_the_delayed_calendar(self):
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        calendar = Frame([label("每日签到奖励", 436, 100), label("本月累计签到", 687, 91),
+                          label("今日奖励", 891, 493), label("触碰空白区域退出", 655, 682)],
+                         ready_node=lobby.ready_node)
+        loading = Frame([label("正在环境中生成貓毛"), label("点击屏幕进入游戏")])
+        frames = [lobby, calendar, loading, lobby, Frame(black=True), lobby, lobby]
+        ok, clicks, events, captures, _ = self.replay(frames)
+        self.assertTrue(ok)
+        self.assertEqual(clicks, [(40, 360)])
+        self.assertEqual(events, ["pc_launch_game_clicked_reward"])
+        self.assertEqual(captures, 7)
+        # A readable blank-area prompt without a known heading still obscures the lobby.
+        unidentified = Frame([label("触碰空白区域退出", 655, 682)], ready_node=lobby.ready_node)
+        self.assertEqual(self.replay([lobby, unidentified])[:2], (False, []))
+
     def test_lobby_travel_and_fight_are_accepted_without_input(self):
         for node in ("StateRecoveryMainMapReadyByOcr", "StateRecoveryMainMapReadyByTemplate",
                      "LaunchGameAlreadyRunningTravelEvent", "LaunchGameAlreadyRunningTravelHud",
@@ -117,6 +189,6 @@ class PcLaunchRecoveryTest(unittest.TestCase):
     def test_cold_start_waits_through_missing_and_black_frames_but_rejects_wrong_ratio(self):
         black = Frame(black=True)
         lobby = Frame(ready_node="StateRecoveryMainMapReadyByTemplate")
-        self.assertEqual(self.replay([None, black, black, None, black, black, lobby]), (True, [], [], 7, 1))
+        self.assertEqual(self.replay([None, black, black, None, black, black, lobby]), (True, [], [], 8, 2))
         self.assertEqual(self.replay([black]), (False, [], ["pc_launch_game_frame_failed"], 60, 0))
         self.assertEqual(self.replay([Frame(shape=(720, 1333))]), (False, [], ["pc_launch_game_frame_failed"], 1, 0))
