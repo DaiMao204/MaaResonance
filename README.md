@@ -1,5 +1,9 @@
 <!-- markdownlint-disable MD033 MD041 -->
 
+<p align="center">
+  <img alt="MaaResonance 项目图标" src="./assets/branding/project-icon.png" width="256" height="256" />
+</p>
+
 <div align="center">
 
 # MaaResonance
