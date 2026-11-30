@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "SecurityAgency",
-            "label": "铁安局自动作战（悬赏 / 驱逐）",
+            "label": "铁安局自动作战",
             "entry": "SecurityAgencyLoop",
-            "description": "默认执行「每日悬赏」：从列车大厅经「作战终端 -> 铁安局 -> 悬赏任务」全城扫描并优先刷取掉「赴命奖章 + 自观测胶卷」的强敌悬赏（可按星级、城市与敌方等级筛选，战后自动逮捕可逮捕囚犯）；也可切换为新号开荒用的「远程清驱逐 100%」或「本地刷声望」。",
+            "description": "默认从列车大厅进入「作战终端」的「铁安局」，完成奖励中带有赴命奖章的强敌悬赏。也可远程刷各城驱逐进度，或在本地铁安局提升城市声望。",
             "group": [
                 "daily",
                 "combat"
@@ -31,13 +31,13 @@
     "option": {
         "SecurityRunMode": {
             "type": "select",
-            "label": "运行模式",
-            "description": "老号日常选「每日悬赏」；新号清首通或开远程选「驱逐任务」对应模式。",
+            "label": "作战模式",
+            "description": "日常刷奖励选「每日悬赏」。要解锁远程驱逐，可先在本地铁安局提升城市声望，再远程刷各城驱逐进度。",
             "default_case": "DailyBounty",
             "cases": [
                 {
                     "name": "DailyBounty",
-                    "label": "每日悬赏（日常推荐，默认仅打强敌）",
+                    "label": "每日悬赏",
                     "option": [
                         "SecurityBountyFilter",
                         "SecurityBountyCities",
@@ -80,7 +80,7 @@
                 },
                 {
                     "name": "RemoteExpulsion",
-                    "label": "驱逐任务 · 远程全城清 100%（新号开荒）",
+                    "label": "远程驱逐（各城进度 100%）",
                     "pipeline_override": {
                         "SecurityAgencyOptRunMode": {
                             "attach": {
@@ -115,7 +115,7 @@
                 },
                 {
                     "name": "LocalReputation",
-                    "label": "驱逐任务 · 本地单城刷声望（新号解锁远程）",
+                    "label": "本地驱逐（单城声望）",
                     "option": [
                         "SecurityTargetReputationLevel",
                         "SecurityWhenAllProgressComplete"
@@ -156,13 +156,13 @@
         },
         "SecurityBountyFilter": {
             "type": "select",
-            "label": "悬赏筛选策略",
-            "description": "强敌悬赏会稳定掉落「赴命奖章 + 自观测胶卷」，普通悬赏（即使 4 星）不掉落，建议日常仅打强敌。",
+            "label": "悬赏目标",
+            "description": "默认只打奖励中带有赴命奖章的强敌悬赏，可获得赴命奖章和自观测胶卷。也可按星级选择普通悬赏。",
             "default_case": "BossOnly",
             "cases": [
                 {
                     "name": "BossOnly",
-                    "label": "仅打强敌（掉赴命奖章 + 自观测胶卷，推荐）",
+                    "label": "仅强敌悬赏",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyFilter": {
                             "attach": {
@@ -173,7 +173,7 @@
                 },
                 {
                     "name": "Boss45",
-                    "label": "仅打 4~5 星强敌（更省澄明度）",
+                    "label": "仅 4 至 5 星强敌悬赏",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyFilter": {
                             "attach": {
@@ -184,7 +184,7 @@
                 },
                 {
                     "name": "Star5Only",
-                    "label": "仅打 5 星悬赏（不论是否强敌）",
+                    "label": "所有 5 星悬赏",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyFilter": {
                             "attach": {
@@ -195,7 +195,7 @@
                 },
                 {
                     "name": "Star45All",
-                    "label": "打 4~5 星全部悬赏",
+                    "label": "所有 4 至 5 星悬赏",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyFilter": {
                             "attach": {
@@ -206,7 +206,7 @@
                 },
                 {
                     "name": "AllBounties",
-                    "label": "全清所有可用悬赏（1~5 星全打）",
+                    "label": "所有可用悬赏（1 至 5 星）",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyFilter": {
                             "attach": {
@@ -219,8 +219,8 @@
         },
         "SecurityBountyCities": {
             "type": "checkbox",
-            "label": "参与扫描的城市",
-            "description": "默认勾选全部 8 座城市；可按需求取消特定城市以节省体力或定向刷对应阵营装备箱。",
+            "label": "悬赏城市",
+            "description": "默认检查全部 8 座城市。只想刷部分城市或收集特定阵营的装备箱时，勾选对应城市。",
             "default_case": [
                 "city_01",
                 "city_02",
@@ -333,12 +333,12 @@
         "SecurityBountyMaxEnemyLevel": {
             "type": "select",
             "label": "悬赏敌方等级上限",
-            "description": "超出设定敌方等级的悬赏将自动跳过，不浪费体力。",
+            "description": "默认不限等级。设置上限后，敌方等级超过上限或无法确认等级的悬赏会跳过。",
             "default_case": "Unlimited",
             "cases": [
                 {
                     "name": "Unlimited",
-                    "label": "不限制（推荐）",
+                    "label": "不限等级",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyMaxLevel": {
                             "attach": {
@@ -349,7 +349,7 @@
                 },
                 {
                     "name": "Lv50",
-                    "label": "≤ 50 级",
+                    "label": "50 级及以下",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyMaxLevel": {
                             "attach": {
@@ -360,7 +360,7 @@
                 },
                 {
                     "name": "Lv60",
-                    "label": "≤ 60 级",
+                    "label": "60 级及以下",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyMaxLevel": {
                             "attach": {
@@ -371,7 +371,7 @@
                 },
                 {
                     "name": "Lv70",
-                    "label": "≤ 70 级",
+                    "label": "70 级及以下",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyMaxLevel": {
                             "attach": {
@@ -382,7 +382,7 @@
                 },
                 {
                     "name": "Lv80",
-                    "label": "≤ 80 级",
+                    "label": "80 级及以下",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyMaxLevel": {
                             "attach": {
@@ -395,12 +395,13 @@
         },
         "SecurityBountyMaxRuns": {
             "type": "select",
-            "label": "悬赏刷取次数上限",
+            "label": "悬赏场数上限",
+            "description": "默认打到符合条件的悬赏完成或澄明度不足。也可以指定本次最多完成多少场。",
             "default_case": "Unlimited",
             "cases": [
                 {
                     "name": "Unlimited",
-                    "label": "不限制（打完符合条件的悬赏或体力不足即止）",
+                    "label": "不限场数",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyRunMode": {
                             "attach": {
@@ -411,7 +412,7 @@
                 },
                 {
                     "name": "FixedCount",
-                    "label": "指定最多打几场",
+                    "label": "指定场数上限",
                     "option": [
                         "SecurityBountyRunCount"
                     ],
@@ -427,11 +428,12 @@
         },
         "SecurityBountyRunCount": {
             "type": "input",
-            "label": "指定悬赏场次",
+            "label": "本次最多完成的悬赏场数",
+            "description": "填写大于 0 的整数，默认 5 场。可打悬赏不足时提前结束。",
             "inputs": [
                 {
                     "name": "bounty_run_count",
-                    "label": "场次",
+                    "label": "场数",
                     "default": "5",
                     "pipeline_type": "int",
                     "verify": "^[1-9]\\d*$",
@@ -448,13 +450,13 @@
         },
         "SecurityBountyArrestMode": {
             "type": "select",
-            "label": "战后「可逮捕囚犯」处理",
-            "description": "遇到带可逮捕囚犯标识的悬赏胜利时，是否自动使用逮捕令；若无逮捕令或监狱已满会自动跳过。",
+            "label": "战后逮捕囚犯",
+            "description": "悬赏胜利后出现「可逮捕囚犯」时，默认尝试逮捕一次。没有逮捕令或监狱已满时跳过。",
             "default_case": "AutoOne",
             "cases": [
                 {
                     "name": "AutoOne",
-                    "label": "自动逮捕 1 次（默认，无逮捕令跳过）",
+                    "label": "尝试逮捕一次",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyArrest": {
                             "attach": {
@@ -465,7 +467,7 @@
                 },
                 {
                     "name": "AutoMax",
-                    "label": "自动拉满最多逮捕令",
+                    "label": "使用最多逮捕令",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyArrest": {
                             "attach": {
@@ -476,7 +478,7 @@
                 },
                 {
                     "name": "Skip",
-                    "label": "不逮捕（直接点下一步）",
+                    "label": "跳过逮捕",
                     "pipeline_override": {
                         "SecurityAgencyOptBountyArrest": {
                             "attach": {
@@ -490,7 +492,7 @@
         "SecurityReturnLobbyOnFinish": {
             "type": "switch",
             "label": "悬赏结束后返回列车大厅",
-            "description": "日常队列中建议开启，确保后续活动刷关/收尾任务正常衔接。",
+            "description": "开启后在悬赏结束时返回大厅，方便继续活动刷关或日常领奖。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -517,8 +519,8 @@
         },
         "SecurityAutoEnterTerminal": {
             "type": "switch",
-            "label": "自动从列车大厅进入作战终端",
-            "description": "开启后（全自动推荐），若停在列车大厅或作战终端界面，会自动点「作战终端 -> 铁安局」再开始运行；关闭则仅在当前铁安局界面内运行。",
+            "label": "从列车大厅进入铁安局",
+            "description": "开启后可从列车大厅或作战终端开始。关闭时，先手动打开要刷的铁安局页面。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -548,12 +550,12 @@
         "SecurityTargetReputationLevel": {
             "type": "select",
             "label": "目标城市声望等级",
-            "description": "在铁安局界面识别左下角「声望等级」，达到设定等级后自动停止刷取。",
+            "description": "本地驱逐达到所选城市声望等级后停止。默认目标是 1 级。",
             "default_case": "Level1",
             "cases": [
                 {
                     "name": "Level1",
-                    "label": "1 级（达到即停，推荐）",
+                    "label": "1 级",
                     "pipeline_override": {
                         "SecurityAgencyReputationStop": {
                             "custom_recognition_param": {
@@ -564,7 +566,7 @@
                 },
                 {
                     "name": "Level2",
-                    "label": "2 级（达到即停）",
+                    "label": "2 级",
                     "pipeline_override": {
                         "SecurityAgencyReputationStop": {
                             "custom_recognition_param": {
@@ -575,7 +577,7 @@
                 },
                 {
                     "name": "Level3",
-                    "label": "3 级（达到即停）",
+                    "label": "3 级",
                     "pipeline_override": {
                         "SecurityAgencyReputationStop": {
                             "custom_recognition_param": {
@@ -586,7 +588,7 @@
                 },
                 {
                     "name": "Level5",
-                    "label": "5 级（达到即停）",
+                    "label": "5 级",
                     "pipeline_override": {
                         "SecurityAgencyReputationStop": {
                             "custom_recognition_param": {
@@ -597,7 +599,7 @@
                 },
                 {
                     "name": "Unlimited",
-                    "label": "不限制（持续刷取到体力耗尽）",
+                    "label": "不限声望等级",
                     "pipeline_override": {
                         "SecurityAgencyReputationStop": {
                             "custom_recognition_param": {
@@ -610,13 +612,13 @@
         },
         "SecurityWhenAllProgressComplete": {
             "type": "select",
-            "label": "当所有关卡驱逐进度均达 100% 时",
-            "description": "当前关卡右上角驱逐进度达 100% 时会自动切换下方未满关卡；若所有关卡都已 100% 但声望未满，决定继续刷或停止。",
+            "label": "所有驱逐关卡达到 100% 后",
+            "description": "本地驱逐先刷进度未满的关卡。若所有关卡都到 100%，而城市声望尚未达到目标，可继续刷声望或结束任务。",
             "default_case": "ContinueForReputation",
             "cases": [
                 {
                     "name": "ContinueForReputation",
-                    "label": "继续刷当前关以累计声望（推荐）",
+                    "label": "继续刷当前关卡的声望",
                     "pipeline_override": {
                         "SecurityAgencySwitchTab": {
                             "custom_recognition_param": {
@@ -630,7 +632,7 @@
                 },
                 {
                     "name": "StopTask",
-                    "label": "全部 100% 后立即停止",
+                    "label": "结束任务",
                     "pipeline_override": {
                         "SecurityAgencySwitchTab": {
                             "custom_recognition_param": {
@@ -646,8 +648,8 @@
         },
         "SecurityUseClarityMedicine": {
             "type": "switch",
-            "label": "使用体力药/桦石",
-            "description": "开启后才会显示下方使用次数。每日悬赏关闭时若澄明度不足将安全返回大厅不卡死日常队列。",
+            "label": "使用体力药或桦石恢复澄明度",
+            "description": "默认关闭。开启后，请分别设置各类恢复道具的次数。次数均为 0 时不会使用任何道具或桦石。",
             "default_case": "No",
             "cases": [
                 {
@@ -683,13 +685,13 @@
         },
         "SecurityClarityLimits": {
             "type": "input",
-            "label": "铁安局体力药/桦石使用次数",
-            "description": "本轮任务每成功使用 1 次会扣减可用配额；-1 不限次，0 表示禁用该恢复手段。",
+            "label": "本次恢复澄明度的次数",
+            "description": "每种道具分别计数。填 0 停用，正数为最多使用次数。填 -1 时体力药不限次数，桦石每轮最多使用 8 次。",
             "inputs": [
                 {
                     "name": "lollipop_use_limit",
                     "label": "仙人掌能量棒棒糖使用次数",
-                    "description": "-1 为无限制，0 为不使用，正数为本轮可用次数。",
+                    "description": "填 0 停用，填正数限制本轮使用次数，填 -1 不限次数。",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|0|[1-9]\\d*)$",
@@ -698,7 +700,7 @@
                 {
                     "name": "roll_use_limit",
                     "label": "仙人掌跳跳卷使用次数",
-                    "description": "-1 为无限制，0 为不使用，正数为本轮可用次数。",
+                    "description": "填 0 停用，填正数限制本轮使用次数，填 -1 不限次数。",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|0|[1-9]\\d*)$",
@@ -707,7 +709,7 @@
                 {
                     "name": "candy_use_limit",
                     "label": "仙人掌能量跳糖使用次数",
-                    "description": "-1 为无限制，0 为不使用，正数为本轮可用次数。",
+                    "description": "填 0 停用，填正数限制本轮使用次数，填 -1 不限次数。",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|0|[1-9]\\d*)$",
@@ -715,8 +717,8 @@
                 },
                 {
                     "name": "huashi_use_limit",
-                    "label": "桦石使用次数（最高 8）",
-                    "description": "-1 为无限制，0 为不使用，1-8 为本轮可用次数。",
+                    "label": "桦石使用次数",
+                    "description": "填 0 停用，填 1 至 8 限制本轮使用次数。填 -1 时，本轮同样最多使用 8 次。",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|[0-8])$",
@@ -736,12 +738,13 @@
         },
         "SecurityFormationMode": {
             "type": "select",
-            "label": "编队自动选人",
+            "label": "编队方式",
+            "description": "默认沿用当前阵容。也可以按名单补空位或调整成员，剧情锁定的角色会保留。",
             "default_case": "Off",
             "cases": [
                 {
                     "name": "Off",
-                    "label": "不自动改编队（直接点开始作战）",
+                    "label": "沿用当前阵容，直接开战",
                     "pipeline_override": {
                         "SecurityAgencyFormationEmpty": {
                             "enabled": false
@@ -753,7 +756,7 @@
                 },
                 {
                     "name": "EmptyOnly",
-                    "label": "仅存在空位时补齐（保留现有/手动配队）",
+                    "label": "只补空位，保留已有角色",
                     "option": [
                         "SecurityFormationRoles"
                     ],
@@ -773,7 +776,7 @@
                 },
                 {
                     "name": "Strict",
-                    "label": "严格按名单自动编队",
+                    "label": "严格按名单编队",
                     "option": [
                         "SecurityFormationRoles"
                     ],
@@ -795,12 +798,12 @@
         },
         "SecurityFormationRoles": {
             "type": "input",
-            "label": "编队目标角色名单",
-            "description": "按优先级填写角色全名，逗号或顿号分隔；留空则保持当前阵容不调整。",
+            "label": "上阵角色名单",
+            "description": "按优先顺序填写角色全名，用逗号或顿号分隔。留空时沿用当前阵容。",
             "inputs": [
                 {
                     "name": "target_roles",
-                    "label": "目标名单",
+                    "label": "角色名单",
                     "default": "",
                     "pipeline_type": "string"
                 }
@@ -828,8 +831,8 @@
         },
         "SecurityPreferNativeAuto": {
             "type": "switch",
-            "label": "优先启用原生自动战斗",
-            "description": "开启后，支持原生自动的关卡将自动开启游戏原生自动并等待结束；关闭则改由手牌识别出牌。",
+            "label": "优先使用游戏自带的自动战斗",
+            "description": "开启后优先使用关卡自带的自动战斗。关卡禁用自动战斗或关闭此项时，由助手操作手牌。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -856,8 +859,8 @@
         },
         "SecurityLeaderSkill": {
             "type": "switch",
-            "label": "手牌接管时优先释放队长技",
-            "description": "开启后，手牌接管阶段将在队长得意技就绪时自动拖放释放。",
+            "label": "自动出牌时优先释放队长得意技",
+            "description": "由助手操作手牌时，队长得意技就绪后会优先打出。",
             "default_case": "Yes",
             "cases": [
                 {

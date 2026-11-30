@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "DailyRoutine",
-            "label": "自动日常（轻量整合）",
+            "label": "日常收菜与领奖",
             "entry": "DailyRoutineStart",
-            "description": "兼容整合入口：邮箱一键领取、派遣委托收菜与再次委托、好友名片支援奖励、限时活动自动签到（涵盖启程签到、开启箱庭签到等限时模板）、营收排行榜全部玩家点赞 3 次、导航手册「每日活跃」点数与 100~600 宝箱领取，以及环游手册（通行证）每日/每周任务与等级奖励领取。",
+            "description": "依次处理邮箱、派遣委托、好友名片支援、限时签到和营收排行榜点赞，最后领取「导航手册」和「环游手册」奖励。",
             "group": [
                 "daily"
             ],
@@ -31,8 +31,8 @@
     "option": {
         "DailyMailEnabled": {
             "type": "switch",
-            "label": "邮箱一键领取",
-            "description": "从左下角头像抽屉进入邮箱并点击右下角「一键领取」（不碰「删除已读」）。",
+            "label": "领取邮箱附件",
+            "description": "进入邮箱并点击「一键领取」，保留已读邮件。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -55,8 +55,8 @@
         },
         "DailyDispatchEnabled": {
             "type": "switch",
-            "label": "派遣委托收菜",
-            "description": "进入「委托」领取已完成委托奖励，可配置是否在委托报告弹窗点击「再次委托」。不会点击「立即完成」或「召回」。",
+            "label": "领取派遣委托奖励",
+            "description": "领取已完成的委托。可在下一项选择是否再次委托，进行中的委托会继续计时。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -82,8 +82,8 @@
         },
         "DailyDispatchReassign": {
             "type": "switch",
-            "label": "领取后自动再次委托",
-            "description": "开启则在「委托报告」弹窗点击「再次委托」一键续派；关闭则仅点击「关闭」。",
+            "label": "领取后再次委托",
+            "description": "在「委托报告」点击「再次委托」。关闭后仅领取奖励并关闭报告。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -110,8 +110,8 @@
         },
         "DailyFriendSupportEnabled": {
             "type": "switch",
-            "label": "好友名片支援金币奖励",
-            "description": "打开左下抽屉进入好友/名片界面，自动领取助战金币气泡（如 40K）。",
+            "label": "领取好友名片支援金币",
+            "description": "从个人头像进入「好友」的名片页面，领取支援金币。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -134,8 +134,8 @@
         },
         "DailyEventCheckinEnabled": {
             "type": "switch",
-            "label": "限时活动自动签到",
-            "description": "进入「活动 -> 限时活动」，自动扫描并领取所有「*签到」活动（涵盖启程签到横卡、开启箱庭签到等竖条与同类限时模板）。",
+            "label": "领取限时签到奖励",
+            "description": "在「活动」的「限时活动」中查找签到活动，领取当前可领的奖励，如「启程签到」和「开启箱庭签到」。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -158,8 +158,8 @@
         },
         "DailyRevenueLikeEnabled": {
             "type": "switch",
-            "label": "营收排行榜点赞 3 次",
-            "description": "进入营收排行榜并切换至「全部玩家」页签，依次点赞直至达到每日 3/3 上限。",
+            "label": "营收排行榜点赞",
+            "description": "进入营收排行榜的「全部玩家」页签，补足当天剩余的点赞次数，每天最多 3 次。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -182,8 +182,8 @@
         },
         "DailyActivityClaimEnabled": {
             "type": "switch",
-            "label": "每日活跃领奖与宝箱",
-            "description": "进入「导航手册 -> 每日活跃」，领取已完成任务活跃度并点击所有已点亮的 100~600 宝箱。",
+            "label": "领取每日活跃点数和宝箱",
+            "description": "在「导航手册」的「每日活跃」中领取已完成任务的点数，再领取已点亮的 100 至 600 点宝箱。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -206,8 +206,8 @@
         },
         "DailyBattlePassEnabled": {
             "type": "switch",
-            "label": "环游手册（通行证）领奖",
-            "description": "在日常末尾进入「环游手册」，遍历左侧各通行证分别领取「每日任务」「每周任务」及等级奖励（不会点击购买等级或进阶）。",
+            "label": "领取环游手册奖励",
+            "description": "逐个打开「环游手册」中的通行证，领取每日任务、每周任务和等级奖励。",
             "default_case": "Yes",
             "cases": [
                 {

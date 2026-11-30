@@ -124,7 +124,7 @@
         {
             "name": "PcLaunchGame",
             "label": "打开 PC 游戏（连接前）",
-            "description": "自动查找并打开《雷索纳斯》的 Windows 快捷方式，等待游戏窗口出现。也可在选项里指定 .lnk 文件。",
+            "description": "用 Windows 快捷方式打开游戏，等游戏窗口出现后再连接。游戏已经打开时直接连接现有窗口。",
             "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
             "resource": ["official"],
             "exec": "python",
@@ -139,11 +139,12 @@
         "PcGameShortcut": {
             "type": "input",
             "label": "游戏快捷方式",
+            "description": "默认在个人和公共桌面、开始菜单查找「雷索纳斯.lnk」。找不到时，可指定游戏快捷方式。",
             "inputs": [
                 {
                     "name": "path",
                     "label": "快捷方式路径（可留空）",
-                    "description": "留空自动查找。若未找到，请填写游戏 .lnk 文件的完整路径，例如 C:\\Users\\Public\\Desktop\\雷索纳斯.lnk。",
+                    "description": "填写游戏 .lnk 文件的完整路径，例如 C:\\Users\\Public\\Desktop\\雷索纳斯.lnk。",
                     "default": ""
                 }
             ]
@@ -300,7 +301,7 @@
         {
             "name": "daily-all-in-one",
             "label": "一键自动日常",
-            "description": "可勾选日常任务并调整顺序。默认依次唤醒、收菜与限时签到、商店采购、众志攻坚、限时活动刷关、糖霜记忆取景，最后领取活跃与通行证奖励。还可选开铁安局每日悬赏和自动跑商。",
+            "description": "勾选想做的日常，可调整先后顺序。默认进大厅后收菜、签到、逛商店，再打众志攻坚、刷限时活动、完成糖霜记忆取景，最后领取活跃和通行证奖励。铁安局每日悬赏和自动跑商可另行勾选。",
             "task": [
                 {
                     "name": "WakeUp",
@@ -366,8 +367,8 @@
         },
         {
             "name": "daily-routine",
-            "label": "自动日常（轻量整合）",
-            "description": "兼容整合入口：自动执行邮箱一键领取、派遣委托收菜与再次委托、好友名片支援金币、限时活动自动签到、营收排行榜全部玩家点赞 3 次、导航手册「每日活跃」点数与 100~600 宝箱领取，以及环游手册（通行证）每日/每周任务与等级奖励领取。",
+            "label": "日常收菜与领奖",
+            "description": "领取邮箱、派遣和好友支援奖励，再次派遣，完成限时签到，给营收排行榜补足当天的 3 次点赞。最后领「导航手册」的每日活跃点数和宝箱，以及「环游手册」的任务和等级奖励。",
             "task": [
                 {
                     "name": "DailyRoutine",
@@ -378,7 +379,7 @@
         {
             "name": "security-agency-bounty",
             "label": "铁安局每日悬赏",
-            "description": "每日自动扫描 8 座城市悬赏任务，默认仅刷带「赴命奖章 + 自观测胶卷」的强敌悬赏（5★→4★→3★ 优先级），遇「可逮捕囚犯」结算自动逮捕（无逮捕令跳过），完成后返回大厅。",
+            "description": "默认查看 8 座城市，只打奖励含赴命奖章和自观测胶卷的强敌悬赏，先打高星。战后遇到可逮捕的囚犯时尝试使用 1 张逮捕令，没有逮捕令就跳过。完成后返回大厅。",
             "task": [
                 {
                     "name": "SecurityAgency",
@@ -393,8 +394,8 @@
         },
         {
             "name": "security-agency-remote",
-            "label": "铁安局驱逐 · 远程清 100%（开荒）",
-            "description": "新号开荒用：从列车大厅进入「作战终端 -> 铁安局」，自动切换未满 100% 的驱逐关卡与左侧城市（含列表滚动与跳过未解锁城市），直至全部城市驱逐进度 100%。",
+            "label": "铁安局远程驱逐",
+            "description": "从列车大厅打开「作战终端」，进入铁安局。逐城挑战驱逐进度未满的关卡，跳过未解锁的城市，直到各座已解锁城市的进度都达到 100%。",
             "task": [
                 {
                     "name": "SecurityAgency",
@@ -408,8 +409,8 @@
         },
         {
             "name": "security-agency",
-            "label": "铁安局驱逐 · 本地刷声望（开荒）",
-            "description": "新号开荒用：停在单座城市的本地铁安局界面循环刷驱逐，当前关卡满 100% 后自动切下方关卡，默认达到左下角城市声望 1 级后停止（解锁远程刷取）。",
+            "label": "铁安局本地刷声望",
+            "description": "先打开要刷声望的城市铁安局。当前关卡的驱逐进度满 100% 后会换下一关。默认刷到城市声望 1 级，方便后续远程驱逐。",
             "task": [
                 {
                     "name": "SecurityAgency",
@@ -498,7 +499,7 @@
         {
             "name": "pc-launch-game",
             "label": "PC 启动游戏",
-            "description": "先通过 Windows 快捷方式打开游戏，再连接窗口并尝试进入主界面。找不到快捷方式时，可展开“打开 PC 游戏（连接前）”填写 .lnk 路径。",
+            "description": "从快捷方式打开游戏，处理启动提示并尝试进入大厅。已在行车或战斗时保留当前画面。找不到快捷方式时，展开「打开 PC 游戏（连接前）」填写 .lnk 文件路径。",
             "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
             "task": [
                 {"name": "__MXU_PRETASK__PcLaunchGame", "enabled": true},
@@ -508,7 +509,7 @@
         {
             "name": "pc-manual-business",
             "label": "PC 手动跑商（一轮）",
-            "description": "从已打开的国服 PC 客户端执行一轮往返，去程和回程均使用 0 本进货书。",
+            "description": "从已打开的国服 PC 客户端出发，在指定的两座城市间往返一次。去程和回程都不使用进货书。",
             "task": [
                 {
                     "name": "ManualTwoCityBusiness",
@@ -578,7 +579,7 @@
         {
             "name": "mainline-advance",
             "label": "主线自动推进（实验性）",
-            "description": "在安卓模拟器或已打开的国服 PC 客户端推进主线。PC 支持前台和两种后台模式，请保持 16:9 游戏窗口已还原。默认关闭体力药与桦石恢复，检测到作战失败时停止。",
+            "description": "先在游戏里追踪主线，再从车站大厅或城内开始。模拟器和三种 PC 模式都能用。PC 窗口保持 16:9 并还原。默认不使用体力药或桦石，战败即停止。",
             "task": [
                 {
                     "name": "MainlineAdvance",

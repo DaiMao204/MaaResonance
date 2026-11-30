@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "DailyPrep",
-            "label": "日常前置收菜",
+            "label": "日常收菜",
             "entry": "DailyPrepStart",
-            "description": "一键日常前置：邮箱一键领取、派遣委托收菜与再次委托、好友名片支援金币、限时活动自动签到（涵盖启程签到、开启箱庭签到等限时模板）、商城无垠补给周卡领取、营收排行榜全部玩家点赞 3 次。",
+            "description": "领取邮件、派遣委托和好友名片支援金币，检查限时签到与已购的「无垠补给」周卡，再给营收排行榜点赞。",
             "group": [
                 "daily"
             ],
@@ -30,8 +30,8 @@
     "option": {
         "DailyPrepMailEnabled": {
             "type": "switch",
-            "label": "邮箱一键领取",
-            "description": "进入邮箱点击右下角「一键领取」（不碰「删除已读」）。",
+            "label": "领取邮箱附件",
+            "description": "进入邮箱并点击「一键领取」，保留已读邮件。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -54,8 +54,8 @@
         },
         "DailyPrepDispatchEnabled": {
             "type": "switch",
-            "label": "派遣委托收菜",
-            "description": "先收菜再续派，打关期间同步计时。不会点击「立即完成」或「召回」。",
+            "label": "领取派遣委托奖励",
+            "description": "领取已完成的委托。可在下一项选择是否再次委托，进行中的委托会继续计时。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -81,8 +81,8 @@
         },
         "DailyPrepDispatchReassign": {
             "type": "switch",
-            "label": "领取后自动再次委托",
-            "description": "开启则在「委托报告」弹窗点击「再次委托」；关闭则仅点击「关闭」。",
+            "label": "领取后再次委托",
+            "description": "在「委托报告」点击「再次委托」。关闭后仅领取奖励并关闭报告。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -109,8 +109,8 @@
         },
         "DailyPrepFriendSupportEnabled": {
             "type": "switch",
-            "label": "好友名片支援金币奖励",
-            "description": "打开好友/名片界面并自动领取助战金币气泡（信用收支）。",
+            "label": "领取好友名片支援金币",
+            "description": "从个人头像进入「好友」的名片页面，领取支援金币。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -133,8 +133,8 @@
         },
         "DailyPrepEventCheckinEnabled": {
             "type": "switch",
-            "label": "限时活动自动签到",
-            "description": "进入「活动 -> 限时活动」，自动扫描并领取所有「*签到」活动（涵盖启程签到横卡、开启箱庭签到等竖条与同类限时模板）。",
+            "label": "领取限时签到奖励",
+            "description": "在「活动」的「限时活动」中查找签到活动，领取当前可领的奖励，如「启程签到」和「开启箱庭签到」。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -157,8 +157,8 @@
         },
         "DailyPrepEternalSupplyEnabled": {
             "type": "switch",
-            "label": "无垠补给每日领取（已购周卡）",
-            "description": "进入「商城 -> 无垠补给」，若已购买 7 日周卡且存在可领取项则自动点击橙色「领取」，未购买或已领完直接跳过。",
+            "label": "领取无垠补给周卡奖励",
+            "description": "在「商城」的「无垠补给」中领取已购 7 日周卡的当日补给。未购买或当日已领取时跳过。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -181,8 +181,8 @@
         },
         "DailyPrepRevenueLikeEnabled": {
             "type": "switch",
-            "label": "营收排行榜点赞 3 次",
-            "description": "进入营收排行榜并切换至「全部玩家」，点赞至每日 3/3 上限。",
+            "label": "营收排行榜点赞",
+            "description": "进入营收排行榜的「全部玩家」页签，补足当天剩余的点赞次数，每天最多 3 次。",
             "default_case": "Yes",
             "cases": [
                 {

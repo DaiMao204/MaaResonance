@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "DailyClaim",
-            "label": "日常收尾领奖",
+            "label": "领取活跃和通行证奖励",
             "entry": "DailyClaimStart",
-            "description": "一键日常末尾收尾：领取导航手册「每日活跃」点数与 100~600 宝箱，以及环游手册（通行证）每日/每周任务与等级奖励。",
+            "description": "领取「导航手册」的每日活跃点数和宝箱，再领取「环游手册」的每日、每周任务奖励及等级奖励。",
             "group": [
                 "daily"
             ],
@@ -26,8 +26,8 @@
     "option": {
         "DailyClaimActivityEnabled": {
             "type": "switch",
-            "label": "每日活跃领奖与宝箱",
-            "description": "进入「导航手册 -> 每日活跃」，领取已完成任务活跃度并点击所有已点亮的 100~600 宝箱。",
+            "label": "领取每日活跃点数和宝箱",
+            "description": "在「导航手册」的「每日活跃」中领取已完成任务的点数，再领取已点亮的 100 至 600 点宝箱。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -50,8 +50,8 @@
         },
         "DailyClaimBattlePassEnabled": {
             "type": "switch",
-            "label": "环游手册（通行证）领奖",
-            "description": "遍历左侧各通行证分别领取「每日任务」「每周任务」及等级奖励（不会点击购买等级或进阶）。",
+            "label": "领取环游手册奖励",
+            "description": "逐个打开「环游手册」中的通行证，领取每日任务、每周任务和等级奖励。",
             "default_case": "Yes",
             "cases": [
                 {

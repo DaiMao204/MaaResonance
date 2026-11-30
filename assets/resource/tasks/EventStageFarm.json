@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "EventStageFarm",
-            "label": "限时活动刷关（清澄明度）",
+            "label": "限时活动刷关",
             "entry": "EventStageFarmStart",
-            "description": "自动进入活动关卡（当前默认「箱庭内外 -> 破坏箱庭 -> 调查报告7」，也支持停在任意关卡详情页直接开刷），支持优先开启关卡原生自动连战、按次数/清完体力刷取及限次吃澄明度药剂。",
+            "description": "默认从「箱庭内外」进入「破坏箱庭」，挑战「调查报告7」。也可从已打开的关卡详情页开始。可刷到澄明度不足或打满指定次数，按需开启连战或限次恢复澄明度。",
             "group": [
                 "daily"
             ],
@@ -32,11 +32,12 @@
         "EventStageTarget": {
             "type": "select",
             "label": "活动刷关入口",
+            "description": "可自动进入「箱庭内外」的「破坏箱庭」，或直接挑战当前打开的关卡。",
             "default_case": "MiniscapeBreak",
             "cases": [
                 {
                     "name": "MiniscapeBreak",
-                    "label": "箱庭内外 · 破坏箱庭（推荐）",
+                    "label": "箱庭内外 · 破坏箱庭",
                     "option": [
                         "EventStageName"
                     ],
@@ -50,7 +51,7 @@
                 },
                 {
                     "name": "CurrentStageDetail",
-                    "label": "当前已打开的关卡详情页直接开刷",
+                    "label": "当前关卡详情页",
                     "pipeline_override": {
                         "EventStageFarmOptTarget": {
                             "attach": {
@@ -64,7 +65,7 @@
         "EventStageName": {
             "type": "input",
             "label": "目标关卡名称",
-            "description": "破坏箱庭内按关卡名称定位（默认「调查报告7」，滑到末尾选中后开刷）。",
+            "description": "填写「破坏箱庭」中的关卡名称。助手会在关卡列表中查找，默认目标为「调查报告7」。",
             "inputs": [
                 {
                     "name": "target_stage_name",
@@ -83,12 +84,13 @@
         },
         "EventStageRunMode": {
             "type": "select",
-            "label": "刷取停止条件",
+            "label": "刷关停止条件",
+            "description": "可在澄明度不足时结束，也可按指定次数结束。若允许恢复澄明度，仍受本轮体力药和桦石的次数上限限制。",
             "default_case": "UntilClarityExhausted",
             "cases": [
                 {
                     "name": "UntilClarityExhausted",
-                    "label": "清完当前澄明度（配合下方吃药开关）",
+                    "label": "刷到澄明度不足",
                     "pipeline_override": {
                         "EventStageFarmOptRunMode": {
                             "attach": {
@@ -115,7 +117,8 @@
         },
         "EventStageRunCount": {
             "type": "input",
-            "label": "指定刷取次数",
+            "label": "刷关次数",
+            "description": "选择「指定次数」时生效。填写大于 0 的整数，默认 3 次。",
             "inputs": [
                 {
                     "name": "run_count",
@@ -136,8 +139,8 @@
         },
         "EventStageUseNativeAutoRepeat": {
             "type": "switch",
-            "label": "优先开启关卡原生「自动战斗」连战",
-            "description": "清完体力模式下开启后，自动拨开详情页「自动战斗」实现 2 秒极速连战；指定次数模式会自动改走单次精准计数。",
+            "label": "优先使用关卡自动连战",
+            "description": "选择「刷到澄明度不足」时，优先打开关卡详情页的「自动战斗」，由游戏在「2秒后开始战斗」倒计时结束后继续挑战。选择「指定次数」时逐场开始并计数。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -164,8 +167,8 @@
         },
         "EventStageUseClarityMedicine": {
             "type": "switch",
-            "label": "澄明度不足时使用体力药/桦石",
-            "description": "关闭则体力不足自动取消并返回大厅，不影响后续日常队列；开启后才展开下方次数配额。",
+            "label": "澄明度不足时使用体力药或桦石",
+            "description": "开启后可分别设置使用次数。默认关闭，澄明度不足时会取消挑战并返回大厅，日常队列可继续运行。",
             "default_case": "No",
             "cases": [
                 {
@@ -201,8 +204,8 @@
         },
         "EventStageClarityLimits": {
             "type": "input",
-            "label": "活动刷关体力药/桦石使用次数",
-            "description": "0 表示禁用，正数为本轮可用次数。填写 -1 时体力药不限次，桦石每轮最多使用 8 次。",
+            "label": "体力药和桦石使用次数",
+            "description": "分别设置本轮上限。0 表示不使用，正数为最多使用次数。填 -1 时，体力药不限次数，桦石仍然最多用 8 次。",
             "inputs": [
                 {
                     "name": "lollipop_use_limit",
@@ -230,7 +233,7 @@
                 },
                 {
                     "name": "huashi_use_limit",
-                    "label": "桦石使用次数（最高 8）",
+                    "label": "桦石使用次数（最多 8 次）",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|[0-8])$",
@@ -250,12 +253,13 @@
         },
         "EventStageFormationMode": {
             "type": "select",
-            "label": "编队自动选人",
+            "label": "编队方式",
+            "description": "可沿用当前阵容、只补空位，或按角色名单重新编队。",
             "default_case": "Off",
             "cases": [
                 {
                     "name": "Off",
-                    "label": "不自动改编队（直接点开始作战）",
+                    "label": "沿用当前阵容，直接开战",
                     "pipeline_override": {
                         "EventStageFarmFormationEmpty": {
                             "enabled": false
@@ -267,7 +271,7 @@
                 },
                 {
                     "name": "EmptyOnly",
-                    "label": "仅存在空位时补齐",
+                    "label": "只补空位，保留已有角色",
                     "option": [
                         "EventStageFormationRoles"
                     ],
@@ -287,7 +291,7 @@
                 },
                 {
                     "name": "Strict",
-                    "label": "严格按名单自动编队",
+                    "label": "严格按名单编队",
                     "option": [
                         "EventStageFormationRoles"
                     ],
@@ -309,11 +313,12 @@
         },
         "EventStageFormationRoles": {
             "type": "input",
-            "label": "编队目标角色名单",
+            "label": "上阵角色名单",
+            "description": "按优先级填写角色全名，用逗号或顿号分隔。留空会保留当前阵容。",
             "inputs": [
                 {
                     "name": "target_roles",
-                    "label": "目标名单",
+                    "label": "角色优先级",
                     "default": "",
                     "pipeline_type": "string"
                 }
@@ -341,7 +346,8 @@
         },
         "EventStagePreferNativeAuto": {
             "type": "switch",
-            "label": "优先启用原生自动战斗",
+            "label": "优先使用游戏自带的自动战斗",
+            "description": "开启后，支持自动战斗的关卡由游戏出牌，助手等待战斗结束。关卡禁用自动战斗或关闭本项时，由助手出牌。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -368,7 +374,8 @@
         },
         "EventStageLeaderSkill": {
             "type": "switch",
-            "label": "手牌接管时优先释放队长技",
+            "label": "自动出牌时优先释放队长得意技",
+            "description": "助手出牌时，如果队长得意技已就绪，会先用得意技。",
             "default_case": "Yes",
             "cases": [
                 {

@@ -4,7 +4,7 @@
             "name": "MainlineAdvance",
             "label": "主线自动推进（实验性）",
             "entry": "MainlineAdvanceStart",
-            "description": "支持安卓模拟器和已打开的国服 PC 客户端。自动识别城内主线标记，进站或启程导航，并推进剧情、编队、战斗与结算。禁用原生自动的关卡使用快斩随机甩牌，识别到战败或无法确认页面时停止。制作类任务、非城市对话支线及高难战斗可能需要手动处理。",
+            "description": "先在模拟器或已打开的国服 PC 客户端追踪主线。助手会根据主线标记进城或启程，推进剧情、编队和战斗。关卡禁用自动战斗时会用快斩模式出牌。战败或无法识别页面时停止。制作任务、非城市对话支线和高难战斗可能需要手动处理。",
             "group": [
                 "experimental"
             ],
@@ -29,8 +29,8 @@
     "option": {
         "MainlineUseClarityMedicine": {
             "type": "switch",
-            "label": "使用体力药/桦石",
-            "description": "开启后可设置各类体力药和桦石的使用次数。每轮最多使用 8 次桦石。",
+            "label": "使用体力药或桦石",
+            "description": "澄明度不足时，允许按下方设置使用体力药或桦石。默认关闭，桦石每轮最多使用 8 次。",
             "default_case": "No",
             "cases": [
                 {
@@ -56,13 +56,13 @@
         },
         "MainlineClarityLimits": {
             "type": "input",
-            "label": "主线体力药/桦石使用次数",
-            "description": "0 表示禁用，正数为本轮可用次数。填写 -1 时体力药不限次，桦石每轮最多使用 8 次。",
+            "label": "体力药和桦石使用次数",
+            "description": "分别设置本轮上限。0 表示不使用，正数为最多使用次数。填 -1 时，体力药不限次数，桦石仍然最多用 8 次。",
             "inputs": [
                 {
                     "name": "lollipop_use_limit",
                     "label": "仙人掌能量棒棒糖使用次数",
-                    "description": "-1 为无限制，0 为不使用，正数为本轮可用次数。",
+                    "description": "0 表示不使用，正数为本轮上限，-1 表示不限次数。",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|0|[1-9]\\d*)$",
@@ -71,7 +71,7 @@
                 {
                     "name": "roll_use_limit",
                     "label": "仙人掌跳跳卷使用次数",
-                    "description": "-1 为无限制，0 为不使用，正数为本轮可用次数。",
+                    "description": "0 表示不使用，正数为本轮上限，-1 表示不限次数。",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|0|[1-9]\\d*)$",
@@ -80,7 +80,7 @@
                 {
                     "name": "candy_use_limit",
                     "label": "仙人掌能量跳糖使用次数",
-                    "description": "-1 为无限制，0 为不使用，正数为本轮可用次数。",
+                    "description": "0 表示不使用，正数为本轮上限，-1 表示不限次数。",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|0|[1-9]\\d*)$",
@@ -88,8 +88,8 @@
                 },
                 {
                     "name": "huashi_use_limit",
-                    "label": "桦石使用次数（最高 8）",
-                    "description": "0 为不使用，1 到 8 为本轮可用次数，-1 按本轮上限 8 次执行。",
+                    "label": "桦石使用次数（最多 8 次）",
+                    "description": "0 表示不使用。填写 1 至 8 可设置本轮上限，-1 按 8 次上限执行。",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(-1|[0-8])$",
@@ -109,7 +109,8 @@
         },
         "MainlineStoryChoice": {
             "type": "select",
-            "label": "剧情跳过分支策略",
+            "label": "剧情跳过与分支选择",
+            "description": "开启剧情跳过后，可指定遇到对话分支时选第一项或最后一项。",
             "default_case": "First",
             "cases": [
                 {
@@ -151,12 +152,13 @@
         },
         "MainlineFormationMode": {
             "type": "select",
-            "label": "编队自动选人",
+            "label": "编队方式",
+            "description": "可沿用当前阵容、只补空位，或按角色名单重新编队。",
             "default_case": "Off",
             "cases": [
                 {
                     "name": "Off",
-                    "label": "不自动改编队（直接开战）",
+                    "label": "沿用当前阵容，直接开战",
                     "pipeline_override": {
                         "MainlineFormationEmpty": {
                             "enabled": false
@@ -168,7 +170,7 @@
                 },
                 {
                     "name": "EmptyOnly",
-                    "label": "仅存在空位时补齐（保留剧情/手动配队）",
+                    "label": "只补空位，保留已有角色",
                     "option": [
                         "MainlineFormationRoles"
                     ],
@@ -188,7 +190,7 @@
                 },
                 {
                     "name": "Strict",
-                    "label": "严格按名单自动编队",
+                    "label": "严格按名单编队",
                     "option": [
                         "MainlineFormationRoles"
                     ],
@@ -210,12 +212,12 @@
         },
         "MainlineFormationRoles": {
             "type": "input",
-            "label": "编队目标角色名单",
-            "description": "按优先级填写角色全名，逗号或顿号分隔；留空则保持当前阵容不调整。",
+            "label": "上阵角色名单",
+            "description": "按优先级填写角色全名，用逗号或顿号分隔。留空会保留当前阵容。",
             "inputs": [
                 {
                     "name": "target_roles",
-                    "label": "目标名单",
+                    "label": "角色优先级",
                     "default": "",
                     "pipeline_type": "string"
                 }
@@ -243,8 +245,8 @@
         },
         "MainlinePreferNativeAuto": {
             "type": "switch",
-            "label": "优先启用原生自动战斗",
-            "description": "开启后，普通关优先开启游戏原生自动并静默等待；主线禁自动关卡无缝接管手牌。关闭后始终使用手牌出牌。",
+            "label": "优先使用游戏自带的自动战斗",
+            "description": "开启后，支持自动战斗的关卡由游戏出牌，助手等待战斗结束。关卡禁用自动战斗或关闭本项时，由助手出牌。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -271,8 +273,8 @@
         },
         "MainlineLeaderSkill": {
             "type": "switch",
-            "label": "手牌接管时优先释放队长技",
-            "description": "开启后，手牌接管阶段将在队长得意技就绪时自动拖放释放。",
+            "label": "自动出牌时优先释放队长得意技",
+            "description": "助手出牌时，如果队长得意技已就绪，会先用得意技。",
             "default_case": "Yes",
             "cases": [
                 {

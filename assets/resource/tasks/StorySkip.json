@@ -4,7 +4,7 @@
             "name": "StorySkip",
             "label": "跳过剧情",
             "entry": "StorySkipStart",
-            "description": "在剧情演出界面自动点击右上角“跳过”，并在遇到对话分支选项或确认弹窗时自动推进，直到退出剧情。",
+            "description": "自动点击剧情界面右上角的「跳过」并确认。遇到对话分支时按设置选第一项或最后一项，直到退出剧情。",
             "group": [
                 "experimental"
             ],
@@ -25,7 +25,8 @@
     "option": {
         "StorySkipChoiceStrategy": {
             "type": "select",
-            "label": "对话分支默认选择",
+            "label": "对话分支选择",
+            "description": "遇到多个对话选项时，始终选择第一项或最后一项。",
             "default_case": "First",
             "cases": [
                 {

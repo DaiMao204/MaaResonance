@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "AutoTeamFormation",
-            "label": "自动编队（快速选人）",
+            "label": "自动编队",
             "entry": "AutoTeamFormationStart",
-            "description": "在编队界面点击“快速编队”，按指定角色名单自动识别并调整上阵成员（保留剧情锁定角色）。",
+            "description": "在编队界面打开「快速编队」，按名单调整上阵角色，保留剧情锁定的角色。",
             "group": [
                 "experimental"
             ],
@@ -25,12 +25,12 @@
     "option": {
         "AutoTeamFormationRoles": {
             "type": "input",
-            "label": "目标上阵角色名单",
-            "description": "按优先级填写希望上阵的角色全名，用逗号或顿号分隔；留空则保持当前阵容不调整。",
+            "label": "上阵角色名单",
+            "description": "按优先级填写角色全名，用逗号或顿号分隔。留空会保留当前阵容。",
             "inputs": [
                 {
                     "name": "target_roles",
-                    "label": "角色优先级顺序",
+                    "label": "角色优先级",
                     "default": "",
                     "pipeline_type": "string"
                 }

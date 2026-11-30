@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "AutoShop",
-            "label": "自动商店采购（周期）",
+            "label": "商店自动采购",
             "entry": "AutoShopStart",
-            "description": "按 UID + 刷新周期（05:00 日/周/月）自动执行三层商店优先级采购：① 黑月总部商店（铁盟币，可选采购券，硬屏蔽桦石）；② 赴命商店（仅周期限购，默认仅紫章）；③ 商会里程点数兑换（仅本周/本月限购，非城市站点安全跳过）。每项均做商品名/货币/保留余额二次核验。",
+            "description": "按清单顺序在黑月总部商店、赴命商店和当前城市的商会采购。付款前核对商品、货币和保留余额，黑月总部的桦石商品会跳过。",
             "group": [
                 "daily"
             ],
@@ -28,13 +28,13 @@
     "option": {
         "AutoShopScheduleMode": {
             "type": "select",
-            "label": "周期触发与防重复策略",
-            "description": "默认按 UID 在 config/auto_shop_state.json 自动计算并记录下次运行时间（05:00 日/周/月重置；改动清单会自动重查）。选择「立即运行」可跳过冷却直接检查全部分店。",
+            "label": "商店检查时间",
+            "description": "默认按账号和商品刷新时间检查。每日、每周一和每月 1 日 05:00 刷新。改动清单后会重新检查。选「立即检查」可提前检查已启用的商店。",
             "default_case": "Smart",
             "cases": [
                 {
                     "name": "Smart",
-                    "label": "按 UID 自动记录下次运行时间（推荐）",
+                    "label": "按刷新时间检查",
                     "pipeline_override": {
                         "AutoShopOptScheduleMode": {
                             "attach": {
@@ -45,7 +45,7 @@
                 },
                 {
                     "name": "ForceRun",
-                    "label": "立即运行（忽略本周期缓存强制检查）",
+                    "label": "立即检查",
                     "pipeline_override": {
                         "AutoShopOptScheduleMode": {
                             "attach": {
@@ -58,8 +58,8 @@
         },
         "AutoShopBlackMoonHqEnabled": {
             "type": "switch",
-            "label": "① 启用黑月总部商店采购",
-            "description": "进入「商城 -> 总部商店」，按优先级购买清单商品（严格屏蔽所有桦石消耗项）。",
+            "label": "在黑月总部商店采购",
+            "description": "从「商城」进入「总部商店」，用铁盟币购买勾选的商品。可另行开启黑月采购券兑换，桦石商品始终跳过。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -91,8 +91,8 @@
         },
         "AutoShopHqGoldItems": {
             "type": "checkbox",
-            "label": "黑月总部 · 铁盟币购买清单（按从上到下优先级）",
-            "description": "直接勾选要买的周期商品（已按推荐优先级排序，触及保留线时自动优先保住靠前的高优项；硬屏蔽桦石项）。",
+            "label": "铁盟币购买清单",
+            "description": "勾选要用铁盟币购买的商品。靠前的商品先买，购买后至少保留设定的铁盟币数量。",
             "default_case": [
                 "hq_gold_01",
                 "hq_gold_02",
@@ -249,12 +249,12 @@
         },
         "AutoShopHqGoldConfig": {
             "type": "input",
-            "label": "黑月总部 · 铁盟币保留线与限购/补充规则",
-            "description": "补充框平时留空即可。支持 *N 原地限购（例：提神棒棒糖:周*3，按原勾选优先级只买到第3个）、^ 显式置顶（例：^进货采买书:周）或填新增商品（逗号分隔）。",
+            "label": "铁盟币保留数量与补充清单",
+            "description": "默认保留 300 万铁盟币。填「提神棒棒糖:周*3」可将该商品限为每周 3 件，填「^进货采买书:周」可优先购买。补充栏可留空，多个商品用逗号分隔。",
             "inputs": [
                 {
                     "name": "hq_gold_reserve",
-                    "label": "铁盟币最低保留下限",
+                    "label": "至少保留的铁盟币",
                     "default": "3000000",
                     "pipeline_type": "int",
                     "verify": "^(0|[1-9]\\d*)$",
@@ -262,7 +262,7 @@
                 },
                 {
                     "name": "hq_gold_extra",
-                    "label": "单品限量 / ^置顶 / 新增商品（选填）",
+                    "label": "补充商品及限量（选填）",
                     "default": "",
                     "pipeline_type": "string"
                 }
@@ -279,8 +279,8 @@
         },
         "AutoShopHqTicketEnabled": {
             "type": "switch",
-            "label": "允许黑月总部使用「黑月采购券」",
-            "description": "默认关闭以保护稀有采购券（独奏/回响/本源之弦、独石碎片等）；开启后才按下方清单兑换。",
+            "label": "使用黑月采购券",
+            "description": "默认关闭。开启并勾选商品后，才会消耗黑月采购券。",
             "default_case": "No",
             "cases": [
                 {
@@ -311,8 +311,8 @@
         },
         "AutoShopHqTicketItems": {
             "type": "checkbox",
-            "label": "黑月总部 · 采购券购买清单（按从上到下优先级）",
-            "description": "勾选允许消耗「黑月采购券」兑换的月限商品；若需其他道具请填下方补充框。",
+            "label": "黑月采购券兑换清单",
+            "description": "按从上到下的顺序兑换勾选的月限商品。默认清单为空，也可在补充栏填写其他商品。",
             "default_case": [],
             "cases": [
                 {
@@ -385,12 +385,12 @@
         },
         "AutoShopHqTicketConfig": {
             "type": "input",
-            "label": "黑月总部 · 采购券保留线与限购/补充规则",
-            "description": "设置采购券最低保留数量；补充框支持 *N 原地限购（例：星云物质(8钛):月*50）、^ 显式置顶或未列出的采购券商品（逗号分隔）。",
+            "label": "黑月采购券保留数量与补充清单",
+            "description": "默认保留 0 张黑月采购券。可填「星云物质(8钛):月*50」限制数量，在商品名前加 ^ 可优先兑换。多个商品用逗号分隔。",
             "inputs": [
                 {
                     "name": "hq_ticket_reserve",
-                    "label": "黑月采购券最低保留下限",
+                    "label": "至少保留的黑月采购券",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(0|[1-9]\\d*)$",
@@ -398,7 +398,7 @@
                 },
                 {
                     "name": "hq_ticket_extra",
-                    "label": "单品限量 / ^置顶 / 新增商品（选填）",
+                    "label": "补充商品及限量（选填）",
                     "default": "",
                     "pipeline_type": "string"
                 }
@@ -415,8 +415,8 @@
         },
         "AutoShopFumingEnabled": {
             "type": "switch",
-            "label": "② 启用赴命商店采购（铁安局）",
-            "description": "进入「商城 -> 赴命商店」，仅扫描带「当日/本周/本月」周期限购项，自动跳过账号限购及无上限项。",
+            "label": "在赴命商店兑换",
+            "description": "从「商城」进入「赴命商店」，兑换每日、每周或每月限购的商品。账号限购和不限购的商品会跳过。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -448,8 +448,8 @@
         },
         "AutoShopFumingItems": {
             "type": "checkbox",
-            "label": "赴命商店 · 兑换清单（按从上到下优先级）",
-            "description": "仅包含日/周/月周期限购项；默认仅允许蓝带紫章商品，金章项需同时开启下方「允许橙带金章」开关才会购买。",
+            "label": "赴命商店兑换清单",
+            "description": "从上到下兑换勾选的商品。默认只用蓝带紫章。含橙带金章的商品还须开启「使用橙带金章」。",
             "default_case": [
                 "fuming_01",
                 "fuming_02",
@@ -614,12 +614,12 @@
         },
         "AutoShopFumingConfig": {
             "type": "input",
-            "label": "赴命商店 · 紫章保留线与限购/补充规则",
-            "description": "设置蓝带紫章保留线；补充框支持 *N 限制单次数量（例：星云物质(4钛):日*3）、^ 显式置顶或新增周期商品（逗号分隔）。",
+            "label": "蓝带紫章保留数量与补充清单",
+            "description": "默认保留 2000 枚蓝带紫章。填「星云物质(4钛):日*3」可将本次兑换限制在 3 件以内，在商品名前加 ^ 可优先兑换。多个商品用逗号分隔。",
             "inputs": [
                 {
                     "name": "fuming_purple_reserve",
-                    "label": "蓝带紫章（赴命奖章）最低保留下限",
+                    "label": "至少保留的蓝带紫章（赴命奖章）",
                     "default": "2000",
                     "pipeline_type": "int",
                     "verify": "^(0|[1-9]\\d*)$",
@@ -627,7 +627,7 @@
                 },
                 {
                     "name": "fuming_extra",
-                    "label": "单品限量 / ^置顶 / 新增商品（选填）",
+                    "label": "补充商品及限量（选填）",
                     "default": "",
                     "pipeline_type": "string"
                 }
@@ -644,8 +644,8 @@
         },
         "AutoShopFumingAllowGoldMedal": {
             "type": "switch",
-            "label": "允许赴命商店兑换「橙带金章」商品",
-            "description": "默认关闭：仅允许纯蓝带紫章商品（如进货采买书/注资书）；开启后才允许购买金章项（如金章再交涉请求书）。",
+            "label": "使用橙带金章",
+            "description": "默认关闭。开启并勾选相应商品后，才会消耗橙带金章。紫章保留数量仅适用于蓝带紫章。",
             "default_case": "No",
             "cases": [
                 {
@@ -672,8 +672,8 @@
         },
         "AutoShopChamberEnabled": {
             "type": "switch",
-            "label": "③ 启用商会 · 里程点数兑换",
-            "description": "从当前停靠城市进入「商会 -> 里程点数兑换」，仅兑换本周/本月周期项（严禁碰账号总次数胶卷/扩建/协议）；若列车当前停靠非城市站点则安全跳过。",
+            "label": "在商会兑换里程点数商品",
+            "description": "从当前停靠城市进入「商会」，用里程点数兑换每周或每月限购的商品。停在非城市站点时跳过。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -704,8 +704,8 @@
         },
         "AutoShopChamberItems": {
             "type": "checkbox",
-            "label": "商会 · 里程点数兑换清单（按从上到下优先级）",
-            "description": "仅包含本周/本月周期限购项（严禁碰账号总次数胶卷/扩建/协议）；按推荐优先级排列。",
+            "label": "里程点数兑换清单",
+            "description": "从上到下兑换勾选的周限、月限商品。按账号限制总兑换次数的商品会跳过。",
             "default_case": [
                 "chamber_01",
                 "chamber_02"
@@ -792,12 +792,12 @@
         },
         "AutoShopChamberConfig": {
             "type": "input",
-            "label": "商会 · 里程点数保留线与限购/补充规则",
-            "description": "设置里程点数保留线；补充框支持 *N 限制单次数量（例：进货采买书:周*2）、^ 显式置顶或新增周期商品（逗号分隔）。",
+            "label": "里程点数保留数量与补充清单",
+            "description": "默认保留 1000 里程点数。填「进货采买书:周*2」可将本次兑换限制在 2 件以内，在商品名前加 ^ 可优先兑换。多个商品用逗号分隔。",
             "inputs": [
                 {
                     "name": "chamber_reserve",
-                    "label": "里程点数最低保留下限",
+                    "label": "至少保留的里程点数",
                     "default": "1000",
                     "pipeline_type": "int",
                     "verify": "^(0|[1-9]\\d*)$",
@@ -805,7 +805,7 @@
                 },
                 {
                     "name": "chamber_extra",
-                    "label": "单品限量 / ^置顶 / 新增商品（选填）",
+                    "label": "补充商品及限量（选填）",
                     "default": "",
                     "pipeline_type": "string"
                 }

@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "EventStoryDaily",
-            "label": "限时剧情日常 · 糖霜记忆",
+            "label": "糖霜记忆（每日取景）",
             "entry": "EventStoryDailyStart",
-            "description": "自动进入限时活动「糖霜记忆 -> 前往取景」，点击当前解锁的「开始取景」卡片并完成战斗/剧情，全部今日取景完成后返回大厅。",
+            "description": "进入限时活动「糖霜记忆」，选择「前往取景」，逐一完成当前已解锁的「开始取景」卡片及其战斗或剧情。当日取景完成后返回大厅。",
             "group": [
                 "daily"
             ],
@@ -27,6 +27,7 @@
         "EventStorySkipEnabled": {
             "type": "switch",
             "label": "自动跳过活动剧情",
+            "description": "开启后会跳过取景过程中的剧情。关闭后保留剧情演出。",
             "default_case": "Yes",
             "cases": [
                 {
@@ -49,7 +50,8 @@
         },
         "EventStoryPreferNativeAuto": {
             "type": "switch",
-            "label": "战斗优先启用原生自动",
+            "label": "优先使用游戏自带的自动战斗",
+            "description": "开启后，支持自动战斗的关卡由游戏出牌，助手等待战斗结束。关卡禁用自动战斗或关闭本项时，由助手出牌。",
             "default_case": "Yes",
             "cases": [
                 {
