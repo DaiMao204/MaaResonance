@@ -999,6 +999,19 @@ class DailyRoutineLogicTest(unittest.TestCase):
         ]
         self.assertFalse(has_friend_support_coin_bubble(dark_img, noise_only))
 
+    def test_unavailable_ribbon_badges_never_override_the_available_day(self) -> None:
+        days = [{"text": "DAY", "box": [299, 340, 77, 34]}, {"text": "DAY", "box": [432, 337, 77, 39]}]
+        past_box = [314, 637, 54, 20]
+        today = {"text": "可签到", "box": [436, 635, 73, 23]}
+        for label in ("不可领取", "不可签到", "不可补签", "已补签", "今日不能补签", "消耗道具补签"):
+            past = {"text": label, "box": past_box}
+            with self.subTest(label=label):
+                self.assertIsNone(find_ribbon_checkin_claim_point(days[:1], [past], allow_unlabeled_fallback=True))
+                self.assertEqual(find_ribbon_checkin_claim_point(days, [past, today]), (472, 645))
+        same_column = {"text": "领取", "box": past_box}
+        for badges in ([past, same_column], [same_column, past]):
+            self.assertIsNone(find_ribbon_checkin_claim_point(days[:1], badges, allow_unlabeled_fallback=True))
+
     def test_ribbon_and_generic_checkin_parsers_with_real_layout(self) -> None:
         day_entries = [
             {"text": "DAY", "box": [299, 340, 77, 34]},
@@ -1117,7 +1130,7 @@ class DailyRoutineLogicTest(unittest.TestCase):
                                 {"text": "已签到", "box": [436, 635, 73, 23]},
                             ]
                         return [
-                            {"text": "已签到", "box": [314, 637, 54, 20]},
+                            {"text": "不可补签", "box": [314, 637, 54, 20]},
                             {"text": "可签到", "box": [436, 635, 73, 23]},
                         ]
                 return []

@@ -202,6 +202,40 @@ class AccountIdentityRegressionTest(unittest.TestCase):
             self.assertEqual(pipeline[name]["next"], "ManualTwoCityBusinessAccountIdentityDispatch")
             self.assertEqual(pipeline[name]["on_error"][0], "ManualTwoCityBusinessAccountIdentityFailedStop")
 
+    def test_required_drawer_failure_rejects_even_a_well_formed_uid(self) -> None:
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        uid = "8020083699"
+        for score, local_account in ((0.6, self.account(uid)), (0.99, {})):
+            entry = {"text": f"UID:{uid}", "score": score, "box": [123, 706, 74, 9]}
+            argv = types.SimpleNamespace(reco_detail={"all": [entry], "filtered": [entry], "best": entry})
+            with (
+                self.subTest(score=score),
+                patch.object(trade, "_read_uid_via_avatar_drawer", return_value="") as drawer,
+                patch.object(trade, "_load_account_config", return_value=local_account),
+            ):
+                self.assertFalse(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(ctx, argv))
+                self.assertTrue(self.state["account_identity_failed"])
+                self.assertFalse(self.state["account_identity_confirmed"])
+                self.assertFalse(trade.ProfileUidReadAction().run(ctx, argv))
+                self.assertEqual(drawer.call_count, 2)
+                self.save_profile.assert_not_called()
+
+    def test_drawer_uid_requires_return_to_lobby_before_use(self) -> None:
+        uid = "8820083699"
+        for stopping, restored, expected in ((False, True, uid), (False, False, ""), (True, True, "")):
+            ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=stopping))
+            with (
+                self.subTest(stopping=stopping, restored=restored),
+                patch("agent.utils.lobby_nav.open_drawer", return_value=(object(), [])),
+                patch("agent.utils.mall_nav.read_drawer_uid", return_value=uid),
+                patch("agent.utils.lobby_nav.return_to_lobby", return_value=restored) as restore,
+            ):
+                self.assertEqual(trade._read_uid_via_avatar_drawer(ctx, "ProfileUidDrawer"), expected)
+                if stopping:
+                    restore.assert_not_called()
+                else:
+                    restore.assert_called_once_with(ctx, "ProfileUidDrawerBackLobby", max_steps=4)
+
     def test_emulator_blurry_uid_falls_back_to_avatar_drawer(self) -> None:
         fake_ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
 

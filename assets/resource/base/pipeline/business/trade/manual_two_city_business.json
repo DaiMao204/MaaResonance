@@ -374,6 +374,7 @@
         "post_delay": 0,
         "timeout": 8000,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "ManualTwoCityBusinessRouteAutoPickupAvailable",
             "ManualTwoCityBusinessCloseDailyCheckInForStartupTravelRecover",
             "ManualTwoCityBusinessTrainManageScreenRecovery",
@@ -4007,6 +4008,7 @@
         "rate_limit": 3000,
         "timeout": 1200000,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "ManualTwoCityBusinessRouteAutoPickupAvailable",
             "ManualTwoCityBusinessCloseDailyCheckInForTravelMonitor",
             "ManualTwoCityBusinessTrainManageScreenRecovery",
@@ -4724,6 +4726,7 @@
         "post_delay": 0,
         "rate_limit": 100,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "ManualTwoCityBusinessRouteSpeedProjectileEnabled",
             "ManualTwoCityBusinessTravelPickupProgressCheck",
             "ManualTwoCityBusinessRouteAutoPickupAvailable",
@@ -4885,6 +4888,7 @@
         "rate_limit": 3000,
         "timeout": 180000,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "ManualTwoCityBusinessCloseDailyCheckInForFightMonitor",
             "ManualTwoCityBusinessTrainManageScreenRecovery",
             "ManualTwoCityBusinessFightClearTeamPopupCancel",

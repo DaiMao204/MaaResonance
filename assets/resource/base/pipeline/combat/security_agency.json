@@ -57,8 +57,9 @@
         "recognition": "DirectHit",
         "action": "DoNothing",
         "rate_limit": 900,
-        "timeout": 86400000,
+        "timeout": 60000,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "SecurityAgencyBountyDoneCheck",
             "SecurityAgencyStorySkip",
             "SecurityAgencyBattleAuto",
@@ -68,6 +69,7 @@
             "SecurityAgencyClarityLowPrompt",
             "SecurityAgencyDifficultyWarnPrompt",
             "SecurityAgencyDefeatStop",
+            "SecurityAgencyBountyVictoryEvidence",
             "SecurityAgencySettleArrest",
             "SecurityAgencySettleNextTemplate",
             "SecurityAgencySettleNextOcr",
@@ -83,9 +85,6 @@
             "SecurityAgencyEnterCombat",
             "SecurityAgencyTerminalEnter",
             "SecurityAgencyLobbyEnterTerminal"
-        ],
-        "on_error": [
-            "SecurityAgencyLoop"
         ]
     },
     "SecurityAgencyBountyDoneCheck": {
@@ -194,7 +193,8 @@
             "SecurityAgencyLoop"
         ],
         "on_error": [
-            "SecurityAgencyBountyClarityExhausted"
+            "SecurityAgencyBountyClarityExhausted",
+            "SecurityAgencyClarityStopWithAlert"
         ]
     },
     "SecurityAgencyBountyClarityStopCheck": {
@@ -208,14 +208,12 @@
         ]
     },
     "SecurityAgencyBountyClarityExhausted": {
-        "recognition": "DirectHit",
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_daily_bounty_mode",
         "action": "Custom",
         "custom_action": "security_agency_bounty_clarity_finish",
         "next": [
             "SecurityAgencyComplete"
-        ],
-        "on_error": [
-            "SecurityAgencyClarityStopWithAlert"
         ]
     },
     "SecurityAgencyClarityDisabledStop": {
@@ -333,6 +331,23 @@
             "Node.Action.Succeeded": "【自动铁安局】检测到作战失败，已自动停止，请检查编队或关卡难度。"
         }
     },
+    "SecurityAgencyBountyVictoryEvidence": {
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_bounty_victory",
+        "action": "Custom",
+        "custom_action": "security_agency_record_bounty_settlement",
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyRecordBountySettlement": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "security_agency_record_bounty_settlement",
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
     "SecurityAgencySettleArrest": {
         "enabled": true,
         "recognition": "Custom",
@@ -341,7 +356,7 @@
         "custom_action": "security_agency_settle_arrest_action",
         "post_delay": 600,
         "next": [
-            "SecurityAgencyLoop"
+            "SecurityAgencyRecordBountySettlement"
         ]
     },
     "SecurityAgencySettleNextTemplate": {

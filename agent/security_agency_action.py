@@ -10,6 +10,7 @@ from maa.custom_recognition import CustomRecognition
 from agent.utils.action_helpers import ocr_roi, parse_action_param, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_stopping, return_to_lobby
+from agent.utils.recognition import _box_xywh
 from maa_resonance.logic.daily_routine import REWARD_POPUP_TOP_SAFE_POINT
 from maa_resonance.logic.security_agency import (
     SECURITY_ARREST_CANCEL_POINT,
@@ -21,7 +22,6 @@ from maa_resonance.logic.security_agency import (
     SECURITY_BOUNTY_CLARITY_ROI,
     SECURITY_BOUNTY_COUNT_ROI,
     SECURITY_BOUNTY_ENEMY_LEVEL_ROI,
-    SECURITY_BOUNTY_FIGHT_BTN_FALLBACK,
     SECURITY_BOUNTY_FIGHT_BTN_ROI,
     SECURITY_BOUNTY_HEADER_ROI,
     SECURITY_BOUNTY_SLOTS_ROI,
@@ -104,7 +104,8 @@ def _bounty_state(context: Context, argv: Any) -> dict[str, Any]:
             "queue": [],
             "attempted": set(),
             "completed_runs": 0,
-            "in_combat": False,
+            "pending_target": None,
+            "pending_hub_checks": 0,
             "arrest_tried": False,
             "done": False,
         },
@@ -591,12 +592,13 @@ def _finish_bounty_task(
     *,
     return_lobby: bool,
 ) -> bool:
-    state["done"] = True
-    state["in_combat"] = False
-    state["arrest_tried"] = False
-    if return_lobby:
-        return_to_lobby(context, f"{prefix}Lobby", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-    return not is_stopping(context)
+    if is_stopping(context):
+        return False
+    if return_lobby and not return_to_lobby(context, f"{prefix}Lobby", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT):
+        print("[SecurityBounty] 未能确认已回到列车大厅，任务停止。", flush=True)
+        return False
+    state.update(done=True, pending_target=None, arrest_tried=False)
+    return True
 
 
 def _ensure_bounty_tab(context: Context, node_name: str, image: Any) -> Any | None:
@@ -801,6 +803,38 @@ class SecurityAgencyBountyDoneRecognition(CustomRecognition):
         return CustomRecognition.AnalyzeResult(box=None, detail={"done": False})
 
 
+@AgentServer.custom_recognition("security_agency_bounty_victory")
+class SecurityAgencyBountyVictoryRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        if _bounty_state(context, argv)["pending_target"] and argv.image is not None:
+            entries = _ocr_roi(context, argv.image, f"{argv.node_name}Result", (40, 140, 1200, 550))
+            text = "".join("".join(str(e.get("text") or "").split()) for e in entries).upper()
+            if any(label in text for label in ("作战胜利", "战斗胜利", "COMBATSUCCESSFUL", "MISSIONCOMPLETED", "通关记录")):
+                return CustomRecognition.AnalyzeResult(box=(40, 140, 1200, 550), detail={"victory": True})
+        return CustomRecognition.AnalyzeResult(box=None, detail={})
+
+
+@AgentServer.custom_action("security_agency_record_bounty_settlement")
+class SecurityAgencyRecordBountySettlementAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        state = _bounty_state(context, argv)
+        target = state["pending_target"]
+        if target is not None:
+            state["attempted"].add(target)
+            state["completed_runs"] += 1
+            state["pending_target"] = None
+            print(f"[SecurityBounty] 已确认第 {state['completed_runs']} 场悬赏结算：{target[0]} / {target[1]}。", flush=True)
+        return True
+
+
+@AgentServer.custom_recognition("security_agency_daily_bounty_mode")
+class SecurityAgencyDailyBountyModeRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        opts = _read_security_options(context, argv, param_attr="custom_recognition_param")
+        active = opts.get("run_mode", "daily_bounty") == "daily_bounty"
+        return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1) if active else None, detail={})
+
+
 @AgentServer.custom_recognition("security_agency_bounty_clarity_stop_ready")
 class SecurityAgencyBountyClarityStopRecognition(CustomRecognition):
     """In DailyBounty with medicine disabled, catch clarity prompts cleanly before StopTask nodes."""
@@ -892,11 +926,13 @@ class SecurityAgencyBountyStepAction(CustomAction):
         except (TypeError, ValueError):
             max_runs = 0
 
-        if state["in_combat"]:
-            state["in_combat"] = False
-            state["arrest_tried"] = False
-            state["completed_runs"] = int(state["completed_runs"]) + 1
-            print(f"[SecurityBounty] 已完成第 {state['completed_runs']} 场悬赏战斗。", flush=True)
+        if state["pending_target"] is not None:
+            # The hub can remain visible briefly after a successful input.
+            state["pending_hub_checks"] += 1
+            if state["pending_hub_checks"] < 3:
+                return True
+            print("[SecurityBounty] 点击出击后仍在悬赏页，未识别到战斗结算，停止本次任务。", flush=True)
+            return False
 
         if run_mode == "fixed_count" and max_runs > 0 and int(state["completed_runs"]) >= max_runs:
             print(f"[SecurityBounty] 已达到指定刷取次数上限 ({max_runs} 次)，任务完成。", flush=True)
@@ -933,7 +969,7 @@ class SecurityAgencyBountyStepAction(CustomAction):
                 if (item["city"], item["title"]) not in state["attempted"]
             ]
             if not remaining:
-                print("[SecurityBounty] 所有符合条件的目标悬赏已刷取完毕！", flush=True)
+                print(f"[SecurityBounty] 已处理当前筛选结果，本次已确认结算 {state['completed_runs']} 场。", flush=True)
                 return _finish_bounty_task(context, state, argv.node_name, return_lobby=return_lobby)
 
             target = remaining[0]
@@ -964,24 +1000,30 @@ class SecurityAgencyBountyStepAction(CustomAction):
             if ready_img is None:
                 return False
 
+            level_cap = int(opts.get("max_enemy_level", 0) or 0)
+            if level_cap > 0:
+                current_level = parse_bounty_enemy_level(
+                    _ocr_roi(context, ready_img, f"{argv.node_name}TargetLevel", SECURITY_BOUNTY_ENEMY_LEVEL_ROI)
+                )
+                if current_level is None or current_level > level_cap:
+                    print(f"[SecurityBounty] 出击前无法确认敌方等级符合上限 {level_cap}，跳过该条。", flush=True)
+                    state["attempted"].add(target_key)
+                    continue
             fight_box = find_start_combat_box(
                 _ocr_roi(context, ready_img, f"{argv.node_name}FightBtn", SECURITY_BOUNTY_FIGHT_BTN_ROI)
             )
-            fight_pt = (
-                (int(round(fight_box[0] + fight_box[2] / 2.0)), int(round(fight_box[1] + fight_box[3] / 2.0)))
-                if fight_box is not None
-                else SECURITY_BOUNTY_FIGHT_BTN_FALLBACK
-            )
+            if fight_box is None or fight_box[2] <= 0 or fight_box[3] <= 0:
+                print("[SecurityBounty] 未识别到「前往作战」按钮，停止本次任务。", flush=True)
+                return False
+            fight_pt = (round(fight_box[0] + fight_box[2] / 2), round(fight_box[1] + fight_box[3] / 2))
             print(
                 f"[SecurityBounty] 出击：{target['city']} / {target['title']} ({target['stars']}★"
                 f"{' 强敌' if target['has_fuming_medal'] else ''})",
                 flush=True,
             )
-            state["attempted"].add(target_key)
-            state["in_combat"] = True
-            state["arrest_tried"] = False
             if not _tap_point(context, f"{argv.node_name}EnterFight", fight_pt):
                 return False
+            state.update(pending_target=target_key, pending_hub_checks=0, arrest_tried=False)
             return sleep_with_stop(context, 1.0)
 
 
@@ -1035,11 +1077,10 @@ class SecurityAgencySettleArrestAction(CustomAction):
             return True
 
         reco = getattr(argv, "reco_detail", None)
-        box = getattr(reco, "box", None)
-        if box is not None and len(box) >= 4:
-            btn_pt = (int(round(box[0] + box[2] / 2.0)), int(round(box[1] + box[3] / 2.0)))
-        else:
-            btn_pt = (1120, 368)
+        box = _box_xywh(getattr(reco, "box", None))
+        if box is None or box[2] <= 0 or box[3] <= 0:
+            return False
+        btn_pt = (round(box[0] + box[2] / 2), round(box[1] + box[3] / 2))
 
         if not _tap_point(context, f"{argv.node_name}TapArrest", btn_pt):
             return False

@@ -11,7 +11,7 @@ from maa.custom_action import CustomAction
 from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import dismiss_reward_popup_if_present, is_stopping, open_drawer, return_to_lobby
-from agent.utils.network_guard import retry_on_network_restart
+from agent.utils.network_guard import request_task_stop, retry_on_network_restart
 from agent.utils.mall_nav import (
     enter_current_city_chamber_exchange,
     enter_mall_from_open_drawer,
@@ -263,6 +263,8 @@ def _run_black_moon_hq(
     ticket_enabled: bool,
     ticket_rules: list[ShopBuyRule],
     ticket_reserve: int,
+    *,
+    submitted_orders: list[str] | None = None,
 ) -> tuple[bool, list[str], set[str], bool]:
     """Execute priority purchases inside '总部商店'.
 
@@ -517,6 +519,8 @@ def _run_black_moon_hq(
 
                     if not tap_point(context, f"{prefix}ConfirmR{rule_idx}", adjusted["confirm_pt"]):
                         return False, bought_logs, matched_periods, partial_due_to_budget
+                    if submitted_orders is not None:
+                        submitted_orders.append(f"黑月总部 {card['name']} × {final_qty}")
                     if not sleep_with_stop(context, 0.95):
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     if not dismiss_reward_popup_if_present(
@@ -571,6 +575,7 @@ def _run_exchange_shop(
     *,
     shop_kind: str,
     allow_gold_medal: bool = False,
+    submitted_orders: list[str] | None = None,
 ) -> tuple[bool, list[str], set[str], bool]:
     """Execute priority exchanges inside Fuming Shop or Chamber Mileage Exchange."""
     if not rules:
@@ -772,6 +777,9 @@ def _run_exchange_shop(
                         continue
                     if not tap_point(context, f"{prefix}ConfirmR{rule_idx}", adjusted["confirm_pt"]):
                         return False, bought_logs, matched_periods, partial_due_to_budget
+                    if submitted_orders is not None:
+                        shop_label = "赴命商店" if shop_kind == "fuming" else "商会里程兑换"
+                        submitted_orders.append(f"{shop_label} {row['name']} × {final_qty}")
                     if not sleep_with_stop(context, 0.95):
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     if not dismiss_reward_popup_if_present(
@@ -822,8 +830,17 @@ def _run_exchange_shop(
 class AutoShopRunAction(CustomAction):
     """Run periodic AutoShop across Black Moon HQ, Fuming Shop, and Chamber Mileage with per-UID caching."""
 
-    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+        return self._run_from_lobby(context, argv, [])
+
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
+    def _run_from_lobby(
+        self, context: Context, argv: CustomAction.RunArg, submitted_orders: list[str]
+    ) -> CustomAction.RunResult:
+        if submitted_orders:
+            print(f"[AutoShop] 网络重启前已提交购买（最后一笔：{submitted_orders[-1]}），已停止，请核对交易记录。", flush=True)
+            request_task_stop(context)
+            return CustomAction.RunResult(success=False)
         prefix = f"{argv.node_name}"
         params = _resolve_shop_params(context, argv)
 
@@ -968,6 +985,7 @@ class AutoShopRunAction(CustomAction):
                             hq_ticket_enabled,
                             ticket_rules,
                             hq_ticket_reserve,
+                            submitted_orders=submitted_orders,
                         )
                         if ok:
                             if not periods:
@@ -993,6 +1011,7 @@ class AutoShopRunAction(CustomAction):
                             fuming_purple_reserve,
                             shop_kind="fuming",
                             allow_gold_medal=fuming_allow_gold,
+                            submitted_orders=submitted_orders,
                         )
                         if ok:
                             if not periods:
@@ -1023,6 +1042,7 @@ class AutoShopRunAction(CustomAction):
                     chamber_rules,
                     chamber_reserve,
                     shop_kind="chamber",
+                    submitted_orders=submitted_orders,
                 )
                 if ok:
                     if not periods:

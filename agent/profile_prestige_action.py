@@ -80,6 +80,7 @@ from maa_resonance.logic.trade_parser import trade_list_page_signature
 from maa_resonance.logic.trade_parser import trade_list_text_signature
 from maa_resonance.logic.trade_parser import visible_product_unlock_status
 from maa_resonance.logic.trade_parser import visible_product_unlock_status_from_texts
+from maa_resonance.logic.network_guard import is_network_poor_popup_pixels
 from maa_resonance.logic.travel_parser import travel_status_from_texts
 from maa_resonance.logic.travel_pickup import is_travel_hud
 from maa_resonance.logic.travel_pickup_runtime import run_pickup_window
@@ -4718,9 +4719,11 @@ def _read_uid_via_avatar_drawer(context: Context | None, prefix: str) -> str:
             uid = str(read_drawer_uid(context, prefix, drawer_img) or "").strip()
     finally:
         tasker = getattr(context, "tasker", None)
-        if getattr(tasker, "stopping", False) is not True:
-            return_to_lobby(context, f"{prefix}BackLobby", max_steps=4)
-    return uid if re.fullmatch(r"\d{6,14}", uid) else ""
+        returned_to_lobby = (
+            getattr(tasker, "stopping", False) is not True
+            and return_to_lobby(context, f"{prefix}BackLobby", max_steps=4)
+        )
+    return uid if returned_to_lobby and re.fullmatch(r"\d{6,14}", uid) else ""
 
 
 def _resolve_account_uid_texts_with_drawer_fallback(
@@ -4757,7 +4760,7 @@ def _resolve_account_uid_texts_with_drawer_fallback(
             },
         )
         return [f"UID:{drawer_uid}"]
-    return texts
+    return []
 
 
 @AgentServer.custom_action("manual_two_city_business_account_identity_read")
@@ -10619,6 +10622,22 @@ def _manual_two_city_swipe(
 
 
 def _manual_two_city_screencap(context: Context) -> Any:
+    image = _manual_two_city_raw_screencap(context)
+    if _MANUAL_TWO_CITY_STATE.get("trade_phase") == "travel" and is_network_poor_popup_pixels(image):
+        from agent.utils.input_guard import _raw_screencap
+        from agent.utils.network_guard import handle_network_poor_popup
+
+        image, status = handle_network_poor_popup(
+            context, image, raw_screencap_fn=_raw_screencap, prefix="TradeTravel",
+            allow_restart_exception=False,
+        )
+        # A lobby frame cannot verify a click or an OCR probe made in transit.
+        if status in ("stopped", "restarted_to_lobby"):
+            return None
+    return image
+
+
+def _manual_two_city_raw_screencap(context: Context) -> Any:
     try:
         job = context.tasker.controller.post_screencap().wait()
         image = getattr(job, "result", None)

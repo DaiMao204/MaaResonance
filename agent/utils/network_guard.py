@@ -111,7 +111,7 @@ def _is_stopping(context: Any) -> bool:
     return getattr(tasker, "stopping", False) is True
 
 
-def _request_task_stop(context: Any) -> None:
+def request_task_stop(context: Any) -> None:
     tasker = getattr(context, "tasker", None)
     post_stop = getattr(tasker, "post_stop", None)
     if callable(post_stop):
@@ -251,23 +251,13 @@ def detect_network_poor_popup(
     return True, find_network_poor_confirm_point(btn_entries)
 
 
-def _invoke_wake_up_to_lobby(context: Any, *, prefix: str) -> bool:
-    wake_fn = run_wake_up_to_lobby
-    if wake_fn is None:
-        import agent.wake_up_action as wake_up_action
-
-        wake_fn = wake_up_action.run_wake_up_to_lobby
-    return bool(
-        wake_fn(
-            context,
-            prefix=prefix,
-            auto_launch_adb=True,
-            auto_confirm_small_update=True,
-            allow_blind_dismiss=True,
-            max_download_mb=200.0,
-            max_steps=42,
-        )
-    )
+def _resolve_restart_wake() -> Callable[..., bool] | None:
+    if run_wake_up_to_lobby is not None:
+        return run_wake_up_to_lobby
+    # Older agent entry points registered the same module under its short name.
+    # Importing it again here would register its callbacks twice.
+    module = sys.modules.get("agent.wake_up_action") or sys.modules.get("wake_up_action")
+    return getattr(module, "run_wake_up_to_lobby", None)
 
 
 def _restart_adb_to_lobby(context: Any, *, prefix: str) -> bool:
@@ -283,20 +273,33 @@ def _restart_adb_to_lobby(context: Any, *, prefix: str) -> bool:
         print("[NetworkGuard] 当前控制器不支持 post_stop_app/post_start_app。", flush=True)
         return False
 
-    stop_job = stop_fn(GAME_ANDROID_PACKAGE)
-    if hasattr(stop_job, "wait"):
-        stop_job.wait()
-    if not sleep_with_stop(context, 3.0):
+    wake_fn = _resolve_restart_wake()
+    if not callable(wake_fn):
+        print("[NetworkGuard] 当前版本未加载回到大厅所需的唤醒动作，已保留游戏进程。", flush=True)
+        return False
+    if _is_stopping(context):
         return False
 
-    start_job = start_fn(GAME_ANDROID_PACKAGE)
-    if hasattr(start_job, "wait"):
-        start_job.wait()
-    if not sleep_with_stop(context, 6.0):
+    try:
+        if not stop_fn(GAME_ANDROID_PACKAGE).wait().succeeded:
+            print("[NetworkGuard] ADB 停止游戏失败。", flush=True)
+            return False
+        if not sleep_with_stop(context, 3.0):
+            return False
+        if not start_fn(GAME_ANDROID_PACKAGE).wait().succeeded:
+            print("[NetworkGuard] ADB 启动游戏失败。", flush=True)
+            return False
+        if not sleep_with_stop(context, 6.0):
+            return False
+        with _guard_mode("confirm_only"):
+            return bool(wake_fn(
+                context, prefix=f"{prefix}RestartWakeUp", auto_launch_adb=True,
+                auto_confirm_small_update=True, allow_blind_dismiss=True,
+                max_download_mb=200.0, max_steps=42,
+            ))
+    except Exception as exc:
+        print(f"[NetworkGuard] ADB 重启或唤醒游戏失败：{exc}", flush=True)
         return False
-
-    with _guard_mode("confirm_only"):
-        return _invoke_wake_up_to_lobby(context, prefix=f"{prefix}RestartWakeUp")
 
 
 def _emit_stop_alert(
@@ -318,7 +321,7 @@ def _emit_stop_alert(
             alert_fn(title, message)
         else:
             show_network_alert_popup(title, message, non_blocking=True)
-    _request_task_stop(context)
+    request_task_stop(context)
 
 
 def handle_network_poor_popup(
@@ -527,7 +530,7 @@ def retry_on_network_restart(
                     )
                     for arg in args:
                         if hasattr(arg, "tasker"):
-                            _request_task_stop(arg)
+                            request_task_stop(arg)
                             break
                     return _clone_result(failure_value)
             return _clone_result(failure_value)

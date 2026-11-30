@@ -107,8 +107,15 @@ def is_loading_screen(entries: list[dict[str, Any]]) -> bool:
     return any(re.fullmatch(r"\d{1,3}(?:\.\d+)?%", t) for t in texts)
 
 
+def is_android_launcher(entries: list[dict[str, Any]]) -> bool:
+    icons = {_clean(e.get("text")) for e in entries if isinstance(e, dict)}
+    return len(icons & {"系统应用", "应用中心", "浏览器", "应用商店", "Play商店", "设置"}) >= 2
+
+
 def is_game_screen_entries(entries: list[dict[str, Any]]) -> bool:
     """Return True when full-screen OCR shows any recognizable game state (not OS launcher)."""
+    if is_android_launcher(entries):
+        return False
     texts = [_clean(e.get("text")).upper() for e in entries if isinstance(e, dict)]
     game_markers = (
         "整备列车",
@@ -116,7 +123,6 @@ def is_game_screen_entries(entries: list[dict[str, Any]]) -> bool:
         "STARTENGINE",
         "点击屏幕进入游戏",
         "屏幕进入游戏",
-        "雷索纳斯",
         "下载资源包",
         "资讯",
         "公告",

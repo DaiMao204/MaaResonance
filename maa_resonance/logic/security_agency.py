@@ -369,7 +369,6 @@ SECURITY_BOUNTY_STARS_ROI: tuple[int, int, int, int] = (912, 102, 146, 34)
 SECURITY_BOUNTY_REWARD_SLOT_XS: tuple[int, ...] = (498, 588, 678, 768, 858, 948)
 SECURITY_BOUNTY_ENEMY_LEVEL_ROI: tuple[int, int, int, int] = (685, 550, 210, 34)
 SECURITY_BOUNTY_FIGHT_BTN_ROI: tuple[int, int, int, int] = (660, 570, 260, 80)
-SECURITY_BOUNTY_FIGHT_BTN_FALLBACK: tuple[int, int] = (790, 610)
 SECURITY_BOUNTY_ARREST_BADGE_ROI: tuple[int, int, int, int] = (535, 560, 80, 70)
 SECURITY_BOUNTY_SLOTS_ROI: tuple[int, int, int, int] = (1082, 85, 185, 540)
 
@@ -691,7 +690,7 @@ def matches_bounty_filter(
         if allowed_norm and canonicalize_bounty_city_name(city_name) not in allowed_norm:
             return False
 
-    if max_enemy_level > 0 and enemy_level is not None and enemy_level > max_enemy_level:
+    if max_enemy_level > 0 and (enemy_level is None or enemy_level > max_enemy_level):
         return False
 
     mode = str(filter_mode or "boss_only").strip().lower()

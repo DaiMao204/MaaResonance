@@ -232,7 +232,8 @@ class SecurityAgencyLogicTest(unittest.TestCase):
         iface_path = ROOT / "assets/interface.json"
 
         pipeline = json.loads(pipe_path.read_text(encoding="utf-8"))
-        known_nodes = set(pipeline)
+        guard_path = pipe_path.parent.parent / "common/network_guard.json"
+        known_nodes = set(pipeline) | set(json.loads(guard_path.read_text(encoding="utf-8")))
         task_cfg = json.loads(task_path.read_text(encoding="utf-8"))
         iface_cfg = json.loads(iface_path.read_text(encoding="utf-8"))
 
@@ -250,6 +251,12 @@ class SecurityAgencyLogicTest(unittest.TestCase):
 
         # Reputation stop and 100%-tab-switch must run before EnterCombat in the main loop.
         loop_next = pipeline["SecurityAgencyLoop"]["next"]
+        self.assertLessEqual(pipeline["SecurityAgencyLoop"]["timeout"], 60000)
+        self.assertFalse(pipeline["SecurityAgencyLoop"].get("on_error"))
+        self.assertLess(loop_next.index("SecurityAgencyBountyVictoryEvidence"), loop_next.index("SecurityAgencySettleArrest"))
+        self.assertEqual(pipeline["SecurityAgencySettleArrest"]["next"], ["SecurityAgencyRecordBountySettlement"])
+        self.assertNotIn("SecurityAgencyRecordBountySettlement", pipeline["SecurityAgencySettleNextTemplate"]["next"])
+        self.assertNotIn("SecurityAgencyRecordBountySettlement", pipeline["SecurityAgencySettleNextOcr"]["next"])
         self.assertLess(
             loop_next.index("SecurityAgencyReputationStop"),
             loop_next.index("SecurityAgencyRemoteAdvance"),
@@ -320,8 +327,9 @@ class SecurityAgencyLogicTest(unittest.TestCase):
         self.assertEqual(pipeline["SecurityAgencyComplete"]["action"], "DoNothing")
         self.assertEqual(
             pipeline["SecurityAgencyClarityRecovery"]["on_error"],
-            ["SecurityAgencyBountyClarityExhausted"],
+            ["SecurityAgencyBountyClarityExhausted", "SecurityAgencyClarityStopWithAlert"],
         )
+        self.assertFalse(pipeline["SecurityAgencyBountyClarityExhausted"].get("on_error"))
 
         run_mode_cases = {c["name"]: c for c in task_cfg["option"]["SecurityRunMode"]["cases"]}
         self.assertEqual(task_cfg["option"]["SecurityRunMode"]["default_case"], "DailyBounty")
@@ -557,6 +565,7 @@ class SecurityAgencyLogicTest(unittest.TestCase):
         self.assertTrue(matches_bounty_filter(filter_mode="star_5", stars=5, has_fuming_medal=False))
         self.assertFalse(matches_bounty_filter(filter_mode="star_45", stars=3, has_fuming_medal=True))
         self.assertTrue(matches_bounty_filter(filter_mode="all", stars=2, has_fuming_medal=False))
+        self.assertFalse(matches_bounty_filter(filter_mode="all", stars=5, has_fuming_medal=True, max_enemy_level=60))
         self.assertFalse(
             matches_bounty_filter(
                 filter_mode="boss_only",

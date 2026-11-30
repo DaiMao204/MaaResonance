@@ -33,7 +33,7 @@ import profile_prestige_action
 import security_agency_action
 import story_skip_action
 import team_formation_action
-import wake_up_action
+from agent import wake_up_action
 from maa_resonance.logic import profile_parser
 
 

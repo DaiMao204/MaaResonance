@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -178,6 +178,45 @@ class WakeUpLogicTest(unittest.TestCase):
             choose_wake_up_action([], has_top_back=True, has_top_home=False),
             {"action": "nav_back", "point": TOP_BACK_POINT},
         )
+
+    def test_adb_launcher_with_game_icon_starts_game_and_checks_receipt(self) -> None:
+        with _real_maa_resource() as Resource:
+            if Resource is None:
+                self.skipTest("maafw is not installed")
+            import agent.wake_up_action as wua
+
+            img = np.zeros((720, 1280, 3), dtype=np.uint8)
+            launcher = [{"text": text} for text in ("浏览器", "系统应用", "雷索纳斯", "设置", "活动", "89%")]
+            self.assertFalse(is_game_screen_entries(launcher))
+            for receipt, expected in ((SimpleNamespace(success=True), True), (SimpleNamespace(success=False), False), (None, False)):
+                ctx = SimpleNamespace(run_action=Mock(return_value=receipt))
+                with (
+                    self.subTest(receipt=receipt),
+                    patch.object(wua, "_is_adb_controller", return_value=True),
+                    patch.object(wua, "safe_screencap", return_value=img),
+                    patch.object(wua, "is_drawer", return_value=(False, [])),
+                    patch.object(wua, "is_lobby", side_effect=[False, True, True]),
+                    patch.object(wua, "ocr_roi", return_value=launcher),
+                    patch.object(wua, "sleep_with_stop", return_value=True),
+                    patch.object(wua, "tap_point") as tap,
+                ):
+                    self.assertEqual(wua.run_wake_up_to_lobby(ctx, max_steps=2), expected)
+                    ctx.run_action.assert_called_once_with("WakeUpAdbStartApp", [0, 0, 1280, 720])
+                    tap.assert_not_called()
+
+            ctx = SimpleNamespace(run_action=Mock(return_value=SimpleNamespace(success=True)))
+            with (
+                patch.object(wua, "_is_adb_controller", return_value=True),
+                patch.object(wua, "safe_screencap", return_value=img),
+                patch.object(wua, "is_drawer", return_value=(False, [])),
+                patch.object(wua, "is_lobby", return_value=False),
+                patch.object(wua, "ocr_roi", return_value=launcher),
+                patch.object(wua, "sleep_with_stop", return_value=True),
+                patch.object(wua, "tap_point") as tap,
+            ):
+                self.assertFalse(wua.run_wake_up_to_lobby(ctx, max_steps=5))
+                ctx.run_action.assert_called_once()
+                tap.assert_not_called()
 
     def test_wake_up_action_rotates_dismiss_points_on_consecutive_popups(self) -> None:
         with _real_maa_resource() as Resource:

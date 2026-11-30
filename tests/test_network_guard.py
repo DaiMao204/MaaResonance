@@ -455,6 +455,31 @@ class NetworkGuardRuntimeTest(unittest.TestCase):
         self.assertEqual(alerts, [])
         self.assertEqual(stop_called["count"], 0)
 
+    def test_adb_checks_registered_wake_helper_before_stopping_and_requires_successful_jobs(self) -> None:
+        from agent.utils import network_guard as ng
+
+        wake = Mock(return_value=True)
+        cases = [
+            (SimpleNamespace(), True, True, (0, 0, 0), False),
+            (SimpleNamespace(run_wake_up_to_lobby=wake), False, True, (1, 0, 0), False),
+            (SimpleNamespace(run_wake_up_to_lobby=wake), True, False, (1, 1, 0), False),
+            (SimpleNamespace(run_wake_up_to_lobby=wake), True, True, (1, 1, 1), True),
+        ]
+        for module, stopped, started, calls, expected in cases:
+            with self.subTest(calls=calls):
+                ctrl = Mock()
+                ctrl.post_stop_app.return_value.wait.return_value.succeeded = stopped
+                ctrl.post_start_app.return_value.wait.return_value.succeeded = started
+                wake.reset_mock()
+                ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
+                with (
+                    patch.dict(sys.modules, {"agent.wake_up_action": module, "wake_up_action": None}),
+                    patch.object(ng, "run_wake_up_to_lobby", None),
+                    patch.object(ng, "sleep_with_stop", return_value=True),
+                ):
+                    self.assertEqual(ng._restart_adb_to_lobby(ctx, prefix="Test"), expected)
+                self.assertEqual((ctrl.post_stop_app.call_count, ctrl.post_start_app.call_count, wake.call_count), calls)
+
     def test_confirm_only_mode_clicks_confirm_without_recursive_restart(self) -> None:
         from agent.utils.input_guard import clear_recorded_controller_info, safe_screencap
         from agent.utils.network_guard import _guard_mode, reset_network_guard_all
@@ -616,6 +641,11 @@ class NetworkGuardIntegrationTest(unittest.TestCase):
             ("assets/resource/base/pipeline/daily/event_story_daily.json", "EventStoryDailyLoop"),
             ("assets/resource/base/pipeline/business/common/state_recovery.json", "StateRecoveryStart"),
             ("assets/resource/base/pipeline/business/common/state_recovery.json", "StateRecoveryPostRestartStart"),
+            ("assets/resource/base/pipeline/business/trade/manual_two_city_business.json", "ManualTwoCityBusinessTravelMonitor"),
+            ("assets/resource/base/pipeline/business/trade/manual_two_city_business.json", "ManualTwoCityBusinessStartupTravelRecover"),
+            ("assets/resource/base/pipeline/business/trade/manual_two_city_business.json", "ManualTwoCityBusinessTravelPickupContinue"),
+            ("assets/resource/base/pipeline/business/trade/manual_two_city_business.json", "ManualTwoCityBusinessFightMonitor"),
+            ("assets/resource/base/pipeline/combat/security_agency.json", "SecurityAgencyLoop"),
         ]
         for rel_path, loop_name in expected_loops:
             pipe = json.loads((ROOT / rel_path).read_text(encoding="utf-8"))

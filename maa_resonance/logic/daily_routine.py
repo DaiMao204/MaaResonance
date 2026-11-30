@@ -861,20 +861,8 @@ def is_event_checkin_first_card_highlighted(image: Any) -> bool:
     return cyan_ratio >= 0.20
 
 
-_RIBBON_CLAIMED_KEYWORDS: tuple[str, ...] = ("已签到", "已领取", "已完成", "已签", "已领")
-_RIBBON_LOCKED_KEYWORDS: tuple[str, ...] = ("未到时间", "未解锁", "未开启", "明日", "敬请期待")
-_RIBBON_CLAIMABLE_SUBSTRINGS: tuple[str, ...] = (
-    "可签到",
-    "点击签到",
-    "立即签到",
-    "补签",
-    "可领取",
-    "点击领取",
-    "立即领取",
-    "一键签到",
-    "一键领取",
-)
-_RIBBON_CLAIMABLE_EXACT: frozenset[str] = frozenset({"签到", "领取", "每日签到"})
+_RIBBON_CLAIMED_KEYWORDS: tuple[str, ...] = ("已签到", "已补签", "已领取", "已完成", "已签", "已领")
+_RIBBON_LOCKED_KEYWORDS: tuple[str, ...] = ("未到时间", "未解锁", "未开启", "明日", "敬请期待", "不可", "不能", "无法")
 _GENERIC_CHECKIN_BUTTON_EXACT: frozenset[str] = frozenset(
     {
         "签到",
@@ -889,6 +877,7 @@ _GENERIC_CHECKIN_BUTTON_EXACT: frozenset[str] = frozenset(
         "每日签到",
     }
 )
+_RIBBON_CLAIMABLE_EXACT = _GENERIC_CHECKIN_BUTTON_EXACT | {"立即领取", "补签"}
 
 
 def _classify_ribbon_status_text(raw_text: Any) -> str | None:
@@ -901,8 +890,10 @@ def _classify_ribbon_status_text(raw_text: Any) -> str | None:
         return "claimed"
     if any(kw in cleaned for kw in _RIBBON_LOCKED_KEYWORDS):
         return "locked"
-    if cleaned in _RIBBON_CLAIMABLE_EXACT or any(kw in cleaned for kw in _RIBBON_CLAIMABLE_SUBSTRINGS):
+    if cleaned in _RIBBON_CLAIMABLE_EXACT:
         return "claimable"
+    if any(kw in cleaned for kw in ("领取", "签到", "补签")):
+        return "locked"
     return None
 
 
@@ -976,6 +967,8 @@ def parse_ribbon_checkin_columns(
                 best_dist = dist
                 matched_col = col
         if matched_col is not None:
+            if matched_col["status"] in ("claimed", "locked"):
+                continue
             matched_col["status"] = status
             if status == "claimable":
                 matched_col["tap_point"] = tap_pt

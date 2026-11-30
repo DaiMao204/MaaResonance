@@ -48,6 +48,35 @@ import profile_prestige_action as trade
 
 
 class TradeRuntimeFixTest(unittest.TestCase):
+    def test_travel_screencap_waits_for_reconnect_and_honors_pc_stop(self) -> None:
+        from agent.utils import network_guard
+        from tests.test_network_guard import _make_network_popup_bgr, _make_clean_bgr
+
+        popup, clean = _make_network_popup_bgr(), _make_clean_bgr()
+        receipt = types.SimpleNamespace(wait=lambda: types.SimpleNamespace(succeeded=True))
+        for enabled, limit, expected, clicks, stops in (
+            (False, 2, popup, 0, 0), (True, 2, clean, 1, 0), (True, 1, None, 0, 1),
+        ):
+            with self.subTest(enabled=enabled, limit=limit):
+                network_guard.reset_network_guard_all()
+                self.addCleanup(network_guard.reset_network_guard_all)
+                controller = types.SimpleNamespace(info={"type": "win32"}, cached_image=clean,
+                                                   post_screencap=lambda: receipt)
+                tasker = types.SimpleNamespace(controller=controller, stopping=False, post_stop=Mock())
+                cfg = {"enabled": enabled, "max_retries": limit, "pc_popup_alert": False}
+                ctx = types.SimpleNamespace(tasker=tasker, get_node_data=lambda _: {"attach": cfg})
+                with (
+                    patch.dict(trade._MANUAL_TWO_CITY_STATE, {"trade_phase": "travel"}),
+                    patch.object(trade, "_manual_two_city_raw_screencap", return_value=popup),
+                    patch.object(network_guard, "_is_adb_controller", return_value=False),
+                    patch.object(network_guard, "ocr_roi", return_value=[{"text": "当前网络不佳，请尝试重新连接"}]),
+                    patch.object(network_guard, "sleep_with_stop", return_value=True),
+                    patch.object(network_guard, "tap_point", return_value=True) as tap,
+                ):
+                    self.assertIs(trade._manual_two_city_screencap(ctx), expected)
+                    self.assertEqual(tap.call_count, clicks)
+                    self.assertEqual(tasker.post_stop.call_count, stops)
+
     def setUp(self) -> None:
         self.goods = ["明前龙井", "龙井茶", "武林丝绸", "临安山核桃", "西湖醋鱼", "羽纸扇", "叫化童鸡"]
         self.leg = {
@@ -541,6 +570,7 @@ class TradeRuntimeFixTest(unittest.TestCase):
         self.assertEqual(continue_node["post_delay"], 0)
         self.assertEqual(continue_node["rate_limit"], 100)
         self.assertEqual(continue_node["next"], [
+            "[JumpBack]CommonNetworkPoorGuard",
             "ManualTwoCityBusinessRouteSpeedProjectileEnabled",
             "ManualTwoCityBusinessTravelPickupProgressCheck",
             "ManualTwoCityBusinessRouteAutoPickupAvailable",
@@ -558,13 +588,13 @@ class TradeRuntimeFixTest(unittest.TestCase):
         self.assertEqual(progress_node["on_error"], "ManualTwoCityBusinessTravelPickupContinue")
         self.assertNotIn("ManualTwoCityBusinessRouteAutoPickupUsed", pipeline)
         startup_next = pipeline["ManualTwoCityBusinessStartupTravelRecover"]["next"]
-        self.assertEqual(startup_next[0], "ManualTwoCityBusinessRouteAutoPickupAvailable")
+        self.assertEqual(startup_next[:2], ["[JumpBack]CommonNetworkPoorGuard", "ManualTwoCityBusinessRouteAutoPickupAvailable"])
         self.assertLess(
             startup_next.index("ManualTwoCityBusinessRouteAutoPickupAvailable"),
             startup_next.index("ManualTwoCityBusinessRouteSpeedProjectileEnabled"),
         )
         monitor_next = pipeline["ManualTwoCityBusinessTravelMonitor"]["next"]
-        self.assertEqual(monitor_next[0], "ManualTwoCityBusinessRouteAutoPickupAvailable")
+        self.assertEqual(monitor_next[:2], ["[JumpBack]CommonNetworkPoorGuard", "ManualTwoCityBusinessRouteAutoPickupAvailable"])
         self.assertLess(
             monitor_next.index("ManualTwoCityBusinessRouteAutoPickupAvailable"),
             monitor_next.index("ManualTwoCityBusinessRouteSpeedProjectileEnabled"),

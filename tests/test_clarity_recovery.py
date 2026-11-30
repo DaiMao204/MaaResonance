@@ -151,7 +151,7 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
         self.assertEqual(choose_clarity_card(cards, limits=limits, used_counts={"huashi": 7})["key"], "huashi")
         self.assertIsNone(choose_clarity_card(cards, limits=limits, used_counts={"huashi": 8}))
 
-    def run_recovery(self, limits, screens, used=None):
+    def run_recovery(self, limits, screens, used=None, *, captures=None):
         from agent import clarity_recovery_action as recovery
 
         counts = dict(used or {})
@@ -159,13 +159,35 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
                                custom_action_param=limits)
         with (
             patch.dict(recovery._CLARITY_USED_BY_TASK, {71: counts}, clear=True),
-            patch.object(recovery, "safe_screencap", return_value=object()),
+            patch.object(recovery, "safe_screencap", return_value=object(), side_effect=captures),
             patch.object(recovery, "sleep_with_stop", return_value=True),
             patch.object(recovery, "ocr_roi", side_effect=screens),
             patch.object(recovery, "tap_point", return_value=True) as tap,
         ):
             ok = recovery.ClarityRecoveryAction().run(SimpleNamespace(), argv)
         return ok, [call.args[2] for call in tap.call_args_list], counts
+
+    def test_restart_after_payment_reserves_one_use_until_the_task_ends(self) -> None:
+        from agent.utils.network_guard import NetworkRestartedToLobbyError
+
+        screen = self._sample_screen_entries()
+        limits = {"huashi_use_limit": 1}
+        dialog = [{"text": "请选择补充次数"}, {"text": "确定", "box": [970, 570, 60, 30]}]
+
+        before = self.run_recovery(limits, [screen], captures=[1, NetworkRestartedToLobbyError()])
+        self.assertEqual(before, (True, [(1085, 585)], {}))
+        for received in (False, True):
+            with self.subTest(received=received):
+                screens = [screen, dialog]
+                if received:
+                    screens.append([{"text": "已恢复"}])
+                captures = [1] * len(screens) + [NetworkRestartedToLobbyError()]
+                ok, taps, used = self.run_recovery(limits, screens, captures=captures)
+                self.assertTrue(ok)
+                self.assertEqual(taps.count((1000, 585)), 1)
+                self.assertEqual(used, {"huashi": 1})
+                after_restart = [dict(e, text="每日限购7/8") if e["text"] == "每日限购8/8" else e for e in screen]
+                self.assertEqual(self.run_recovery(limits, [after_restart], used), (False, [], {"huashi": 1}))
 
     def test_unselected_popup_never_uses_a_quota(self) -> None:
         prompt = [{"text": "当前澄明度"}, {"text": "确认", "box": [970, 570, 60, 30]}]

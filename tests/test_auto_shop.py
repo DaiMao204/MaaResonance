@@ -9,7 +9,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -919,14 +919,16 @@ class AutoShopLogicTest(unittest.TestCase):
             self.assertFalse(partial2)
             mock_tap_skip.assert_not_called()
 
-    def _replay_purchase(self, kind, maximum, reserve, *, costs=(), price=None, fault=None, allow_gold=True):
+    def _replay_purchase(self, kind, maximum, reserve, *, costs=(), price=None, fault=None, allow_gold=True,
+                         restart_at=None):
         """Drive the purchase action with a modal whose OCR changes in response to each button tap."""
         with _real_maa_resource() as resource:
             if resource is None:
                 self.skipTest("maafw is not installed")
             import agent.auto_shop_action as asa
+            from agent.utils.network_guard import NetworkRestartedToLobbyError
 
-            ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+            ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False, post_stop=Mock()))
             gold_image = np.full((720, 1280, 3), 28, dtype=np.uint8)
             blank_image = gold_image.copy()
             _paint_bgr(gold_image, 615, 429, 645, 470, (45, 175, 230))
@@ -947,6 +949,8 @@ class AutoShopLogicTest(unittest.TestCase):
                 taps.append(label)
                 if point == (983, 534):
                     confirmations.append((qty, cost_fn(qty)))
+                    if restart_at:
+                        shelf["remaining"] -= qty
                 elif point in [(386, 377), (447, 377), (826, 377), (892, 377)]:
                     adjusted = True
                     if point == (386, 377):
@@ -986,18 +990,54 @@ class AutoShopLogicTest(unittest.TestCase):
                 patch.object(asa, "ocr_roi", side_effect=ocr),
                 patch.object(asa, "tap_point", side_effect=tap),
                 patch.object(asa, "sleep_with_stop", return_value=True),
-                patch.object(asa, "dismiss_reward_popup_if_present", return_value=True),
+                patch.object(asa, "dismiss_reward_popup_if_present", return_value=True) as reward,
                 patch.object(asa, "parse_hq_balances", return_value={"gold": 100}),
                 patch.object(asa, "parse_hq_shop_cards", return_value=[shelf]),
                 patch.object(asa, "parse_exchange_shop_rows", return_value=[shelf]),
             ):
-                if kind == "hq":
+                if restart_at:
+                    rule = f"{name}:周*1"
+                    config = {"hq_enabled": kind == "hq", "fuming_enabled": kind == "fuming",
+                              "chamber_enabled": kind == "chamber", "hq_gold_items": rule,
+                              "fuming_items": rule, "chamber_items": rule, "hq_gold_reserve": "0",
+                              "fuming_purple_reserve": "0", "chamber_reserve": "0"}
+                    drawer = [(gold_image, [])]
+                    if restart_at == "before_submit":
+                        drawer.insert(0, NetworkRestartedToLobbyError())
+                    else:
+                        reward.side_effect = [NetworkRestartedToLobbyError(), True]
+                    with (
+                        patch.object(asa, "_resolve_shop_params", return_value=config),
+                        patch.object(asa, "open_drawer", side_effect=drawer) as open_drawer,
+                        patch.object(asa, "read_drawer_uid", return_value="test"),
+                        patch.object(asa, "enter_mall_from_open_drawer", return_value=True),
+                        patch.object(asa, "select_mall_tab", return_value=(True, gold_image, None)),
+                        patch.object(asa, "enter_current_city_chamber_exchange", return_value=(True, "")),
+                        patch.object(asa, "load_auto_shop_state", return_value={"accounts": {}}),
+                        patch.object(asa, "save_auto_shop_state") as save,
+                        patch.object(asa, "return_to_lobby", return_value=True),
+                    ):
+                        result = asa.AutoShopRunAction().run(ctx, SimpleNamespace(node_name="AutoShopStart"))
+                    result = (result.success, open_drawer.call_count, save.call_count, ctx.tasker.post_stop.call_count)
+                elif kind == "hq":
                     result = asa._run_black_moon_hq(ctx, "Replay", rules, reserve, False, [], 0)
                 else:
                     result = asa._run_exchange_shop(
                         ctx, "Replay", rules, reserve, shop_kind=kind, allow_gold_medal=allow_gold
                     )
             return result, reads, taps, confirmations
+
+    def test_shop_restart_never_replays_a_submitted_purchase(self) -> None:
+        for shop, medal in (("hq", "gold"), ("fuming", "purple_medal"), ("chamber", "mileage")):
+            costs = [{"medal": medal, "balance": 100, "unit_cost": 1}]
+            for restart_at in ("before_submit", "after_submit"):
+                with self.subTest(shop=shop, restart_at=restart_at):
+                    result, _, _, confirmations = self._replay_purchase(
+                        shop, 5, 0, costs=costs, restart_at=restart_at
+                    )
+                    self.assertEqual(confirmations, [(1, 1)])
+                    expected = (True, 2, 1, 0) if restart_at == "before_submit" else (False, 1, 0, 1)
+                    self.assertEqual(result, expected)
 
     def test_exchange_reads_actual_quantity_after_40_steps(self) -> None:
         mileage = [{"medal": "mileage", "balance": 100, "unit_cost": 1}]

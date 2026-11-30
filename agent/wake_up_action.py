@@ -18,6 +18,7 @@ from maa_resonance.logic.daily_routine import (
 from maa_resonance.logic.wake_up import (
     WAKEUP_POPUP_SAFE_POINT,
     choose_wake_up_action,
+    is_android_launcher,
     is_game_screen_entries,
     is_loading_screen,
 )
@@ -85,7 +86,9 @@ def run_wake_up_to_lobby(
         full_entries = ocr_roi(context, img, f"{prefix}InitFull", [0, 0, 1280, 720])
         if not is_game_screen_entries(full_entries):
             print("[WakeUp] 检测到 ADB 未处于游戏画面，尝试拉起《雷索纳斯》...", flush=True)
-            context.run_action("WakeUpAdbStartApp", [0, 0, 1280, 720])
+            detail = context.run_action("WakeUpAdbStartApp", [0, 0, 1280, 720])
+            if not getattr(detail, "success", False):
+                return False
             if not sleep_with_stop(context, 6.0):
                 return False
 
@@ -128,6 +131,9 @@ def run_wake_up_to_lobby(
             continue
 
         full_entries = ocr_roi(context, img, f"{prefix}Full{step}", [0, 0, 1280, 720])
+        if is_android_launcher(full_entries):
+            print("[WakeUp] 仍在安卓桌面，停止唤醒。", flush=True)
+            return False
         has_top_back = is_top_back_button_visible(img)
         has_top_home = (
             has_top_back

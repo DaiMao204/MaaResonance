@@ -8,7 +8,7 @@ from maa.custom_action import CustomAction
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
-from agent.utils.network_guard import exit_on_network_restart
+from agent.utils.network_guard import NetworkRestartedToLobbyError, exit_on_network_restart
 from maa_resonance.logic.clarity_recovery import (
     CLARITY_BACK_POINT,
     CLARITY_POPUP_ROI,
@@ -201,15 +201,20 @@ class ClarityRecoveryAction(CustomAction):
                 excluded_keys.add(key)
                 continue
 
-            return self._confirm_popup_and_finish(
-                context,
-                argv.node_name,
-                popup_entries,
-                attempt=attempt,
-                card=chosen,
-                before_status=status,
-                used_counts=_CLARITY_USED_BY_TASK.setdefault(task_key, used_counts),
-            )
+            used_counts = _CLARITY_USED_BY_TASK.setdefault(task_key, used_counts)
+            uses_before = used_counts.get(key, 0)
+            try:
+                return self._confirm_popup_and_finish(
+                    context, argv.node_name, popup_entries, attempt=attempt,
+                    card=chosen, before_status=status, used_counts=used_counts,
+                )
+            except NetworkRestartedToLobbyError:
+                # The first guarded frame in this helper is read after sending
+                # confirmation. A restart can hide the receipt for a real charge.
+                if used_counts.get(key, 0) == uses_before:
+                    used_counts[key] = uses_before + 1
+                    print(f"[ClarityRecovery] {chosen['name']} 已提交确认，重启后保留本次配额。", flush=True)
+                raise
 
         return False
 
