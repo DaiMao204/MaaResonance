@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
-from maa_resonance.logic.profile_parser import parse_account_uid
+from maa_resonance.logic.profile_parser import parse_account_uid, should_confirm_uid_via_drawer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,6 +83,21 @@ class ProfileUidParserTest(unittest.TestCase):
                 self.assertGreaterEqual(x + w, uid_x + uid_w)
                 self.assertGreaterEqual(y + h, uid_y + uid_h)
                 self.assertGreaterEqual(y, level_bottom)
+
+    def test_should_confirm_uid_via_drawer_policy(self) -> None:
+        self.assertIsNone(parse_account_uid(["UD:8020083699"]))
+        self.assertTrue(should_confirm_uid_via_drawer(None, has_local_account=True, min_digit_score=0.99))
+        self.assertTrue(should_confirm_uid_via_drawer("8820083699", has_local_account=False, min_digit_score=0.99))
+        self.assertTrue(should_confirm_uid_via_drawer("8020083699", has_local_account=True, min_digit_score=0.908))
+        self.assertTrue(
+            should_confirm_uid_via_drawer(
+                "8020083699",
+                has_local_account=True,
+                min_digit_score=0.99,
+                expected_uid="8820083699",
+            )
+        )
+        self.assertFalse(should_confirm_uid_via_drawer("8820083699", has_local_account=True, min_digit_score=0.988))
 
 
 if __name__ == "__main__":

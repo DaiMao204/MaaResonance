@@ -38,6 +38,7 @@ from maa_resonance.logic.profile_parser import crew_warehouse_readiness
 from maa_resonance.logic.profile_parser import load_city_names
 from maa_resonance.logic.profile_parser import load_role_names
 from maa_resonance.logic.profile_parser import parse_account_uid
+from maa_resonance.logic.profile_parser import should_confirm_uid_via_drawer
 from maa_resonance.logic.profile_parser import parse_cargo_capacity
 from maa_resonance.logic.profile_parser import parse_city_prestige_values
 from maa_resonance.logic.profile_parser import parse_city_prestige_values_from_entries
@@ -2687,7 +2688,20 @@ class ProfilePrestigeReadAction(CustomAction):
 @AgentServer.custom_action("profile_uid_read")
 class ProfileUidReadAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        payload = _record_profile_uid(_ocr_texts(argv))
+        identity_state = _MANUAL_TWO_CITY_STATE or {}
+        expected_uid = (
+            str(identity_state.get("account_identity_uid") or "").strip()
+            if identity_state.get("account_identity_confirmed")
+            else ""
+        )
+        texts = _resolve_account_uid_texts_with_drawer_fallback(
+            context,
+            argv,
+            _ocr_texts(argv),
+            prefix="ProfileUidDrawer",
+            expected_uid=expected_uid,
+        )
+        payload = _record_profile_uid(texts)
         _json_payload("profile_uid_read", payload)
         return bool(payload.get("ok"))
 
@@ -4655,10 +4669,107 @@ class ManualTwoCityBusinessAccountIdentityMainMapReadyAction(CustomAction):
         return False
 
 
+def _extract_uid_digit_min_score(detail: Any) -> float | None:
+    """Return lowest OCR confidence score among digit-bearing entries in reco_detail."""
+    scores: list[float] = []
+
+    def visit(value: Any) -> None:
+        if value is None:
+            return
+        text = getattr(value, "text", None)
+        score = getattr(value, "score", None)
+        if isinstance(value, dict):
+            if text is None:
+                text = value.get("text")
+            if score is None:
+                score = value.get("score")
+        if text is not None and score is not None and re.search(r"\d{4,}", clean_text(str(text))):
+            try:
+                scores.append(float(score))
+            except (TypeError, ValueError):
+                pass
+        if isinstance(value, dict):
+            for item in value.values():
+                visit(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item)
+
+    for result in _collect_ocr_result_objects(detail):
+        visit(result)
+    return min(scores) if scores else None
+
+
+def _read_uid_via_avatar_drawer(context: Context | None, prefix: str) -> str:
+    """Open the left avatar drawer to read clear large-font UID, then return to lobby."""
+    if context is None:
+        return ""
+    try:
+        from agent.utils.lobby_nav import open_drawer, return_to_lobby
+        from agent.utils.mall_nav import read_drawer_uid
+    except ImportError:
+        from utils.lobby_nav import open_drawer, return_to_lobby
+        from utils.mall_nav import read_drawer_uid
+
+    uid = ""
+    try:
+        drawer_img, _entries = open_drawer(context, prefix)
+        if drawer_img is not None:
+            uid = str(read_drawer_uid(context, prefix, drawer_img) or "").strip()
+    finally:
+        tasker = getattr(context, "tasker", None)
+        if getattr(tasker, "stopping", False) is not True:
+            return_to_lobby(context, f"{prefix}BackLobby", max_steps=4)
+    return uid if re.fullmatch(r"\d{6,14}", uid) else ""
+
+
+def _resolve_account_uid_texts_with_drawer_fallback(
+    context: Context | None,
+    argv: Any,
+    texts: list[str],
+    *,
+    prefix: str,
+    expected_uid: str = "",
+) -> list[str]:
+    """Confirm UID via the avatar drawer when main-map tiny UID OCR fails or is low-confidence."""
+    if context is None:
+        return texts
+    parsed = parse_account_uid(texts)
+    has_local = bool(_load_account_config(parsed)) if parsed else False
+    min_score = _extract_uid_digit_min_score(getattr(argv, "reco_detail", None))
+    if not should_confirm_uid_via_drawer(
+        parsed,
+        has_local_account=has_local,
+        min_digit_score=min_score,
+        expected_uid=expected_uid,
+    ):
+        return texts
+    drawer_uid = _read_uid_via_avatar_drawer(context, prefix)
+    if drawer_uid:
+        _append_user_log(
+            _manual_two_city_current_task_entry(_manual_two_city_state()),
+            f"主界面小字 UID 识别存疑，已通过头像抽屉确认账号 UID：{drawer_uid}。",
+            event="account_uid_drawer_fallback_confirmed",
+            data={
+                "main_map_uid": parsed or "",
+                "drawer_uid": drawer_uid,
+                "min_digit_score": min_score,
+            },
+        )
+        return [f"UID:{drawer_uid}"]
+    return texts
+
+
 @AgentServer.custom_action("manual_two_city_business_account_identity_read")
 class ManualTwoCityBusinessAccountIdentityReadAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        return _manual_two_city_confirm_account_identity(_ocr_texts(argv))
+        texts = _resolve_account_uid_texts_with_drawer_fallback(
+            context,
+            argv,
+            _ocr_texts(argv),
+            prefix="TradeUidDrawer",
+        )
+        return _manual_two_city_confirm_account_identity(texts)
 
 
 @AgentServer.custom_action("manual_two_city_business_account_identity_read_failed")
