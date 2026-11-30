@@ -10,11 +10,16 @@ from maa.custom_action import CustomAction
 from agent.utils.action_helpers import ocr_roi, parse_action_param, tap_point
 from agent.utils.input_guard import get_effective_controller_info, safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_drawer, is_lobby, is_stopping, return_to_lobby
-from maa_resonance.logic.daily_routine import DRAWER_CLOSE_POINT
+from maa_resonance.logic.daily_routine import (
+    DRAWER_CLOSE_POINT,
+    is_top_back_button_visible,
+    is_top_home_button_visible,
+)
 from maa_resonance.logic.wake_up import (
     WAKEUP_POPUP_SAFE_POINT,
     choose_wake_up_action,
     is_game_screen_entries,
+    is_loading_screen,
 )
 
 WAKEUP_ATTACH_NODES: tuple[str, ...] = (
@@ -40,12 +45,183 @@ def _resolve_wake_up_params(context: Context, argv: CustomAction.RunArg) -> dict
 
 def _is_adb_controller(context: Context) -> bool:
     info = get_effective_controller_info(context)
-    ctrl_type = str(info.get("type") or "").strip().lower()
+    ctrl_type = str(info.get("type") or "").strip().lower() if isinstance(info, dict) else ""
     if ctrl_type:
         return ctrl_type == "adb"
     ctrl = getattr(getattr(context, "tasker", None), "controller", None)
     cls_name = type(ctrl).__name__.lower() if ctrl is not None else ""
     return "adb" in cls_name
+
+
+def run_wake_up_to_lobby(
+    context: Context,
+    *,
+    prefix: str = "WakeUp",
+    auto_launch_adb: bool = True,
+    auto_confirm_small_update: bool = True,
+    allow_blind_dismiss: bool = True,
+    max_download_mb: float = 200.0,
+    max_steps: int = 36,
+) -> bool:
+    """Bring the game to the train lobby cleanly across ADB and Win32 PC."""
+    img = safe_screencap(context)
+    if img is None:
+        return False
+
+    drawer_open, _ = is_drawer(context, f"{prefix}InitDrawer", img)
+    if drawer_open:
+        tap_point(context, f"{prefix}CloseInitDrawer", DRAWER_CLOSE_POINT)
+        if not sleep_with_stop(context, 0.7):
+            return False
+        img = safe_screencap(context)
+        if img is None:
+            return False
+
+    if is_lobby(context, f"{prefix}InitLobby", img):
+        print("[WakeUp] 当前已在列车大厅，直接进入后续日常。", flush=True)
+        return True
+
+    if _is_adb_controller(context) and auto_launch_adb:
+        full_entries = ocr_roi(context, img, f"{prefix}InitFull", [0, 0, 1280, 720])
+        if not is_game_screen_entries(full_entries):
+            print("[WakeUp] 检测到 ADB 未处于游戏画面，尝试拉起《雷索纳斯》...", flush=True)
+            context.run_action("WakeUpAdbStartApp", [0, 0, 1280, 720])
+            if not sleep_with_stop(context, 6.0):
+                return False
+
+    unknown_streak = 0
+    dismiss_streak = 0
+    blind_attempts = 0
+    nav_streak = 0
+    last_action: str | None = None
+    for step in range(max(1, int(max_steps))):
+        img = safe_screencap(context)
+        if img is None:
+            return False
+
+        drawer_open, _ = is_drawer(context, f"{prefix}D{step}", img)
+        if drawer_open:
+            if not tap_point(context, f"{prefix}CloseD{step}", DRAWER_CLOSE_POINT):
+                return False
+            unknown_streak = 0
+            dismiss_streak = 0
+            blind_attempts = 0
+            nav_streak = 0
+            last_action = None
+            if not sleep_with_stop(context, 0.7):
+                return False
+            continue
+
+        if is_lobby(context, f"{prefix}L{step}", img):
+            # Wait briefly once to catch delayed login/monthly-card overlays right after entering lobby.
+            if not sleep_with_stop(context, 1.2):
+                return False
+            verify_img = safe_screencap(context)
+            if verify_img is not None and is_lobby(context, f"{prefix}LVerify{step}", verify_img):
+                print("[WakeUp] 已稳定停在列车大厅。", flush=True)
+                return True
+            unknown_streak = 0
+            dismiss_streak = 0
+            blind_attempts = 0
+            nav_streak = 0
+            last_action = None
+            continue
+
+        full_entries = ocr_roi(context, img, f"{prefix}Full{step}", [0, 0, 1280, 720])
+        has_top_back = is_top_back_button_visible(img)
+        has_top_home = (
+            has_top_back
+            and is_top_home_button_visible(img)
+            and last_action != "nav_home"
+        )
+        decision = choose_wake_up_action(
+            full_entries,
+            max_download_mb=max_download_mb,
+            auto_confirm_small_update=auto_confirm_small_update,
+            allow_blind_dismiss=allow_blind_dismiss,
+            unknown_streak=unknown_streak,
+            dismiss_attempt=dismiss_streak,
+            has_top_back=has_top_back,
+            has_top_home=has_top_home,
+            allow_subpage_back=nav_streak < 3,
+        )
+        action = decision["action"]
+        if action == "stop_auth":
+            print("[WakeUp] 检测到账号登录/验证码/实名界面，已安全停止等待人工处理。", flush=True)
+            return False
+        if action == "stop_large_download":
+            print(
+                f"[WakeUp] 资源更新包过大或未开启自动确认（{decision.get('size_mb')} MB），已停止。",
+                flush=True,
+            )
+            return False
+
+        if action == "wait":
+            if is_loading_screen(full_entries):
+                unknown_streak = 0
+                blind_attempts = 0
+                nav_streak = 0
+            else:
+                unknown_streak += 1
+            if not allow_blind_dismiss and unknown_streak >= 4 and return_to_lobby(
+                context,
+                f"{prefix}TryBack{step}",
+                max_steps=2,
+                dismiss_point=WAKEUP_POPUP_SAFE_POINT,
+            ):
+                return True
+            if not sleep_with_stop(context, 2.0):
+                return False
+            continue
+
+        unknown_streak = 0
+        if action == "blind_dismiss":
+            dismiss_streak += 1
+            blind_attempts += 1
+            nav_streak = 0
+        elif action in ("dismiss_popup", "dismiss_news"):
+            dismiss_streak += 1
+            blind_attempts = 0
+            nav_streak = 0
+        elif action in ("nav_back", "nav_home"):
+            dismiss_streak = 0
+            blind_attempts = 0
+            nav_streak += 1
+        else:
+            dismiss_streak = 0
+            blind_attempts = 0
+            nav_streak = 0
+        last_action = action
+
+        point = decision.get("point")
+        if point is not None:
+            print(f"[WakeUp] 执行唤醒动作：{action} @ {point}", flush=True)
+            if not tap_point(context, f"{prefix}Act{step}_{action}", point):
+                return False
+            wait_sec = (
+                4.0
+                if action == "confirm_download"
+                else 2.0
+                if action == "tap_title"
+                else 1.05
+                if action in ("nav_back", "nav_home")
+                else 1.2
+            )
+            if not sleep_with_stop(context, wait_sec):
+                return False
+
+        if action == "blind_dismiss" and blind_attempts >= 3 and (bool(full_entries) or blind_attempts >= 4):
+            blind_attempts = 0
+            if return_to_lobby(
+                context,
+                f"{prefix}TryBack{step}",
+                max_steps=2,
+                dismiss_point=WAKEUP_POPUP_SAFE_POINT,
+            ):
+                return True
+
+    print("[WakeUp] 超时未能确认到达列车大厅。", flush=True)
+    return False
 
 
 @AgentServer.custom_action("wake_up_to_lobby")
@@ -59,109 +235,12 @@ class WakeUpToLobbyAction(CustomAction):
         auto_confirm_update = bool(params.get("auto_confirm_small_update", True))
         allow_blind_dismiss = bool(params.get("allow_blind_dismiss", True))
         max_download_mb = float(params.get("max_download_mb", 200.0) or 200.0)
-
-        img = safe_screencap(context)
-        if img is None:
-            return CustomAction.RunResult(success=False)
-
-        drawer_open, _ = is_drawer(context, f"{prefix}InitDrawer", img)
-        if drawer_open:
-            tap_point(context, f"{prefix}CloseInitDrawer", DRAWER_CLOSE_POINT)
-            sleep_with_stop(context, 0.7)
-            img = safe_screencap(context)
-            if img is None:
-                return CustomAction.RunResult(success=False)
-
-        if is_lobby(context, f"{prefix}InitLobby", img):
-            print("[WakeUp] 当前已在列车大厅，直接进入后续日常。", flush=True)
-            return CustomAction.RunResult(success=True)
-
-        full_entries = ocr_roi(context, img, f"{prefix}InitFull", [0, 0, 1280, 720])
-        if _is_adb_controller(context) and auto_launch_adb and not is_game_screen_entries(full_entries):
-            print("[WakeUp] 检测到 ADB 未处于游戏画面，尝试拉起《雷索纳斯》...", flush=True)
-            context.run_action("WakeUpAdbStartApp", [0, 0, 1280, 720])
-            if not sleep_with_stop(context, 6.0):
-                return CustomAction.RunResult(success=False)
-
-        unknown_streak = 0
-        dismiss_streak = 0
-        for step in range(36):
-            img = safe_screencap(context)
-            if img is None:
-                return CustomAction.RunResult(success=False)
-
-            drawer_open, _ = is_drawer(context, f"{prefix}D{step}", img)
-            if drawer_open:
-                if not tap_point(context, f"{prefix}CloseD{step}", DRAWER_CLOSE_POINT):
-                    return CustomAction.RunResult(success=False)
-                unknown_streak = 0
-                dismiss_streak = 0
-                if not sleep_with_stop(context, 0.7):
-                    return CustomAction.RunResult(success=False)
-                continue
-
-            if is_lobby(context, f"{prefix}L{step}", img):
-                # Wait briefly once to catch delayed login/monthly-card overlays right after entering lobby.
-                if not sleep_with_stop(context, 1.2):
-                    return CustomAction.RunResult(success=False)
-                verify_img = safe_screencap(context)
-                if verify_img is not None and is_lobby(context, f"{prefix}LVerify{step}", verify_img):
-                    print("[WakeUp] 已稳定停在列车大厅。", flush=True)
-                    return CustomAction.RunResult(success=True)
-                unknown_streak = 0
-                dismiss_streak = 0
-                continue
-
-            full_entries = ocr_roi(context, img, f"{prefix}Full{step}", [0, 0, 1280, 720])
-            decision = choose_wake_up_action(
-                full_entries,
-                max_download_mb=max_download_mb,
-                auto_confirm_small_update=auto_confirm_update,
-                allow_blind_dismiss=allow_blind_dismiss,
-                unknown_streak=unknown_streak,
-                dismiss_attempt=dismiss_streak,
-            )
-            action = decision["action"]
-            if action == "stop_auth":
-                print("[WakeUp] 检测到账号登录/验证码/实名界面，已安全停止等待人工处理。", flush=True)
-                return CustomAction.RunResult(success=False)
-            if action == "stop_large_download":
-                print(
-                    f"[WakeUp] 资源更新包过大或未开启自动确认（{decision.get('size_mb')} MB），已停止。",
-                    flush=True,
-                )
-                return CustomAction.RunResult(success=False)
-
-            if action == "wait":
-                dismiss_streak = 0
-                if not is_game_screen_entries(full_entries):
-                    unknown_streak += 1
-                else:
-                    unknown_streak = 0
-                if unknown_streak >= 4 and return_to_lobby(
-                    context,
-                    f"{prefix}TryBack{step}",
-                    max_steps=2,
-                    dismiss_point=WAKEUP_POPUP_SAFE_POINT,
-                ):
-                    return CustomAction.RunResult(success=True)
-                if not sleep_with_stop(context, 2.0):
-                    return CustomAction.RunResult(success=False)
-                continue
-
-            unknown_streak = 0
-            if action in ("dismiss_popup", "blind_dismiss", "dismiss_news"):
-                dismiss_streak += 1
-            else:
-                dismiss_streak = 0
-            point = decision.get("point")
-            if point is not None:
-                print(f"[WakeUp] 执行唤醒动作：{action} @ {point}", flush=True)
-                if not tap_point(context, f"{prefix}Act{step}_{action}", point):
-                    return CustomAction.RunResult(success=False)
-                wait_sec = 4.0 if action == "confirm_download" else 2.0 if action == "tap_title" else 1.2
-                if not sleep_with_stop(context, wait_sec):
-                    return CustomAction.RunResult(success=False)
-
-        print("[WakeUp] 超时未能确认到达列车大厅。", flush=True)
-        return CustomAction.RunResult(success=False)
+        ok = run_wake_up_to_lobby(
+            context,
+            prefix=prefix,
+            auto_launch_adb=auto_launch_adb,
+            auto_confirm_small_update=auto_confirm_update,
+            allow_blind_dismiss=allow_blind_dismiss,
+            max_download_mb=max_download_mb,
+        )
+        return CustomAction.RunResult(success=ok)

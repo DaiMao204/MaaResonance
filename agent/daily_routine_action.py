@@ -1,6 +1,7 @@
 """Custom MaaFramework actions for Auto Daily (自动日常)."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from maa.agent.agent_server import AgentServer
@@ -8,7 +9,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
-from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
+from agent.utils.activity_hub_nav import open_activity_hub
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.mall_nav import open_mall_from_lobby, select_mall_tab
 from agent.utils.lobby_nav import (
@@ -19,6 +20,16 @@ from agent.utils.lobby_nav import (
     open_drawer as _shared_open_drawer,
     return_to_lobby as _shared_return_to_lobby,
 )
+from maa_resonance.logic.activity_hub import (
+    ACTIVITY_HUB_SCROLL_SWIPE,
+    ACTIVITY_HUB_SIDEBAR_ROI,
+    find_activity_cards,
+    find_activity_category_point,
+    has_activity_card_red_dot,
+    is_activity_hub_entries,
+    is_category_expanded,
+    list_category_card_labels,
+)
 from maa_resonance.logic.daily_routine import (
     ACTIVITY_CARD_BOTTOM_ROI,
     ACTIVITY_CHEST_MILESTONES,
@@ -28,7 +39,11 @@ from maa_resonance.logic.daily_routine import (
     ACTIVITY_TAB_FALLBACK,
     ACTIVITY_TOP_TABS_ROI,
     CHECKIN_CARDS_ROI,
+    CHECKIN_GENERIC_BTN_ROI,
     CHECKIN_HEADER_ROI,
+    CHECKIN_RIBBON_DAY_ROI,
+    CHECKIN_RIBBON_STATUS_ROI,
+    CHECKIN_RIBBON_SWIPE_LEFT,
     DISPATCH_CARD_STRIP_ROI,
     DISPATCH_CLAIM_BTN_ROI,
     DISPATCH_HEADER_ROI,
@@ -95,9 +110,11 @@ from maa_resonance.logic.daily_routine import (
     find_eternal_supply_claim_point,
     find_event_checkin_first_card_point,
     find_friend_support_coin_point,
+    find_generic_checkin_claim_point,
     find_lobby_revenue_pill_point,
     find_mail_claim_all_point,
     find_revenue_ranking_stamp_point,
+    find_ribbon_checkin_claim_point,
     find_unliked_leaderboard_points,
     has_friend_support_coin_bubble,
     has_like_limit_toast,
@@ -123,11 +140,14 @@ from maa_resonance.logic.daily_routine import (
     is_mail_screen_entries,
     is_revenue_ranking_entries,
     is_revenue_report_entries,
+    is_ribbon_checkin_screen_entries,
     is_tiger_wealth_ranking_entries,
     is_top_home_button_visible,
     parse_battle_pass_title,
     parse_daily_activity_score,
     parse_like_progress,
+    parse_ribbon_checkin_columns,
+    should_scroll_ribbon_checkin_right,
 )
 
 
@@ -869,8 +889,6 @@ class DailyRoutineBattlePassAction(CustomAction):
             for card in init_cards
             if is_battle_pass_title_visited(card["label"], visited_titles)
         ]
-        if not visited_card_ys:
-            visited_card_ys = [PASS_SLOT_POINTS[0][1]]
 
         for loop_idx in range(3):
             if loop_idx == 0:
@@ -896,16 +914,17 @@ class DailyRoutineBattlePassAction(CustomAction):
                 text_x, text_y = next_ocr_card["text_point"]
                 tap_candidates = [
                     (card_x, card_y),
-                    (max(60, text_x + 15), max(210, text_y - 4)),
+                    (max(60, text_x + 15), max(125, text_y - 4)),
                     (145, card_y),
                 ]
                 is_ocr_target = True
             else:
+                slot_skip_ys = visited_card_ys or [PASS_SLOT_POINTS[0][1]]
                 slot_pt = next(
                     (
                         pt
                         for pt in PASS_SLOT_POINTS
-                        if all(abs(pt[1] - vy) >= 35 for vy in visited_card_ys)
+                        if all(abs(pt[1] - vy) >= 35 for vy in slot_skip_ys)
                     ),
                     None,
                 )
@@ -1042,7 +1061,246 @@ class DailyRoutineFriendSupportAction(CustomAction):
 
 @AgentServer.custom_action("daily_routine_event_checkin")
 class DailyRoutineEventCheckinAction(CustomAction):
-    """Open Activity Hub -> 限时活动 -> 启程签到 and claim available check-in reward."""
+    """Open Activity Hub -> 限时活动 and claim all available '*签到' event rewards."""
+
+    @staticmethod
+    def _ribbon_sig(
+        day_entries: list[dict[str, Any]],
+        status_entries: list[dict[str, Any]],
+    ) -> tuple[tuple[int, str], ...]:
+        cols = parse_ribbon_checkin_columns(day_entries, status_entries)
+        return tuple((int(col["x"]) // 25, str(col["status"])) for col in cols)
+
+    def _claim_horizontal_checkin(
+        self,
+        context: Context,
+        prefix: str,
+        init_img: Any,
+        init_payload: tuple[list[dict[str, Any]], list[dict[str, Any]]],
+        *,
+        had_red_dot: bool,
+    ) -> tuple[bool, int]:
+        claimed = 0
+        pending_red_dot = had_red_dot
+        for step in range(2):
+            if step == 0:
+                img = init_img
+                header_entries, card_entries = init_payload
+            else:
+                img = safe_screencap(context)
+                if img is None:
+                    return False, claimed
+                header_entries = _ocr_roi(context, img, f"{prefix}Hdr{step}", CHECKIN_HEADER_ROI)
+                card_entries = _ocr_roi(context, img, f"{prefix}Cards{step}", CHECKIN_CARDS_ROI)
+                if not is_event_checkin_screen_entries(header_entries, card_entries):
+                    break
+            can_claim = (pending_red_dot and step == 0) or is_event_checkin_first_card_highlighted(img)
+            if not can_claim:
+                break
+            tap_pt = find_event_checkin_first_card_point(card_entries)
+            if not _tap_point(context, f"{prefix}TapDay{step}", tap_pt):
+                return False, claimed
+            if not sleep_with_stop(context, 1.0):
+                return False, claimed
+            if not _dismiss_reward_popup_if_present(
+                context,
+                f"{prefix}Dismiss{step}",
+                dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
+            ):
+                return False, claimed
+            claimed += 1
+            pending_red_dot = False
+        return True, claimed
+
+    def _claim_ribbon_checkin(
+        self,
+        context: Context,
+        prefix: str,
+        init_img: Any,
+        init_payload: tuple[list[dict[str, Any]], list[dict[str, Any]]],
+        *,
+        had_red_dot: bool,
+    ) -> tuple[bool, int]:
+        claimed = 0
+        scrolled_right = False
+        pending_img = init_img
+        pending_payload: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = init_payload
+
+        for step in range(4):
+            if pending_payload is not None:
+                img = pending_img
+                day_entries, status_entries = pending_payload
+                pending_payload = None
+            else:
+                img = safe_screencap(context)
+                if img is None:
+                    return False, claimed
+                day_entries = _ocr_roi(context, img, f"{prefix}RibDay{step}", CHECKIN_RIBBON_DAY_ROI)
+                status_entries = _ocr_roi(context, img, f"{prefix}RibStat{step}", CHECKIN_RIBBON_STATUS_ROI)
+                if not is_ribbon_checkin_screen_entries(day_entries, status_entries):
+                    break
+
+            allow_unlabeled = had_red_dot and claimed == 0
+            tap_pt = find_ribbon_checkin_claim_point(
+                day_entries,
+                status_entries,
+                allow_unlabeled_fallback=allow_unlabeled,
+            )
+            if (
+                tap_pt is None
+                and had_red_dot
+                and not scrolled_right
+                and should_scroll_ribbon_checkin_right(day_entries, status_entries)
+            ):
+                sx1, sy1, sx2, sy2 = CHECKIN_RIBBON_SWIPE_LEFT
+                if not _swipe_points(context, f"{prefix}RibSwipe", sx1, sy1, sx2, sy2, duration=420):
+                    return False, claimed
+                if not sleep_with_stop(context, 0.65):
+                    return False, claimed
+                scrolled_right = True
+                continue
+            if tap_pt is None:
+                break
+
+            before_sig = self._ribbon_sig(day_entries, status_entries)
+            if not _tap_point(context, f"{prefix}RibTap{step}", tap_pt):
+                return False, claimed
+            if not sleep_with_stop(context, 1.0):
+                return False, claimed
+            if not _dismiss_reward_popup_if_present(
+                context,
+                f"{prefix}RibDismiss{step}",
+                dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
+            ):
+                return False, claimed
+
+            after_img = safe_screencap(context)
+            if after_img is None:
+                return False, claimed
+            after_day = _ocr_roi(context, after_img, f"{prefix}RibAfterDay{step}", CHECKIN_RIBBON_DAY_ROI)
+            after_status = _ocr_roi(context, after_img, f"{prefix}RibAfterStat{step}", CHECKIN_RIBBON_STATUS_ROI)
+            after_sig = self._ribbon_sig(after_day, after_status)
+            col_roi = (max(260, tap_pt[0] - 55), 480, 110, 180)
+            changed = (after_sig != before_sig) or images_differ_in_roi(img, after_img, col_roi, threshold=12.0)
+            if not changed:
+                break
+            claimed += 1
+            pending_img = after_img
+            pending_payload = (after_day, after_status)
+
+        return True, claimed
+
+    def _claim_generic_checkin(
+        self,
+        context: Context,
+        prefix: str,
+        init_img: Any,
+        init_entries: list[dict[str, Any]],
+    ) -> tuple[bool, int]:
+        claimed = 0
+        pending_img = init_img
+        pending_entries: list[dict[str, Any]] | None = init_entries
+        for step in range(2):
+            if pending_entries is not None:
+                img = pending_img
+                gen_entries = pending_entries
+                pending_entries = None
+            else:
+                img = safe_screencap(context)
+                if img is None:
+                    return False, claimed
+                gen_entries = _ocr_roi(context, img, f"{prefix}Gen{step}", CHECKIN_GENERIC_BTN_ROI)
+            tap_pt = find_generic_checkin_claim_point(gen_entries)
+            if tap_pt is None:
+                break
+            if not _tap_point(context, f"{prefix}GenTap{step}", tap_pt):
+                return False, claimed
+            if not sleep_with_stop(context, 1.0):
+                return False, claimed
+            if not _dismiss_reward_popup_if_present(
+                context,
+                f"{prefix}GenDismiss{step}",
+                dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
+            ):
+                return False, claimed
+            after_img = safe_screencap(context)
+            if after_img is None:
+                return False, claimed
+            after_entries = _ocr_roi(context, after_img, f"{prefix}GenAfter{step}", CHECKIN_GENERIC_BTN_ROI)
+            after_pt = find_generic_checkin_claim_point(after_entries)
+            btn_roi = (max(260, tap_pt[0] - 60), max(240, tap_pt[1] - 30), 120, 60)
+            changed = (after_pt != tap_pt) or images_differ_in_roi(img, after_img, btn_roi, threshold=12.0)
+            if not changed:
+                break
+            claimed += 1
+            pending_img = after_img
+            pending_entries = after_entries
+        return True, claimed
+
+    def _claim_current_checkin_page(
+        self,
+        context: Context,
+        prefix: str,
+        card_label: str,
+        *,
+        had_red_dot: bool,
+    ) -> tuple[bool, int]:
+        def _detect_page(frame: Any, idx: int) -> tuple[str, Any] | None:
+            hdr = _ocr_roi(context, frame, f"{prefix}HdrReady{idx}", CHECKIN_HEADER_ROI)
+            cards = _ocr_roi(context, frame, f"{prefix}CardsReady{idx}", CHECKIN_CARDS_ROI)
+            if any("启程签到" in str(e.get("text") or "") for e in hdr if isinstance(e, dict)):
+                return ("horizontal", (hdr, cards))
+            day_e = _ocr_roi(context, frame, f"{prefix}RibDayReady{idx}", CHECKIN_RIBBON_DAY_ROI)
+            status_e = _ocr_roi(context, frame, f"{prefix}RibStatReady{idx}", CHECKIN_RIBBON_STATUS_ROI)
+            if is_ribbon_checkin_screen_entries(day_e, status_e):
+                return ("ribbon", (day_e, status_e))
+            if is_event_checkin_screen_entries(hdr, cards):
+                return ("horizontal", (hdr, cards))
+            gen_e = _ocr_roi(context, frame, f"{prefix}GenReady{idx}", CHECKIN_GENERIC_BTN_ROI)
+            if find_generic_checkin_claim_point(gen_e) is not None:
+                return ("generic", gen_e)
+            return None
+
+        init_img, matched, aborted = _poll_screen(
+            context,
+            _detect_page,
+            initial_delay=0.0,
+            interval=0.45,
+            max_checks=3,
+        )
+        if aborted:
+            return False, 0
+        if matched is None:
+            print(f"[DailyRoutine] 限时签到「{card_label}」未识别到可领面板，跳过。", flush=True)
+            return True, 0
+
+        kind, payload = matched
+        if kind == "horizontal":
+            ok, claimed = self._claim_horizontal_checkin(
+                context,
+                prefix,
+                init_img,
+                payload,
+                had_red_dot=had_red_dot,
+            )
+        elif kind == "ribbon":
+            ok, claimed = self._claim_ribbon_checkin(
+                context,
+                prefix,
+                init_img,
+                payload,
+                had_red_dot=had_red_dot,
+            )
+        else:
+            ok, claimed = self._claim_generic_checkin(context, prefix, init_img, payload)
+
+        if not ok:
+            return False, claimed
+        if claimed > 0:
+            print(f"[DailyRoutine] 限时签到「{card_label}」已领取 {claimed} 次奖励。", flush=True)
+        else:
+            print(f"[DailyRoutine] 限时签到「{card_label}」今日已签或暂无可领项。", flush=True)
+        return True, claimed
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Checkin"
@@ -1050,71 +1308,86 @@ class DailyRoutineEventCheckinAction(CustomAction):
             if _is_stopping(context):
                 return CustomAction.RunResult(success=False)
             print("[DailyRoutine] 未能进入活动中心，跳过限时签到。", flush=True)
-            _return_to_lobby(context, f"{prefix}HubAbort")
+            _return_to_lobby(context, f"{prefix}HubAbort", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
             return CustomAction.RunResult(success=True)
 
-        entered, had_red_dot = select_activity_tab(
-            context,
-            prefix,
-            "限时活动",
-            ("启程签到",),
-            check_red_dot=True,
-        )
-        if not entered:
-            print("[DailyRoutine] 未找到限时活动「启程签到」，跳过。", flush=True)
-            _return_to_lobby(context, f"{prefix}NotFound")
-            return CustomAction.RunResult(success=True)
+        visited_cards: set[str] = set()
+        checked_count = 0
+        total_claimed = 0
 
-        def _check_checkin_ready(frame: Any, idx: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
-            hdr = _ocr_roi(context, frame, f"{prefix}HdrReady{idx}", CHECKIN_HEADER_ROI)
-            cards = _ocr_roi(context, frame, f"{prefix}CardsReady{idx}", CHECKIN_CARDS_ROI)
-            return (hdr, cards) if is_event_checkin_screen_entries(hdr, cards) else None
+        for scroll_idx in range(3):
+            img = safe_screencap(context)
+            if img is None:
+                return CustomAction.RunResult(success=False)
+            sidebar_entries = _ocr_roi(context, img, f"{prefix}Sidebar{scroll_idx}", ACTIVITY_HUB_SIDEBAR_ROI)
+            if not is_activity_hub_entries(sidebar_entries):
+                break
 
-        init_img, init_matched, aborted = _poll_screen(
-            context,
-            _check_checkin_ready,
-            initial_delay=0.25,
-            interval=0.5,
-            max_checks=4,
-        )
-        if aborted:
-            return CustomAction.RunResult(success=False)
-
-        claimed_any = False
-        if init_matched is not None:
-            for step in range(2):
-                if step == 0:
-                    img = init_img
-                    header_entries, card_entries = init_matched
-                else:
+            if scroll_idx == 0 and not is_category_expanded(sidebar_entries, "限时活动"):
+                cat_pt = find_activity_category_point(sidebar_entries, "限时活动")
+                if cat_pt is not None:
+                    if not _tap_point(context, f"{prefix}Expand", cat_pt):
+                        return CustomAction.RunResult(success=False)
+                    if not sleep_with_stop(context, 0.9):
+                        return CustomAction.RunResult(success=False)
                     img = safe_screencap(context)
                     if img is None:
                         return CustomAction.RunResult(success=False)
-                    header_entries = _ocr_roi(context, img, f"{prefix}Hdr{step}", CHECKIN_HEADER_ROI)
-                    card_entries = _ocr_roi(context, img, f"{prefix}Cards{step}", CHECKIN_CARDS_ROI)
-                    if not is_event_checkin_screen_entries(header_entries, card_entries):
-                        break
-                can_claim = (had_red_dot and step == 0) or is_event_checkin_first_card_highlighted(img)
-                if not can_claim:
-                    break
-                tap_pt = find_event_checkin_first_card_point(card_entries)
-                if not _tap_point(context, f"{prefix}TapDay{step}", tap_pt):
-                    return CustomAction.RunResult(success=False)
-                if not sleep_with_stop(context, 1.0):
-                    return CustomAction.RunResult(success=False)
-                if not _dismiss_reward_popup_if_present(
-                    context,
-                    f"{prefix}Dismiss{step}",
-                    dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
-                ):
-                    return CustomAction.RunResult(success=False)
-                claimed_any = True
-                had_red_dot = False
+                    sidebar_entries = _ocr_roi(context, img, f"{prefix}SidebarAfterExp", ACTIVITY_HUB_SIDEBAR_ROI)
 
-        if claimed_any:
-            print("[DailyRoutine] 限时「启程签到」已领取完成。", flush=True)
+            checkin_cards = find_activity_cards(sidebar_entries, ("签到",), category="限时活动")
+            for card in checkin_cards:
+                norm_name = re.sub(r"[\s▼▲►◄▶◀!！·•]+", "", card["text"]).strip()
+                if not norm_name or norm_name in visited_cards:
+                    continue
+                visited_cards.add(norm_name)
+                had_red_dot = has_activity_card_red_dot(img, card["label_cy"])
+                if not _tap_point(context, f"{prefix}SelectCard{checked_count}", card["tap_point"]):
+                    return CustomAction.RunResult(success=False)
+                if not sleep_with_stop(context, 1.15):
+                    return CustomAction.RunResult(success=False)
+
+                ok, card_claimed = self._claim_current_checkin_page(
+                    context,
+                    f"{prefix}Card{checked_count}",
+                    card["text"],
+                    had_red_dot=had_red_dot,
+                )
+                if not ok:
+                    return CustomAction.RunResult(success=False)
+                checked_count += 1
+                total_claimed += card_claimed
+
+                img = safe_screencap(context)
+                if img is None:
+                    return CustomAction.RunResult(success=False)
+
+            if scroll_idx < 2:
+                before_labels = list_category_card_labels(sidebar_entries, "限时活动")
+                x1, y1, x2, y2 = ACTIVITY_HUB_SCROLL_SWIPE
+                if not _swipe_points(context, f"{prefix}Scroll{scroll_idx}", x1, y1, x2, y2, duration=360):
+                    return CustomAction.RunResult(success=False)
+                if not sleep_with_stop(context, 0.55):
+                    return CustomAction.RunResult(success=False)
+                after_img = safe_screencap(context)
+                if after_img is None:
+                    return CustomAction.RunResult(success=False)
+                after_entries = _ocr_roi(
+                    context,
+                    after_img,
+                    f"{prefix}SidebarAfterScroll{scroll_idx}",
+                    ACTIVITY_HUB_SIDEBAR_ROI,
+                )
+                after_labels = list_category_card_labels(after_entries, "限时活动")
+                if not after_labels or after_labels == before_labels:
+                    break
+
+        if checked_count == 0:
+            print("[DailyRoutine] 限时活动中未发现「*签到」卡片，返回大厅。", flush=True)
+        elif total_claimed > 0:
+            print(f"[DailyRoutine] 限时活动自动签到完成（检查 {checked_count} 项，共领取 {total_claimed} 次）。", flush=True)
         else:
-            print("[DailyRoutine] 限时「启程签到」今日已签或暂无可领项。", flush=True)
+            print(f"[DailyRoutine] 限时活动签到已全部检查（共 {checked_count} 项），今日已签或暂无可领项。", flush=True)
 
         _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
         return CustomAction.RunResult(success=not _is_stopping(context))

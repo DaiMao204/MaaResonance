@@ -40,13 +40,17 @@ REWARD_POPUP_TOP_SAFE_POINT: tuple[int, int] = (640, 120)
 # Friend Support Coin (好友名片支援奖励)
 DRAWER_FRIEND_ICON_POINT: tuple[int, int] = (39, 289)
 FRIEND_NAV_ROI: tuple[int, int, int, int] = (1080, 100, 190, 400)
-FRIEND_SUPPORT_COIN_ROI: tuple[int, int, int, int] = (445, 215, 120, 125)
+FRIEND_SUPPORT_COIN_ROI: tuple[int, int, int, int] = (400, 185, 220, 185)
 FRIEND_SUPPORT_COIN_FALLBACK: tuple[int, int] = (501, 285)
 
-# Event Check-in (限时活动 · 启程签到)
+# Event Check-in (限时活动签到：横卡 + 竖条通用模板)
 CHECKIN_HEADER_ROI: tuple[int, int, int, int] = (780, 75, 480, 95)
 CHECKIN_CARDS_ROI: tuple[int, int, int, int] = (530, 175, 740, 260)
 CHECKIN_FIRST_CARD_FALLBACK: tuple[int, int] = (675, 340)
+CHECKIN_RIBBON_DAY_ROI: tuple[int, int, int, int] = (260, 260, 1010, 160)
+CHECKIN_RIBBON_STATUS_ROI: tuple[int, int, int, int] = (260, 580, 1010, 120)
+CHECKIN_RIBBON_SWIPE_LEFT: tuple[int, int, int, int] = (1100, 500, 420, 500)
+CHECKIN_GENERIC_BTN_ROI: tuple[int, int, int, int] = (260, 220, 1000, 480)
 
 # Mail
 MAIL_BOTTOM_ROI: tuple[int, int, int, int] = (680, 625, 500, 85)
@@ -96,7 +100,7 @@ PASS_WEEKLY_TAB_FALLBACK: tuple[int, int] = (948, 153)
 PASS_CLAIM_ALL_ROI: tuple[int, int, int, int] = (1020, 635, 250, 75)
 PASS_TASK_CLAIM_BTN_ROI: tuple[int, int, int, int] = (360, 510, 880, 65)
 PASS_SLOT_POINTS: tuple[tuple[int, int], ...] = ((110, 242), (110, 318), (110, 394))
-PASS_SIDEBAR_ROI: tuple[int, int, int, int] = (10, 190, 220, 250)
+PASS_SIDEBAR_ROI: tuple[int, int, int, int] = (10, 100, 220, 360)
 
 _DIGIT_CONFUSIONS = str.maketrans({
     "O": "0",
@@ -191,16 +195,16 @@ def is_lobby_entries(
     right_mid_entries: list[dict[str, Any]] | None = None,
 ) -> bool:
     """Return True when lobby bottom-right / right-mid OCR markers are present."""
-    bottom_texts = [_clean(e.get("text")) for e in bottom_right_entries if isinstance(e, dict)]
+    bottom_texts = [_clean(e.get("text")).upper() for e in bottom_right_entries if isinstance(e, dict)]
     if any(
         kw in txt
         for txt in bottom_texts
-        for kw in ("整备列车", "客运管理", "STARTENGINE", "启程")
+        for kw in ("整备列车", "客运管理", "STARTENGINE", "STARTENSINE", "启程")
     ):
         return True
     if right_mid_entries:
-        mid_texts = [_clean(e.get("text")) for e in right_mid_entries if isinstance(e, dict)]
-        if any(kw in txt for txt in mid_texts for kw in ("作战终端", "C.R.B.S.E", "访问城市")):
+        mid_texts = [_clean(e.get("text")).upper() for e in right_mid_entries if isinstance(e, dict)]
+        if any(kw in txt for txt in mid_texts for kw in ("作战终端", "C.R.B.S.E", "访问城市", "访问地区")):
             return True
     return False
 
@@ -510,7 +514,7 @@ def is_battle_pass_title_visited(label: str, visited_titles: set[str]) -> bool:
 
 def find_battle_pass_sidebar_cards(sidebar_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Parse left-sidebar Battle Pass cards (e.g. 自箱庭来, 解惑之旅) from PASS_SIDEBAR_ROI."""
-    ignored = ("环游手册", "进阶", "剩余时间", "标准手册", "开拓手册", "任务列表", "购买等级")
+    ignored = ("环游手册", "进阶", "剩余时间", "标准手册", "开拓手册", "任务列表", "购买等级", "返回", "主页")
     candidates: list[dict[str, Any]] = []
     for entry in sidebar_entries:
         if not isinstance(entry, dict):
@@ -524,9 +528,9 @@ def find_battle_pass_sidebar_cards(sidebar_entries: list[dict[str, Any]]) -> lis
         if center is None:
             continue
         cx, cy = center
-        if not (195 <= cy <= 450):
+        if not (110 <= cy <= 455):
             continue
-        card_y = max(215, min(420, cy - 18))
+        card_y = max(125, min(425, cy - 18))
         candidates.append(
             {
                 "label": cleaned,
@@ -604,6 +608,36 @@ def is_top_home_button_visible(image: Any) -> bool:
     chroma = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
     pill_ratio = float(np.mean((r > 130) & (g > 130) & (b > 130) & (chroma < 30)))
     return pill_ratio >= 0.45
+
+
+def is_top_back_button_visible(image: Any) -> bool:
+    """Return True when the white top-left back pill ('↩' at (83, 36)) is visible."""
+    left_flank = _slice_720(image, 26, 22, 56, 50)
+    arrow_center = _slice_720(image, 62, 22, 104, 50)
+    right_flank = _slice_720(image, 110, 22, 140, 50)
+    if left_flank is None or arrow_center is None or right_flank is None:
+        return False
+
+    def _pill_ratios(patch: np.ndarray) -> tuple[float, float]:
+        b = patch[:, :, 0].astype(np.float32)
+        g = patch[:, :, 1].astype(np.float32)
+        r = patch[:, :, 2].astype(np.float32)
+        chroma = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+        white_ratio = float(np.mean((r > 160) & (g > 160) & (b > 160) & (chroma < 30)))
+        dark_ratio = float(np.mean((r < 95) & (g < 95) & (b < 95) & (chroma < 40)))
+        return white_ratio, dark_ratio
+
+    left_white, left_dark = _pill_ratios(left_flank)
+    center_white, center_dark = _pill_ratios(arrow_center)
+    right_white, right_dark = _pill_ratios(right_flank)
+    return (
+        left_white >= 0.70
+        and left_dark <= 0.10
+        and right_white >= 0.70
+        and right_dark <= 0.10
+        and center_white >= 0.45
+        and 0.06 <= center_dark <= 0.42
+    )
 
 
 def is_all_players_tab_selected(image: Any) -> bool:
@@ -737,39 +771,50 @@ def is_friend_card_screen_entries(nav_entries: list[dict[str, Any]]) -> bool:
     return hits >= 2
 
 
+def _is_friend_support_coin_entry(entry: dict[str, Any]) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    cleaned = _clean(entry.get("text")).translate(_DIGIT_CONFUSIONS).upper()
+    if not cleaned:
+        return False
+    if any(bad in cleaned for bad in ("LV", "声望", "虚演", "进程", ":", "：", "/")):
+        return False
+    if not re.fullmatch(r"\+?(?:\d+(?:\.\d+)?[KM]|\d{3,6})", cleaned):
+        return False
+    center = _entry_center(entry)
+    if center is not None:
+        cx, cy = center
+        if not (440 <= cx <= 580 and 195 <= cy <= 355):
+            return False
+    return True
+
+
 def has_friend_support_coin_bubble(
     image: Any,
     coin_entries: list[dict[str, Any]] | None = None,
 ) -> bool:
     """Return True when the white support-reward coin bubble is visible on the Friend Card screen."""
-    patch = _slice_720(image, 455, 225, 550, 320)
+    patch = _slice_720(image, 455, 205, 550, 325)
     if patch is not None and patch.size > 0:
         b = patch[:, :, 0].astype(np.float32)
         g = patch[:, :, 1].astype(np.float32)
         r = patch[:, :, 2].astype(np.float32)
         white_ratio = float(np.mean((r > 220) & (g > 220) & (b > 220)))
-        if white_ratio >= 0.20:
+        if white_ratio >= 0.16:
             return True
     if coin_entries:
-        for entry in coin_entries:
-            if not isinstance(entry, dict):
-                continue
-            cleaned = _clean(entry.get("text")).upper()
-            if re.search(r"\d+(?:\.\d+)?[KM]?", cleaned):
-                return True
+        return any(_is_friend_support_coin_entry(entry) for entry in coin_entries)
     return False
 
 
 def find_friend_support_coin_point(coin_entries: list[dict[str, Any]]) -> tuple[int, int]:
     """Locate the support-reward coin bubble tap point."""
     for entry in coin_entries:
-        if not isinstance(entry, dict):
+        if not _is_friend_support_coin_entry(entry):
             continue
-        cleaned = _clean(entry.get("text")).upper()
-        if re.search(r"\d+(?:\.\d+)?[KM]?", cleaned):
-            center = _entry_center(entry)
-            if center is not None:
-                return center[0], max(235, center[1] - 18)
+        center = _entry_center(entry)
+        if center is not None:
+            return center[0], max(225, center[1] - 18)
     return FRIEND_SUPPORT_COIN_FALLBACK
 
 
@@ -777,7 +822,7 @@ def is_event_checkin_screen_entries(
     header_entries: list[dict[str, Any]],
     card_entries: list[dict[str, Any]],
 ) -> bool:
-    """Return True when the '启程签到' sign-in event panel is visible."""
+    """Return True when the horizontal DAY-card check-in panel (e.g. '启程签到') is visible."""
     header_texts = [_clean(e.get("text")) for e in header_entries if isinstance(e, dict)]
     if any("启程签到" in t for t in header_texts):
         return True
@@ -814,6 +859,187 @@ def is_event_checkin_first_card_highlighted(image: Any) -> bool:
     r = patch[:, :, 2].astype(np.float32)
     cyan_ratio = float(np.mean((b > 180) & (g > 150) & (b - r > 70)))
     return cyan_ratio >= 0.20
+
+
+_RIBBON_CLAIMED_KEYWORDS: tuple[str, ...] = ("已签到", "已领取", "已完成", "已签", "已领")
+_RIBBON_LOCKED_KEYWORDS: tuple[str, ...] = ("未到时间", "未解锁", "未开启", "明日", "敬请期待")
+_RIBBON_CLAIMABLE_SUBSTRINGS: tuple[str, ...] = (
+    "可签到",
+    "点击签到",
+    "立即签到",
+    "补签",
+    "可领取",
+    "点击领取",
+    "立即领取",
+    "一键签到",
+    "一键领取",
+)
+_RIBBON_CLAIMABLE_EXACT: frozenset[str] = frozenset({"签到", "领取", "每日签到"})
+_GENERIC_CHECKIN_BUTTON_EXACT: frozenset[str] = frozenset(
+    {
+        "签到",
+        "可签到",
+        "点击签到",
+        "立即签到",
+        "一键签到",
+        "领取",
+        "可领取",
+        "点击领取",
+        "一键领取",
+        "每日签到",
+    }
+)
+
+
+def _classify_ribbon_status_text(raw_text: Any) -> str | None:
+    cleaned = _clean(raw_text)
+    if not cleaned:
+        return None
+    if any(kw in cleaned for kw in ("前往", "招募")):
+        return None
+    if any(kw in cleaned for kw in _RIBBON_CLAIMED_KEYWORDS):
+        return "claimed"
+    if any(kw in cleaned for kw in _RIBBON_LOCKED_KEYWORDS):
+        return "locked"
+    if cleaned in _RIBBON_CLAIMABLE_EXACT or any(kw in cleaned for kw in _RIBBON_CLAIMABLE_SUBSTRINGS):
+        return "claimable"
+    return None
+
+
+def is_ribbon_checkin_screen_entries(
+    day_entries: list[dict[str, Any]],
+    status_entries: list[dict[str, Any]],
+) -> bool:
+    """Return True when a vertical ribbon check-in page (e.g. '开启箱庭签到') is visible."""
+    day_texts = [_clean(e.get("text")).upper() for e in day_entries if isinstance(e, dict)]
+    day_hits = sum(1 for t in day_texts if "DAY" in t or "REWARD" in t)
+    if day_hits >= 2:
+        return True
+    status_texts = [_clean(e.get("text")) for e in status_entries if isinstance(e, dict)]
+    status_hits = sum(
+        1
+        for t in status_texts
+        if any(kw in t for kw in ("已签到", "未到时间", "可签到", "点击签到", "已领取", "未解锁"))
+    )
+    return status_hits >= 2
+
+
+def parse_ribbon_checkin_columns(
+    day_entries: list[dict[str, Any]],
+    status_entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Cluster vertical ribbon check-in columns and bind bottom status badges."""
+    day_xs: list[int] = []
+    for entry in day_entries:
+        if not isinstance(entry, dict):
+            continue
+        cleaned = _clean(entry.get("text")).upper()
+        if "DAY" not in cleaned and "REWARD" not in cleaned:
+            continue
+        center = _entry_center(entry)
+        if center is not None and center[0] >= 250:
+            day_xs.append(center[0])
+    day_xs.sort()
+
+    clusters: list[list[int]] = []
+    for cx in day_xs:
+        if clusters and abs(cx - (sum(clusters[-1]) / len(clusters[-1]))) <= 45:
+            clusters[-1].append(cx)
+        else:
+            clusters.append([cx])
+
+    columns: list[dict[str, Any]] = [
+        {
+            "x": int(round(sum(group) / len(group))),
+            "status": "unknown",
+            "tap_point": (int(round(sum(group) / len(group))), 540),
+        }
+        for group in clusters
+    ]
+
+    for entry in status_entries:
+        if not isinstance(entry, dict):
+            continue
+        status = _classify_ribbon_status_text(entry.get("text"))
+        if status is None:
+            continue
+        center = _entry_center(entry)
+        if center is None or center[0] < 250:
+            continue
+        sx, sy = center
+        tap_pt = (sx, min(645, max(540, sy)))
+        matched_col: dict[str, Any] | None = None
+        best_dist = 56
+        for col in columns:
+            dist = abs(sx - int(col["x"]))
+            if dist < best_dist:
+                best_dist = dist
+                matched_col = col
+        if matched_col is not None:
+            matched_col["status"] = status
+            if status == "claimable":
+                matched_col["tap_point"] = tap_pt
+        else:
+            columns.append(
+                {
+                    "x": sx,
+                    "status": status,
+                    "tap_point": tap_pt,
+                }
+            )
+
+    columns.sort(key=lambda col: int(col["x"]))
+    return columns
+
+
+def find_ribbon_checkin_claim_point(
+    day_entries: list[dict[str, Any]],
+    status_entries: list[dict[str, Any]],
+    *,
+    allow_unlabeled_fallback: bool = False,
+) -> tuple[int, int] | None:
+    """Return tap point for the leftmost claimable ribbon column (or leftmost unlabeled if red-dotted)."""
+    columns = parse_ribbon_checkin_columns(day_entries, status_entries)
+    for col in columns:
+        if col["status"] == "claimable":
+            pt = col["tap_point"]
+            return (int(pt[0]), int(pt[1]))
+    if allow_unlabeled_fallback:
+        for col in columns:
+            if col["status"] == "unknown" and int(col["x"]) <= 1225:
+                pt = col["tap_point"]
+                return (int(pt[0]), int(pt[1]))
+    return None
+
+
+def should_scroll_ribbon_checkin_right(
+    day_entries: list[dict[str, Any]],
+    status_entries: list[dict[str, Any]],
+) -> bool:
+    """Return True when all visible ribbon columns appear claimed and day 8+ may lie off-screen right."""
+    columns = parse_ribbon_checkin_columns(day_entries, status_entries)
+    claimed_count = sum(1 for col in columns if col["status"] == "claimed")
+    claimable_count = sum(1 for col in columns if col["status"] == "claimable")
+    locked_count = sum(1 for col in columns if col["status"] == "locked")
+    return claimed_count >= 4 and claimable_count == 0 and locked_count == 0
+
+
+def find_generic_checkin_claim_point(entries: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """Locate a standalone action button ('签到'/'领取') inside the activity content area."""
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        cleaned = _clean(entry.get("text"))
+        if cleaned not in _GENERIC_CHECKIN_BUTTON_EXACT:
+            continue
+        center = _entry_center(entry)
+        if center is None:
+            continue
+        cx, cy = center
+        if cx < 260 or cy < 240:
+            continue
+        return (cx, cy)
+    return None
 
 
 def parse_drawer_uid(entries: list[dict[str, Any]]) -> str:

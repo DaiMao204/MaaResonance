@@ -109,7 +109,7 @@
         "action": "Custom",
         "custom_action": "daily_routine_event_checkin",
         "focus": {
-            "Node.Action.Starting": "【自动日常】开始检查限时活动「启程签到」...",
+            "Node.Action.Starting": "【自动日常】开始扫描限时活动自动签到...",
             "Node.Action.Succeeded": "【自动日常】限时活动签到处理完成。"
         },
         "next": [
