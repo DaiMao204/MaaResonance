@@ -6,6 +6,7 @@ from typing import Any
 from maa.agent.agent_server import AgentServer
 from maa.context import Context
 from maa.custom_action import CustomAction
+from maa.custom_recognition import CustomRecognition
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, swipe_points, tap_point
 from agent.utils.input_guard import (
@@ -28,6 +29,7 @@ from maa_resonance.logic.battle_autoplay import (
     is_native_auto_enabled,
     parse_current_cost,
 )
+from maa_resonance.logic.travel_pickup import is_travel_hud
 
 COST_OCR_ROI = [1020, 645, 250, 75]
 TOP_WAVE_OCR_ROI = [500, 0, 260, 60]
@@ -188,6 +190,14 @@ def _recognize_cards_for_step(
     """Detect current hand card positions."""
     _ = config
     return detect_hand_cards(image)
+
+
+@AgentServer.custom_recognition("travel_cruise_hud")
+class TravelCruiseHudRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult | None:
+        if is_travel_hud(context, argv.image):
+            return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1), detail={})
+        return None
 
 
 @AgentServer.custom_action("battle_autoplay_loop")

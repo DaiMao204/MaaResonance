@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import random
 from types import SimpleNamespace
 import unittest
@@ -23,6 +25,26 @@ from maa_resonance.logic.battle_autoplay import (
 
 
 class BattleAutoplayLogicTest(unittest.TestCase):
+    def test_settlement_recognizes_both_cruise_glyphs_only_on_an_unmasked_frame(self):
+        pipeline = Path(__file__).resolve().parents[1] / "assets/resource/base/pipeline/combat/battle_autoplay.json"
+        node = json.loads(pipeline.read_text(encoding="utf-8"))["AutoBattleSettleExitedToCruise"]
+        self.assertEqual((node["recognition"], node["custom_recognition"], node["action"]),
+                         ("Custom", "travel_cruise_hud", "DoNothing"))
+
+        for glyph in ("cruise_hud_text.png", "cruise_hud_text_1080.png"):
+            def recognize(name, image, override):
+                self.assertIs(image, frame)
+                if Path(override[name]["template"][0]).name == glyph:
+                    return SimpleNamespace(hit=True, best_result=SimpleNamespace(box=[622, 112, 81, 20], score=0.98))
+                return None
+
+            context = SimpleNamespace(run_recognition=recognize)
+            for brightness, expected in ((245, True), (160, False)):
+                with self.subTest(glyph=glyph, brightness=brightness):
+                    frame = np.full((720, 1280, 3), brightness, dtype=np.uint8)
+                    hit = baa.TravelCruiseHudRecognition().analyze(context, SimpleNamespace(image=frame))
+                    self.assertEqual(hit is not None, expected)
+
     def test_parse_current_cost(self):
         self.assertEqual(parse_current_cost([{"text": "12/12"}, {"text": "MAX"}]), (12, 12))
         self.assertEqual(parse_current_cost([{"text": "10 / 12"}]), (10, 12))

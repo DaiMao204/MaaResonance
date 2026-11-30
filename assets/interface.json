@@ -507,6 +507,41 @@
             ]
         },
         {
+            "name": "pc-auto-business",
+            "label": "PC 自动跑商（一轮）",
+            "description": "从已打开的国服 PC 客户端自动选择两座城市，完成一次往返。全程进货书上限为 0，关闭自动使用消耗品。",
+            "controller": [
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "task": [
+                {
+                    "name": "AutoTwoCityBusiness",
+                    "enabled": true,
+                    "option": {
+                        "AutoTwoCityPriorityCity1": "none",
+                        "AutoTwoCityPriorityCity2": "none",
+                        "AutoTwoCityExcludeCities": [],
+                        "AutoTwoCityPlannerParams": {
+                            "max_restock": "0"
+                        },
+                        "AutoTwoCityWulinyuanPriority": "total",
+                        "ManualTwoCityRunMode": "one_round",
+                        "ManualTwoCityAccountProfileReadMode": "none",
+                        "ManualTwoCityUseHaggleBook": "No",
+                        "ManualTwoCityWulinyuanEnabled": "No",
+                        "ManualTwoCityAutoImpactDrill": "No",
+                        "ManualTwoCityAutoSpeedProjectile": "No",
+                        "ManualTwoCityAutoPickup": "No",
+                        "ManualTwoCityAutoDrink": "No",
+                        "ManualTwoCityAutoBento": "No",
+                        "ManualTwoCityUseMedicine": "No"
+                    }
+                }
+            ]
+        },
+        {
             "name": "mainline-advance",
             "label": "主线自动推进（实验性）",
             "description": "实验性（仅支持 ADB）：自动推进主线任务、跳过剧情、自动编队与战斗；禁原生自动关仅使用快斩甩牌兜底，检测到作战失败将自动停止。",

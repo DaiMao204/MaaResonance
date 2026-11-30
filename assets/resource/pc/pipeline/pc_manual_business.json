@@ -2,9 +2,12 @@
     "RunManualTwoCityBusiness": {
         "next": "PcManualBusinessCheckFrame"
     },
+    "RunAutoTwoCityBusiness": {
+        "next": "PcAutoBusinessCheckFrame"
+    },
     "PcManualBusinessCheckFrame": {
         "focus": {
-            "Node.Action.Failed": "未获得可用的 1280×720 游戏画面。请恢复游戏到前台并保持可见，确认客户区宽高比为 16:9，再重新连接。"
+            "Node.Action.Failed": "未获得可用的 1280×720 游戏画面。请还原游戏窗口，确认客户区宽高比为 16:9，再重新连接。"
         },
         "action": {
             "type": "Custom",
@@ -13,6 +16,18 @@
             }
         },
         "next": "ManualTwoCityBusinessSetOutboundCity"
+    },
+    "PcAutoBusinessCheckFrame": {
+        "focus": {
+            "Node.Action.Failed": "未获得可用的 1280×720 游戏画面。请还原游戏窗口，确认客户区宽高比为 16:9，再重新连接。"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "pc_manual_business_check_frame"
+            }
+        },
+        "next": "AutoTwoCityBusinessSetPriorityCities"
     },
     "ManualTwoCityBusinessArrivedVisitCity": {
         "next": ["ManualTwoCityBusinessDestinationCityReady", "ManualTwoCityBusinessArrivedMainMap"],
@@ -74,14 +89,14 @@
     },
     "PcManualBusinessRecoveryFailed": {
         "focus": {
-            "Node.Action.Starting": "PC 手动跑商已停止。请手动将游戏返回可操作界面后重试。"
+            "Node.Action.Starting": "PC 双城跑商已停止。请手动将游戏返回可操作界面后重试。"
         },
         "action": {
             "type": "Custom",
             "param": {
                 "custom_action": "manual_two_city_business_stage",
                 "custom_action_param": {
-                    "stage": "PC 手动跑商已停止",
+                    "stage": "PC 双城跑商已停止",
                     "detail": "当前画面或行车状态未能恢复。请手动将游戏返回可操作界面后重试。",
                     "terminal_status": "failed",
                     "level": "error"

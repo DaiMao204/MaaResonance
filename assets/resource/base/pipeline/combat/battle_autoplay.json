@@ -157,9 +157,8 @@
         ]
     },
     "AutoBattleSettleExitedToCruise": {
-        "recognition": "TemplateMatch",
-        "template": "business/travel_pickup/cruise_hud.png",
-        "threshold": 0.90,
+        "recognition": "Custom",
+        "custom_recognition": "travel_cruise_hud",
         "action": "DoNothing",
         "next": [
             "AutoBattleDone"

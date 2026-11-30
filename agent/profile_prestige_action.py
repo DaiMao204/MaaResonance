@@ -4496,13 +4496,16 @@ class PcManualBusinessCheckFrameAction(CustomAction):
                 if capture < max_captures:
                     time.sleep(0.5)
             else:
-                reason = f"连续 {max_captures} 次收到纯黑截图，请恢复游戏到前台并保持窗口可见"
+                reason = f"连续 {max_captures} 次收到纯黑截图，请还原游戏窗口，必要时切至前台重试"
         except Exception as exc:
             reason = f"读取游戏窗口截图失败（{exc}）"
 
+        state = _manual_two_city_state()
+        state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_FAILED
+        state["terminal_reason"] = reason
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            f"PC 手动跑商已停止，{reason}。请确认已连接雷索纳斯游戏窗口，将游戏客户区设为 "
+            _manual_two_city_current_task_entry(state),
+            f"PC {_manual_two_city_log_label(state)}已停止，{reason}。请确认已连接雷索纳斯游戏窗口，将游戏客户区设为 "
             "16:9（例如 1280×720 或 1920×1080），控制器缩放后的截图应为 1280×720。",
             level="error",
             event="pc_manual_business_check_frame_failed",
@@ -5131,7 +5134,7 @@ class ManualTwoCityBusinessStageAction(CustomAction):
             state["terminal_reason"] = detail or stage
         message = f"{stage}：{detail}" if detail else stage
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
+            _manual_two_city_current_task_entry(state),
             message,
             level=str(params.get("level") or ("error" if should_fail else "info")),
             event="manual_two_city_business_stage",
@@ -10594,7 +10597,7 @@ class PcManualBusinessEnterArrivedCityAction(CustomAction):
         )
         if not result["ok"]:
             _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
+                _manual_two_city_current_task_entry(),
                 f"PC 到站进城失败：{result['reason']}，已点击 {result['clicks']} 次。",
                 level="error", event="pc_manual_business_enter_arrived_city_failed", data=result,
             )
@@ -16994,6 +16997,7 @@ class ManualTwoCityBusinessSellGoodsMissingAction(CustomAction):
 class ManualTwoCityBusinessAfterSellAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
+        task_entry = _manual_two_city_current_task_entry(state)
         current_leg = _manual_two_city_active_leg()
         if state.get("pre_buy_cleanup"):
             cargo_load = state.pop("pre_buy_cleanup_cargo", None)
@@ -17016,7 +17020,7 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
                 )
             except Exception as exc:
                 _append_user_log(
-                    MANUAL_TWO_CITY_TASK_ENTRY,
+                    task_entry,
                     f"买入前清仓完成后切回买入页失败：{type(exc).__name__}: {exc}",
                     level="error",
                     event="manual_two_city_pre_buy_cleanup_switch_to_buy_failed",
@@ -17039,7 +17043,7 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
                 )
                 return False
             _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
+                task_entry,
                 (
                     "买入前清仓完成：已从卖出页切回买入页，继续本段买入。"
                 ),
@@ -17070,7 +17074,7 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
             state["current_city"] = str(next_leg.get("buy_city") or current_leg.get("sell_city") or "")
             state.pop("strength_recovery_required", None)
             _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
+                task_entry,
                 (
                     f"下一段：准备在 {next_leg.get('buy_city') or '-'} 买入，"
                     f"前往 {next_leg.get('sell_city') or '-'}。"
@@ -17094,7 +17098,7 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
             state["current_city"] = str(current_leg.get("sell_city") or next_leg.get("buy_city") or "")
             state.pop("strength_recovery_required", None)
             _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
+                task_entry,
                 (
                     f"跑到疲劳耗尽：第 {completed_rounds} 轮已完成，"
                     f"继续下一轮 {next_leg.get('buy_city') or '-'} -> {next_leg.get('sell_city') or '-'}。"
@@ -17118,8 +17122,8 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
         state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_ONE_ROUND_COMPLETE
         state["terminal_reason"] = "所有买入、行车和卖出段已执行"
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            "手动双城跑商完成：所有买入、行车和卖出段已执行。",
+            task_entry,
+            f"{_manual_two_city_log_label(state)}完成：所有买入、行车和卖出段已执行。",
             event="manual_two_city_business_complete",
             data={"last_leg": current_leg},
         )

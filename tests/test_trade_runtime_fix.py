@@ -29,7 +29,7 @@ agent_server.AgentServer = type(
 custom_action = types.ModuleType("maa.custom_action")
 custom_action.CustomAction = type("CustomAction", (), {})
 custom_recognition = types.ModuleType("maa.custom_recognition")
-custom_recognition.CustomRecognition = type("CustomRecognition", (), {})
+custom_recognition.CustomRecognition = type("CustomRecognition", (), {"AnalyzeResult": types.SimpleNamespace})
 context = types.ModuleType("maa.context")
 context.Context = type("Context", (), {})
 sys.modules.update(

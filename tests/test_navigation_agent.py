@@ -139,6 +139,31 @@ class NavigationAgentTest(unittest.TestCase):
                     self.assertEqual(log.call_args.kwargs["level"], "error")
         self.controller.post_click.assert_not_called()
 
+    def test_pc_trade_preflight_failure_belongs_to_the_current_entry(self):
+        resources = Path(__file__).resolve().parents[1] / "assets/resource/base/pipeline/business/trade"
+        pipeline_path = resources / "manual_two_city_business.json"
+        pipeline = json.loads(pipeline_path.read_text(encoding="utf-8"))
+        capture = self.controller.post_screencap.return_value.wait.return_value
+        capture.succeeded = False
+        with (
+            patch.object(trade, "_MANUAL_TWO_CITY_STATE", {}),
+            patch.object(trade, "_PROFILE_UID", ""),
+            patch.object(trade, "_append_user_log") as log,
+            patch.object(trade, "_json_payload"),
+        ):
+            for task, label in (("AutoTwoCityBusiness", "自动双城跑商"), ("ManualTwoCityBusiness", "手动双城跑商")):
+                with self.subTest(task=task):
+                    args = pipeline["Run" + task]["action"]["param"]["custom_action_param"]
+                    entry = types.SimpleNamespace(custom_action_param=args)
+                    self.assertTrue(trade.ManualTwoCityBusinessConfigAction().run(self.context, entry))
+                    self.assertFalse(trade.PcManualBusinessCheckFrameAction().run(self.context, None))
+                    self.assertEqual(log.call_args.args[0], task)
+                    self.assertIn(label, log.call_args.args[1])
+                    self.assertEqual(
+                        trade._manual_two_city_state()["terminal_status"], trade.MANUAL_TWO_CITY_TERMINAL_FAILED
+                    )
+                    self.controller.post_click.assert_not_called()
+
     def test_pc_manual_entry_retries_only_pure_black_frames(self):
         black = np.zeros((720, 1280, 3), dtype=np.uint8)
         dark = black.copy()

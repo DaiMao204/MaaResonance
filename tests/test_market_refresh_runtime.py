@@ -33,7 +33,7 @@ class MarketRefreshRuntimeTest(unittest.TestCase):
         self.auto = stack.enter_context(patch.object(trade, "calculate_auto_two_city_trade"))
         self.manual = stack.enter_context(patch.object(trade, "calculate_manual_two_city_trade"))
         self.save = stack.enter_context(patch.object(trade, "save_manual_two_city_result"))
-        stack.enter_context(patch.object(trade, "_append_user_log"))
+        self.log = stack.enter_context(patch.object(trade, "_append_user_log"))
         stack.enter_context(patch.object(trade, "_json_payload"))
 
     def test_expiry_boundary_and_stale_cache_retry(self):
@@ -67,6 +67,26 @@ class MarketRefreshRuntimeTest(unittest.TestCase):
         self.assertEqual(self.manual.call_args.kwargs["start_book"], 2)
         self.assertEqual(trade._manual_two_city_buy_book_usage()["used"], 2)
         self.auto.assert_not_called()
+
+    def test_auto_one_round_ends_after_return_sale(self):
+        self.state.update(task_entry=trade.AUTO_TWO_CITY_TASK_ENTRY, run_mode="one_round", current_city="乙")
+        after_sell = trade.ManualTwoCityBusinessAfterSellAction()
+
+        self.assertTrue(after_sell.run(None, None))
+        self.assertEqual(self.state["active_leg_index"], 1)
+        self.assertEqual(trade._manual_two_city_active_leg()["sell_city"], "甲")
+        self.assertEqual(self.log.call_args.args[0], trade.AUTO_TWO_CITY_TASK_ENTRY)
+
+        self.state["current_city"] = "甲"
+        # After the last sale the pipeline follows on_error to the terminal action.
+        self.assertFalse(after_sell.run(None, None))
+        self.assertEqual(self.state["trade_phase"], "done")
+        self.assertEqual(self.state["terminal_status"], trade.MANUAL_TWO_CITY_TERMINAL_ONE_ROUND_COMPLETE)
+        self.assertEqual(self.log.call_args.args[0], trade.AUTO_TWO_CITY_TASK_ENTRY)
+        with patch.object(trade, "_fatigue_read_option_config_values", return_value={}):
+            self.assertTrue(trade.ManualTwoCityBusinessDoneAction().run(None, None))
+        self.auto.assert_not_called()
+        self.manual.assert_not_called()
 
     def test_continuous_round_starts_new_route_at_last_sale_city(self):
         self.state.update(active_leg_index=1, current_city="甲", run_mode="until_fatigue_exhausted")

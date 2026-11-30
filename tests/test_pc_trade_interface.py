@@ -33,7 +33,7 @@ class PcTradeInterfaceTest(unittest.TestCase):
         available = {ctrl: {t["name"] for t in tasks if ctrl in t["controller"]} for ctrl in ("ADB", *pc_controllers)}
         for ctrl in pc_controllers:
             with self.subTest(controller=ctrl):
-                self.assertEqual(available[ctrl], {manual} | custom_pc_tasks)
+                self.assertEqual(available[ctrl], {manual, auto} | custom_pc_tasks)
                 self.assertNotIn("MainlineAdvance", available[ctrl])
         self.assertTrue(({manual, auto, launch, "MainlineAdvance"} | custom_pc_tasks) <= available["ADB"])
 
@@ -46,6 +46,23 @@ class PcTradeInterfaceTest(unittest.TestCase):
         self.assertEqual(options["ManualTwoCityRunMode"], "one_round")
         self.assertEqual(int(options["ManualTwoCityStartParams"]["start_book"]), 0)
         self.assertEqual(int(options["ManualTwoCityTargetParams"]["target_book"]), 0)
+        pc_auto = next(p for p in interface["preset"] if p["name"] == "pc-auto-business")
+        self.assertEqual(set(pc_auto["controller"]), set(pc_controllers))
+        self.assertEqual([t["name"] for t in pc_auto["task"]], [auto])
+        self.assertTrue(pc_auto["task"][0]["enabled"])
+        auto_options = pc_auto["task"][0]["option"]
+        self.assertEqual(auto_options["AutoTwoCityPriorityCity1"], "none")
+        self.assertEqual(auto_options["AutoTwoCityPriorityCity2"], "none")
+        self.assertEqual(auto_options["AutoTwoCityExcludeCities"], [])
+        self.assertEqual(auto_options["AutoTwoCityPlannerParams"], {"max_restock": "0"})
+        self.assertEqual(auto_options["ManualTwoCityRunMode"], "one_round")
+        self.assertEqual(auto_options["ManualTwoCityAccountProfileReadMode"], "none")
+        for key in (
+            "ManualTwoCityUseHaggleBook", "ManualTwoCityWulinyuanEnabled", "ManualTwoCityAutoImpactDrill",
+            "ManualTwoCityAutoSpeedProjectile", "ManualTwoCityAutoPickup", "ManualTwoCityAutoDrink",
+            "ManualTwoCityAutoBento", "ManualTwoCityUseMedicine",
+        ):
+            self.assertEqual(auto_options[key], "No", key)
         for preset, task in (("manual-business", manual), ("auto-business", auto)):
             enabled = presets[preset]
             self.assertEqual([t["name"] for t in enabled], [launch, task])
@@ -92,6 +109,17 @@ class PcTradeInterfaceTest(unittest.TestCase):
         for path in (ASSETS / official["path"][0] / "pipeline").rglob("*.json"):
             base.update(read_json(path))
         pc = read_json(ASSETS / "resource/pc/pipeline/pc_manual_business.json")
+        for task, first_setting in (
+            ("RunManualTwoCityBusiness", "ManualTwoCityBusinessSetOutboundCity"),
+            ("RunAutoTwoCityBusiness", "AutoTwoCityBusinessSetPriorityCities"),
+        ):
+            with self.subTest(task=task):
+                self.assertEqual(base[task]["next"], first_setting)
+                self.assertEqual(set(pc[task]), {"next"})  # Keep the entry's reset and task identity.
+                guard = pc[pc[task]["next"]]
+                self.assertEqual(guard["action"]["param"]["custom_action"], "pc_manual_business_check_frame")
+                self.assertEqual(guard["next"], first_setting)
+                self.assertNotIn("on_error", guard)
         expected = {
             "LaunchGameStartApp": "StartApp",
             "StateRecoveryRestartGameOnce": "StopApp",
