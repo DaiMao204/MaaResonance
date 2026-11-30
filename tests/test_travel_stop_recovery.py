@@ -42,6 +42,49 @@ class TravelStopRecoveryTest(unittest.TestCase):
         with patch.object(trade, "_ocr_texts", return_value=texts):
             return trade.ManualTwoCityBusinessTravelContinueIfNeededAction().run(self.context, self.argv)
 
+    def test_startup_recognizes_only_an_unobstructed_travel_hud(self):
+        for name, texts, hit, loading, expected in (
+            ("720 task detail", ["MIN", "7号自由港"], False, False, ""),
+            ("1080 route panel", ["頭", "栖羽站", "SUMIHANI", "0/6"], False, False, ""),
+            ("station lobby", ["岚心城", "0/6"], False, False, ""),
+            ("city alone despite a match", ["栖羽站"], True, False, ""),
+            ("unmatched OCR candidates", STOPPED_TEXTS, False, False, ""),
+            ("destination panel", ["目的地：栖羽站", "520km"], True, False, ""),
+            ("arrival", ["目的地：海角城", "剩余行程：0km", "自动巡航中"], True, False, ""),
+            ("conflicting distance", ["目的地：海角城", "剩余行程：", "605km", "606km", "自动巡航中"], True, False, ""),
+            ("stopped 790km", STOPPED_TEXTS, True, False, "海角城"),
+            ("stopped 605km split", SPLIT_605KM_TEXTS, True, False, "海角城"),
+            ("cruising 561km", ["剩余行程：561km", "目的地：海角城", "自动巡航中"], True, False, "海角城"),
+            ("split city", ["目的地：", "海角城", "剩余行程：605km"], True, False, "海角城"),
+            ("city alias", ["目的地：七号自由港", "剩余行程：605km"], True, False, "7号自由港"),
+            ("ambiguous split city", ["目的地：", "海角城", "栖羽站", "剩余行程：605km"], True, False, ""),
+            ("cruise badge only", ["目的地：海角城", "自动巡航中"], True, False, "海角城"),
+            ("loading over 565km", ["剩余行程：565km", "目的地：海角城", "自动巡航中"], True, True, ""),
+            ("loading probe missing", STOPPED_TEXTS, True, None, ""),
+        ):
+            self.state["startup_travel_pending"] = True
+            self.state["startup_travel_detected_destination_city"] = "旧城市"
+            self.state["trade_phase"] = "init"
+            loading_detail = types.SimpleNamespace(hit=loading) if loading is not None else None
+            with (
+                self.subTest(name=name),
+                patch.object(trade, "_manual_two_city_screencap", return_value=self.image) as capture,
+                patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=(hit, [], texts)) as hud,
+                patch.object(trade, "_navigation_loading_probe", return_value=loading_detail) as cover,
+            ):
+                startup = trade.ManualTwoCityBusinessStartupTravelCheckAction()
+                self.assertEqual(startup.run(self.context, self.argv), bool(expected))
+                capture.assert_called_once_with(self.context)
+                hud.assert_called_once_with(self.context, "ManualTwoCityStartupTravelCheck",
+                                            ["目的地", "剩余行程", "巡航"], self.image, roi=[460, 16, 380, 145])
+                if expected or loading is not False:
+                    cover.assert_called_once_with(self.context, self.image, "ManualTwoCityStartupTravelLoading")
+                else:
+                    cover.assert_not_called()
+                self.assertEqual(self.state["startup_travel_pending"], bool(expected))
+                self.assertEqual(self.state.get("startup_travel_detected_destination_city", ""), expected)
+                self.assertEqual(self.state["trade_phase"], "travel" if expected else "init")
+
     def select_travel_candidate(self, node_name: str, edge: str, texts: list[str]) -> str:
         # Evaluate this one candidate list only: a candidate that does not match
         # cannot use its own on_error before it has been entered by Maa.

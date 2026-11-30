@@ -5988,16 +5988,26 @@ def _manual_two_city_city_from_texts(texts: list[str], *, preferred_keywords: tu
     return ""
 
 
-def _manual_two_city_startup_travel_destination(texts: list[str], status: dict[str, Any]) -> str:
+def _manual_two_city_startup_travel_destination(status: dict[str, Any]) -> str:
+    texts = status["texts"]
+    remaining_km = status["remaining_km"]
+    if remaining_km is None:
+        # A confirmed cruise badge can survive a missing distance row. An
+        # unreadable or conflicting distance row cannot establish progress.
+        cruise_badge = any(text in {"自动巡航中", "巡航中"} for text in texts)
+        if not cruise_badge or any("剩余行程" in text for text in texts):
+            return ""
+    elif remaining_km <= 0:
+        return ""
+
     raw_destination = str(status.get("destination") or "").strip()
     if raw_destination:
-        city = _manual_two_city_city_from_texts([raw_destination])
-        if city:
-            return city
-        normalized = normalize_city_name(raw_destination)
-        if normalized in _manual_two_city_known_city_names():
-            return normalized
-    return _manual_two_city_city_from_texts(texts, preferred_keywords=("目的地",))
+        return _manual_two_city_city_from_texts([normalize_city_name(raw_destination)])
+    if not any(text.rstrip(":：") == "目的地" for text in texts):
+        return ""
+    # Split OCR can put the label and city in different boxes on this HUD.
+    candidates = {normalize_city_name(text) for text in texts} & set(_manual_two_city_known_city_names())
+    return candidates.pop() if len(candidates) == 1 else ""
 
 
 def _manual_two_city_return_city_from_popup_texts(texts: list[str]) -> str:
@@ -10387,6 +10397,10 @@ def _manual_two_city_click(context: Context, target: tuple[int, int], delay: flo
         time.sleep(delay)
 
 
+def _navigation_loading_probe(context: Context, image: Any, name: str) -> Any:
+    return _manual_two_city_ocr_detail_from_image(context, name, "^正在", image, roi=[200, 560, 880, 150])
+
+
 def _state_recovery_frame_recognition(context: Context, image: Any, name: str, **node: Any) -> Any:
     detail = context.run_recognition(name, image, {name: {**node, "action": "DoNothing"}})
     if detail is None:
@@ -10404,10 +10418,9 @@ def _state_recovery_navigation_frame(context: Context) -> dict[str, Any]:
     if image is None or tuple(image.shape[:2]) != (720, 1280):
         return {"ok": False, "reason": "invalid_image"}
     result = {"ok": True, "image": image, "captured_at": captured_at, "reason": "other"}
-    loading = _state_recovery_frame_recognition(
-        context, image, "StateRecoveryNavigationLoadingProbe", recognition="OCR",
-        expected="^正在", roi=[200, 560, 880, 150],
-    )
+    loading = _navigation_loading_probe(context, image, "StateRecoveryNavigationLoadingProbe")
+    if loading is None:
+        raise RuntimeError("StateRecoveryNavigationLoadingProbe recognition did not run")
     if getattr(loading, "hit", False):
         return {**result, "reason": "loading"}
     main_map = _state_recovery_frame_recognition(
@@ -10510,12 +10523,7 @@ def _manual_two_city_navigation_observation(
     if image is None or tuple(image.shape[:2]) != (720, 1280):
         raise RuntimeError("navigation requires a fresh 1280x720 frame")
     loading_name = f"{probe_name}Loading"
-    loading = context.run_recognition(loading_name, image, {
-        loading_name: {
-            "recognition": "OCR", "expected": "^正在",
-            "roi": [200, 560, 880, 150], "action": "DoNothing",
-        },
-    })
+    loading = _navigation_loading_probe(context, image, loading_name)
     if loading is None:
         raise RuntimeError("navigation loading recognition did not run")
     if getattr(loading, "hit", False):
@@ -12847,20 +12855,29 @@ class ManualTwoCityBusinessSkipBuyDueFullCargoAction(CustomAction):
 class ManualTwoCityBusinessStartupTravelCheckAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
-        texts = _ocr_texts(argv)
-        if not texts:
-            _hit, _entries, texts = _manual_two_city_ocr_entries(
-                context,
-                "ManualTwoCityStartupTravelCheck",
-                ["目的地", "剩余行程", "巡航"],
-                roi=[460, 16, 380, 145],
-            )
+        image = _manual_two_city_screencap(context)
+        hit, _entries, texts = _manual_two_city_ocr_entries_from_image(
+            context,
+            "ManualTwoCityStartupTravelCheck",
+            ["目的地", "剩余行程", "巡航"],
+            image,
+            roi=[460, 16, 380, 145],
+        )
         status = travel_status_from_texts(texts)
-        destination = _manual_two_city_startup_travel_destination(texts, status)
+        destination = _manual_two_city_startup_travel_destination(status) if hit else ""
+        reason = "travel_hud_unconfirmed"
+        if destination:
+            loading = _navigation_loading_probe(context, image, "ManualTwoCityStartupTravelLoading")
+            if loading is None or loading.hit:
+                reason = "loading" if loading is not None else "loading_probe_failed"
+                destination = ""
         if not destination:
+            state["startup_travel_pending"] = False
+            state.pop("startup_travel_detected_destination_city", None)
+            state.pop("startup_travel_detected_status", None)
             _json_payload(
                 "manual_two_city_business_startup_travel_check",
-                {"ok": False, "reason": "destination_unknown", "status": status, "texts": texts[:30]},
+                {"ok": False, "reason": reason, "status": status, "texts": texts[:30]},
             )
             return False
 
@@ -12869,7 +12886,7 @@ class ManualTwoCityBusinessStartupTravelCheckAction(CustomAction):
         state["startup_travel_detected_status"] = status
         state["trade_phase"] = "travel"
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
+            _manual_two_city_current_task_entry(state),
             f"开局检测：当前已在行车途中，目的地 {destination}，准备判断继续前往或立刻返航。",
             level="warning",
             event="manual_two_city_startup_travel_detected",
