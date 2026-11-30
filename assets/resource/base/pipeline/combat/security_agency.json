@@ -1,0 +1,696 @@
+{
+    "SecurityAgencyOptRunMode": {
+        "action": "DoNothing",
+        "attach": {
+            "run_mode": "daily_bounty"
+        }
+    },
+    "SecurityAgencyOptBountyFilter": {
+        "action": "DoNothing",
+        "attach": {
+            "bounty_filter": "boss_only"
+        }
+    },
+    "SecurityAgencyOptBountyCities": {
+        "action": "DoNothing",
+        "attach": {
+            "bounty_cities_configured": false
+        }
+    },
+    "SecurityAgencyOptBountyMaxLevel": {
+        "action": "DoNothing",
+        "attach": {
+            "max_enemy_level": 0
+        }
+    },
+    "SecurityAgencyOptBountyRunMode": {
+        "action": "DoNothing",
+        "attach": {
+            "bounty_run_mode": "unlimited"
+        }
+    },
+    "SecurityAgencyOptBountyRunCount": {
+        "action": "DoNothing",
+        "attach": {
+            "bounty_run_count": 5
+        }
+    },
+    "SecurityAgencyOptBountyArrest": {
+        "action": "DoNothing",
+        "attach": {
+            "arrest_mode": "auto_one"
+        }
+    },
+    "SecurityAgencyOptReturnLobby": {
+        "action": "DoNothing",
+        "attach": {
+            "return_lobby_on_finish": true
+        }
+    },
+    "SecurityAgencyOptUseMedicine": {
+        "action": "DoNothing",
+        "attach": {
+            "use_medicine": false
+        }
+    },
+    "SecurityAgencyLoop": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "rate_limit": 900,
+        "timeout": 86400000,
+        "next": [
+            "SecurityAgencyBountyDoneCheck",
+            "SecurityAgencyStorySkip",
+            "SecurityAgencyBattleAuto",
+            "SecurityAgencyClarityRecovery",
+            "SecurityAgencyBountyClarityStopCheck",
+            "SecurityAgencyClarityDisabledStop",
+            "SecurityAgencyClarityLowPrompt",
+            "SecurityAgencyDifficultyWarnPrompt",
+            "SecurityAgencyDefeatStop",
+            "SecurityAgencySettleArrest",
+            "SecurityAgencySettleNextTemplate",
+            "SecurityAgencySettleNextOcr",
+            "SecurityAgencySettleMission",
+            "SecurityAgencySettleVictoryTap",
+            "SecurityAgencyFormationEmpty",
+            "SecurityAgencyFormationStrict",
+            "SecurityAgencyFormationReadyCheck",
+            "SecurityAgencyReputationStop",
+            "SecurityAgencyRemoteAdvance",
+            "SecurityAgencySwitchTab",
+            "SecurityAgencyBountyStep",
+            "SecurityAgencyEnterCombat",
+            "SecurityAgencyTerminalEnter",
+            "SecurityAgencyLobbyEnterTerminal"
+        ],
+        "on_error": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyBountyDoneCheck": {
+        "enabled": true,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_bounty_done",
+        "action": "DoNothing",
+        "next": [
+            "SecurityAgencyComplete"
+        ]
+    },
+    "SecurityAgencyComplete": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "focus": {
+            "Node.Action.Succeeded": "【铁安局悬赏】每日悬赏任务已正常结束。"
+        }
+    },
+    "SecurityAgencyStorySkip": {
+        "enabled": true,
+        "recognition": "OCR",
+        "expected": [
+            "跳过"
+        ],
+        "roi": [
+            1100,
+            0,
+            180,
+            90
+        ],
+        "action": "Custom",
+        "custom_action": "story_skip_loop",
+        "custom_action_param": {
+            "choice_index": 0,
+            "max_steps": 120
+        },
+        "post_delay": 600,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyBattleAuto": {
+        "enabled": true,
+        "recognition": "OCR",
+        "expected": [
+            "MAX"
+        ],
+        "roi": [
+            1095,
+            655,
+            110,
+            60
+        ],
+        "action": "Custom",
+        "custom_action": "battle_autoplay_loop",
+        "custom_action_param": {
+            "play_mode": "fast_rush",
+            "prefer_native_auto": true,
+            "prefer_leader_skill": true,
+            "cost_preference": "left_to_right",
+            "min_cost_to_play": 2,
+            "discard_when_stuck_at_cost": 10,
+            "card_weights": {},
+            "disabled_cards": [],
+            "max_steps": 240
+        },
+        "post_delay": 600,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyBattleAutoOptPreferNativeAuto": {
+        "action": "DoNothing",
+        "attach": {
+            "prefer_native_auto": true
+        }
+    },
+    "SecurityAgencyBattleAutoOptLeaderSkill": {
+        "action": "DoNothing",
+        "attach": {
+            "prefer_leader_skill": true
+        }
+    },
+    "SecurityAgencyClarityRecovery": {
+        "enabled": false,
+        "recognition": "OCR",
+        "expected": [
+            "请选择恢复方式"
+        ],
+        "roi": [
+            280,
+            320,
+            320,
+            90
+        ],
+        "action": "Custom",
+        "custom_action": "clarity_recovery_action",
+        "custom_action_param": {
+            "lollipop_use_limit": 0,
+            "roll_use_limit": 0,
+            "candy_use_limit": 0,
+            "huashi_use_limit": 0
+        },
+        "post_delay": 700,
+        "next": [
+            "SecurityAgencyLoop"
+        ],
+        "on_error": [
+            "SecurityAgencyBountyClarityExhausted"
+        ]
+    },
+    "SecurityAgencyBountyClarityStopCheck": {
+        "enabled": true,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_bounty_clarity_stop_ready",
+        "action": "Custom",
+        "custom_action": "security_agency_bounty_clarity_finish",
+        "next": [
+            "SecurityAgencyComplete"
+        ]
+    },
+    "SecurityAgencyBountyClarityExhausted": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "security_agency_bounty_clarity_finish",
+        "next": [
+            "SecurityAgencyComplete"
+        ],
+        "on_error": [
+            "SecurityAgencyClarityStopWithAlert"
+        ]
+    },
+    "SecurityAgencyClarityDisabledStop": {
+        "recognition": "OCR",
+        "expected": [
+            "请选择恢复方式"
+        ],
+        "roi": [
+            280,
+            320,
+            320,
+            90
+        ],
+        "action": "StopTask",
+        "focus": {
+            "Node.Action.Succeeded": "【自动铁安局】澄明度不足（当前未开启体力恢复或配额已用完），已停止。"
+        }
+    },
+    "SecurityAgencyClarityLowPrompt": {
+        "recognition": "OCR",
+        "expected": [
+            "澄明度不足"
+        ],
+        "roi": [
+            300,
+            180,
+            680,
+            240
+        ],
+        "action": "DoNothing",
+        "next": [
+            "SecurityAgencyClarityLowPromptConfirm"
+        ]
+    },
+    "SecurityAgencyClarityLowPromptConfirm": {
+        "recognition": "OCR",
+        "expected": [
+            "前往",
+            "确认",
+            "确定"
+        ],
+        "roi": [
+            520,
+            380,
+            560,
+            220
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 700,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyClarityStopWithAlert": {
+        "recognition": "DirectHit",
+        "action": "StopTask",
+        "focus": {
+            "Node.Action.Succeeded": "【自动铁安局】澄明度不足且无可用体力药配额，请补充体力后继续。"
+        }
+    },
+    "SecurityAgencyDifficultyWarnPrompt": {
+        "recognition": "OCR",
+        "expected": [
+            "难度过高",
+            "是否仍要继续挑战"
+        ],
+        "roi": [
+            300,
+            260,
+            680,
+            180
+        ],
+        "action": "DoNothing",
+        "next": [
+            "SecurityAgencyDifficultyWarnConfirm"
+        ]
+    },
+    "SecurityAgencyDifficultyWarnConfirm": {
+        "recognition": "OCR",
+        "expected": [
+            "确认",
+            "确定"
+        ],
+        "roi": [
+            640,
+            440,
+            560,
+            120
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 700,
+        "next": [
+            "SecurityAgencyLoop"
+        ],
+        "on_error": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyDefeatStop": {
+        "recognition": "OCR",
+        "expected": [
+            "作战失败",
+            "挑战失败"
+        ],
+        "roi": [
+            160,
+            140,
+            960,
+            320
+        ],
+        "action": "StopTask",
+        "focus": {
+            "Node.Action.Succeeded": "【自动铁安局】检测到作战失败，已自动停止，请检查编队或关卡难度。"
+        }
+    },
+    "SecurityAgencySettleArrest": {
+        "enabled": true,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_settle_arrest_ready",
+        "action": "Custom",
+        "custom_action": "security_agency_settle_arrest_action",
+        "post_delay": 600,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencySettleNextTemplate": {
+        "recognition": "TemplateMatch",
+        "template": "fight/end_fight.png",
+        "threshold": 0.88,
+        "roi": [
+            1040,
+            500,
+            240,
+            220
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1000,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencySettleNextOcr": {
+        "recognition": "OCR",
+        "expected": [
+            "下一步",
+            "继续",
+            "离开"
+        ],
+        "roi": [
+            1040,
+            500,
+            240,
+            220
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1000,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencySettleMission": {
+        "recognition": "OCR",
+        "expected": [
+            "触碰空白区域退出",
+            "点击空白区域退出",
+            "点击空白处关闭",
+            "点击任意位置继续",
+            "触碰屏幕继续",
+            "任务完成",
+            "MISSION COMPLETED",
+            "通关记录"
+        ],
+        "roi": [
+            120,
+            160,
+            1040,
+            540
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {
+            "target": [
+                640,
+                660
+            ]
+        },
+        "post_delay": 900,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencySettleVictoryTap": {
+        "recognition": "OCR",
+        "expected": [
+            "作战胜利",
+            "SUCCESSFUL",
+            "COMBAT",
+            "获得道具"
+        ],
+        "roi": [
+            120,
+            160,
+            1040,
+            460
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {
+            "target": [
+                640,
+                660
+            ]
+        },
+        "post_delay": 900,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyFormationEmpty": {
+        "enabled": false,
+        "recognition": "Custom",
+        "custom_recognition": "team_formation_needs_update",
+        "custom_recognition_param": {
+            "target_roles": "",
+            "strict_match": false
+        },
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 700,
+        "next": [
+            "SecurityAgencyFormationQuickSelect"
+        ]
+    },
+    "SecurityAgencyFormationStrict": {
+        "enabled": false,
+        "recognition": "Custom",
+        "custom_recognition": "team_formation_needs_update",
+        "custom_recognition_param": {
+            "target_roles": "",
+            "strict_match": true
+        },
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 700,
+        "next": [
+            "SecurityAgencyFormationQuickSelect"
+        ]
+    },
+    "SecurityAgencyFormationQuickSelect": {
+        "recognition": "OCR",
+        "expected": [
+            "获取时间",
+            "稀有度",
+            "确认"
+        ],
+        "roi": [
+            800,
+            0,
+            480,
+            720
+        ],
+        "action": "Custom",
+        "custom_action": "team_formation_quick_select",
+        "custom_action_param": {
+            "target_roles": "",
+            "max_team_size": 5
+        },
+        "post_delay": 300,
+        "next": [
+            "SecurityAgencyFormationConfirm"
+        ]
+    },
+    "SecurityAgencyFormationConfirm": {
+        "recognition": "OCR",
+        "expected": [
+            "确认"
+        ],
+        "roi": [
+            960,
+            610,
+            260,
+            90
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 700,
+        "next": [
+            "SecurityAgencyFormationStartBattle",
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyFormationReadyCheck": {
+        "recognition": "OCR",
+        "expected": [
+            "快速编队",
+            "快速编",
+            "清空编队"
+        ],
+        "roi": [
+            1000,
+            15,
+            270,
+            90
+        ],
+        "action": "DoNothing",
+        "next": [
+            "SecurityAgencyFormationStartBattle",
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyFormationStartBattle": {
+        "recognition": "OCR",
+        "expected": [
+            "START BATTLE",
+            "开始作战",
+            "开始",
+            "作战"
+        ],
+        "roi": [
+            1100,
+            230,
+            180,
+            360
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1200,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyReputationStop": {
+        "enabled": false,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_reputation_reached",
+        "custom_recognition_param": {
+            "target_level": 1
+        },
+        "action": "StopTask",
+        "focus": {
+            "Node.Action.Succeeded": "【自动铁安局】当前城市声望已达到目标等级，任务完成停止。"
+        }
+    },
+    "SecurityAgencySwitchTab": {
+        "enabled": false,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_progress_complete",
+        "custom_recognition_param": {
+            "stop_when_all_complete": false
+        },
+        "action": "Custom",
+        "custom_action": "security_agency_switch_tab",
+        "custom_action_param": {
+            "stop_when_all_complete": false
+        },
+        "post_delay": 600,
+        "next": [
+            "SecurityAgencyLoop"
+        ],
+        "on_error": [
+            "SecurityAgencyAllCompleteStop"
+        ]
+    },
+    "SecurityAgencyAllCompleteStop": {
+        "recognition": "DirectHit",
+        "action": "StopTask",
+        "focus": {
+            "Node.Action.Succeeded": "【自动铁安局】当前界面所有关卡驱逐进度均已达 100%，任务完成停止。"
+        }
+    },
+    "SecurityAgencyRemoteAdvance": {
+        "enabled": false,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_remote_needs_advance",
+        "action": "Custom",
+        "custom_action": "security_agency_remote_advance",
+        "post_delay": 700,
+        "next": [
+            "SecurityAgencyLoop"
+        ],
+        "on_error": [
+            "SecurityAgencyRemoteAllCompleteStop"
+        ]
+    },
+    "SecurityAgencyRemoteAllCompleteStop": {
+        "recognition": "DirectHit",
+        "action": "StopTask",
+        "focus": {
+            "Node.Action.Succeeded": "【铁安局全自动】所有已解锁城市的驱逐进度均已达到 100%，任务完成停止。"
+        }
+    },
+    "SecurityAgencyBountyStep": {
+        "enabled": true,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_bounty_ready",
+        "action": "Custom",
+        "custom_action": "security_agency_bounty_step",
+        "post_delay": 800,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyEnterCombat": {
+        "enabled": false,
+        "recognition": "OCR",
+        "expected": [
+            "前往作战"
+        ],
+        "roi": [
+            820,
+            500,
+            440,
+            80
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1200,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyTerminalEnter": {
+        "enabled": true,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_terminal_card",
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1000,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyLobbyEnterTerminal": {
+        "enabled": true,
+        "recognition": "OCR",
+        "expected": [
+            "整备列车",
+            "客运管理",
+            "START ENGINE",
+            "STARTENGINE"
+        ],
+        "roi": [
+            680,
+            580,
+            600,
+            140
+        ],
+        "action": "DoNothing",
+        "next": [
+            "SecurityAgencyLobbyClickTerminal",
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyLobbyClickTerminal": {
+        "recognition": "OCR",
+        "expected": [
+            "作战终端",
+            "C.R.B.S.E"
+        ],
+        "roi": [
+            960,
+            280,
+            320,
+            180
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1000,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    }
+}

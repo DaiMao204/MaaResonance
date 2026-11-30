@@ -29,6 +29,7 @@ import event_story_daily_action
 import guarded_click_action
 import mainline_quest_action
 import profile_prestige_action
+import security_agency_action
 import story_skip_action
 import team_formation_action
 import wake_up_action
