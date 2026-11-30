@@ -24,6 +24,7 @@ class PcTradeInterfaceTest(unittest.TestCase):
             "EventStoryDaily",
             "DailyClaim",
             "DailyRoutine",
+            "IslandPlanScan",
             "AutoBattle",
             "AutoTeamFormation",
             "StorySkip",
@@ -61,6 +62,7 @@ class PcTradeInterfaceTest(unittest.TestCase):
                 ("EventStageFarm", True),
                 ("EventStoryDaily", True),
                 ("AutoTwoCityBusiness", False),
+                ("IslandPlanScan", False),
                 ("DailyClaim", True),
             ],
         )
