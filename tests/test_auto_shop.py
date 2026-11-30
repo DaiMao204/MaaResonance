@@ -1147,6 +1147,76 @@ class AutoShopLogicTest(unittest.TestCase):
                 },
             )
 
+    def test_enter_current_city_chamber_exchange_retries_swallowed_click_and_accepts_list_marker(self) -> None:
+        with _real_maa_resource() as Resource:
+            if Resource is None:
+                self.skipTest("maafw is not installed")
+            import agent.utils.mall_nav as mn
+
+            img_lobby = np.full((720, 1280, 3), 10, dtype=np.uint8)
+            img_city = np.full((720, 1280, 3), 20, dtype=np.uint8)
+            img_menu = np.full((720, 1280, 3), 30, dtype=np.uint8)
+            img_exch = np.full((720, 1280, 3), 40, dtype=np.uint8)
+
+            # Scenario: first click on '里程点数兑换' is swallowed (stays on COLUMBR menu), retry succeeds via list marker
+            state = {"stage": "lobby", "exch_taps": 0}
+            tapped: list[str] = []
+
+            def fake_screencap(_ctx):
+                return {
+                    "lobby": img_lobby,
+                    "city": img_city,
+                    "menu": img_menu,
+                    "exch": img_exch,
+                }[state["stage"]]
+
+            def fake_tap(_ctx, name: str, _pt) -> bool:
+                tapped.append(name)
+                if "TapVisitCity" in name:
+                    state["stage"] = "city"
+                elif "TapChamberNpc" in name:
+                    state["stage"] = "menu"
+                elif "TapMileageExchange" in name:
+                    state["exch_taps"] += 1
+                    if state["exch_taps"] >= 2:
+                        state["stage"] = "exch"
+                return True
+
+            def fake_ocr(_ctx, image, name: str, _roi):
+                if np.array_equal(image, img_lobby) and "VisitCity" in name:
+                    return [{"text": "访问城市", "box": [1070, 452, 158, 70]}]
+                if np.array_equal(image, img_city) and "City" in name:
+                    return [{"text": "商会", "box": [729, 60, 41, 12]}]
+                if np.array_equal(image, img_menu):
+                    if "ChamberMenu" in name:
+                        return [{"text": "里程点数兑换", "box": [768, 392, 166, 29]}]
+                    if "Exch" in name and "Title" in name:
+                        return [{"text": "COLUMBR", "box": [913, 91, 102, 22]}]
+                    return []
+                if np.array_equal(image, img_exch):
+                    if "List" in name:
+                        return [{"text": "本周剩余5次", "box": [620, 200, 120, 24]}]
+                    return []
+                return []
+
+            ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+            with (
+                patch.object(mn, "return_to_lobby", return_value=True),
+                patch.object(mn, "safe_screencap", side_effect=fake_screencap),
+                patch.object(mn, "ocr_roi", side_effect=fake_ocr),
+                patch.object(mn, "tap_point", side_effect=fake_tap),
+                patch.object(mn, "sleep_with_stop", return_value=True),
+            ):
+                ok, reason = mn.enter_current_city_chamber_exchange(ctx, "TestChamberNav")
+
+            self.assertTrue(ok)
+            self.assertEqual(reason, "ok")
+            self.assertEqual(state["exch_taps"], 2)
+            self.assertIn("TestChamberNavTapMileageExchange", tapped)
+            self.assertIn("TestChamberNavTapMileageExchange1", tapped)
+
 
 if __name__ == "__main__":
+    unittest.main()
+
     unittest.main()

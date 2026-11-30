@@ -8,6 +8,7 @@ from maa.context import Context
 from agent.utils.action_helpers import ocr_roi, poll_screen, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_stopping, open_drawer, return_to_lobby
+from maa_resonance.logic.auto_shop import EXCHANGE_LIST_ROI
 from maa_resonance.logic.daily_routine import (
     DRAWER_GRID_ROI,
     DRAWER_SCROLL_UP_SWIPE,
@@ -24,6 +25,7 @@ LOBBY_VISIT_CITY_ROI: tuple[int, int, int, int] = (1020, 440, 240, 100)
 CITY_LANDMARKS_ROI: tuple[int, int, int, int] = (0, 60, 1280, 620)
 CHAMBER_MENU_ROI: tuple[int, int, int, int] = (650, 200, 600, 480)
 EXCHANGE_TITLE_ROI: tuple[int, int, int, int] = (580, 40, 695, 130)
+_EXCHANGE_LIST_MARKERS: tuple[str, ...] = ("本周剩余", "本月剩余", "当日剩余", "已兑换完", "EXCHANGE")
 
 
 def _clean_text(text: Any) -> str:
@@ -237,8 +239,8 @@ def enter_current_city_chamber_exchange(context: Context, prefix: str) -> tuple[
     if not tap_point(context, f"{prefix}TapChamberNpc", chamber_pt):
         return False, "stopped"
 
-    def _find_exchange_menu(frame: Any, idx: int) -> tuple[int, int] | None:
-        menu_entries = ocr_roi(context, frame, f"{prefix}ChamberMenu{idx}", CHAMBER_MENU_ROI)
+    def _find_exchange_menu(frame: Any, tag: str) -> tuple[int, int] | None:
+        menu_entries = ocr_roi(context, frame, tag, CHAMBER_MENU_ROI)
         for entry in menu_entries:
             if not isinstance(entry, dict):
                 continue
@@ -251,7 +253,7 @@ def enter_current_city_chamber_exchange(context: Context, prefix: str) -> tuple[
 
     _menu_img, exch_pt, aborted = poll_screen(
         context,
-        _find_exchange_menu,
+        lambda frame, idx: _find_exchange_menu(frame, f"{prefix}ChamberMenu{idx}"),
         initial_delay=1.1,
         interval=0.45,
         max_checks=4,
@@ -264,28 +266,45 @@ def enter_current_city_chamber_exchange(context: Context, prefix: str) -> tuple[
         return_to_lobby(context, f"{prefix}NoExchangeMenuBack")
         return False, "exchange_open_failed"
 
-    if not tap_point(context, f"{prefix}TapMileageExchange", exch_pt):
+    if not sleep_with_stop(context, 0.25):
         return False, "stopped"
 
-    def _check_exchange_open(frame: Any, idx: int) -> bool | None:
-        title_entries = ocr_roi(context, frame, f"{prefix}ExchTitle{idx}", EXCHANGE_TITLE_ROI)
+    def _check_exchange_open(frame: Any, tag: str) -> bool | None:
+        title_entries = ocr_roi(context, frame, f"{tag}Title", EXCHANGE_TITLE_ROI)
         texts = [_clean_text(e.get("text")).upper() for e in title_entries if isinstance(e, dict)]
         if any("里程点数兑换" in t or "EXCHANGE" in t for t in texts):
             return True
+        list_entries = ocr_roi(context, frame, f"{tag}List", EXCHANGE_LIST_ROI)
+        list_texts = [_clean_text(e.get("text")).upper() for e in list_entries if isinstance(e, dict)]
+        if any(marker in t for t in list_texts for marker in _EXCHANGE_LIST_MARKERS):
+            return True
         return None
 
-    _, entered_exch, aborted = poll_screen(
-        context,
-        _check_exchange_open,
-        initial_delay=1.0,
-        interval=0.45,
-        max_checks=4,
-        screencap_fn=safe_screencap,
-        sleep_fn=sleep_with_stop,
-    )
-    if aborted:
-        return False, "stopped"
-    if not entered_exch:
-        return_to_lobby(context, f"{prefix}ExchTimeoutBack")
-        return False, "exchange_open_failed"
-    return True, "ok"
+    for tap_attempt in range(2):
+        tap_tag = f"{prefix}TapMileageExchange" if tap_attempt == 0 else f"{prefix}TapMileageExchange{tap_attempt}"
+        if not tap_point(context, tap_tag, exch_pt):
+            return False, "stopped"
+
+        poll_tag = f"{prefix}Exch" if tap_attempt == 0 else f"{prefix}ExchR{tap_attempt}_"
+        last_img, entered_exch, aborted = poll_screen(
+            context,
+            lambda frame, idx, _ptag=poll_tag: _check_exchange_open(frame, f"{_ptag}{idx}"),
+            initial_delay=1.0,
+            interval=0.45,
+            max_checks=3,
+            screencap_fn=safe_screencap,
+            sleep_fn=sleep_with_stop,
+        )
+        if aborted:
+            return False, "stopped"
+        if entered_exch:
+            return True, "ok"
+
+        if tap_attempt == 0 and last_img is not None:
+            retry_pt = _find_exchange_menu(last_img, f"{prefix}ChamberMenuRetry")
+            if retry_pt is None:
+                break
+            exch_pt = retry_pt
+
+    return_to_lobby(context, f"{prefix}ExchTimeoutBack")
+    return False, "exchange_open_failed"

@@ -14,6 +14,7 @@ import numpy as np
 from maa_resonance.logic.daily_routine import (
     ACTIVITY_CHEST_XS,
     DRAWER_FRIEND_ICON_POINT,
+    FRIEND_SUPPORT_COIN_ROI,
     LOBBY_REVENUE_PILL_POINT,
     PASS_SIDEBAR_ROI,
     PASS_TITLE_ROI,
@@ -41,9 +42,11 @@ from maa_resonance.logic.daily_routine import (
     find_eternal_supply_claim_point,
     find_event_checkin_first_card_point,
     find_friend_support_coin_point,
+    find_generic_checkin_claim_point,
     find_lobby_revenue_pill_point,
     find_mail_claim_all_point,
     find_revenue_ranking_stamp_point,
+    find_ribbon_checkin_claim_point,
     find_unliked_leaderboard_points,
     has_friend_support_coin_bubble,
     has_like_limit_toast,
@@ -71,12 +74,16 @@ from maa_resonance.logic.daily_routine import (
     is_mall_top_bar_entries,
     is_revenue_ranking_entries,
     is_revenue_report_entries,
+    is_ribbon_checkin_screen_entries,
     is_tiger_wealth_ranking_entries,
+    is_top_back_button_visible,
     is_top_home_button_visible,
     parse_battle_pass_title,
     parse_daily_activity_score,
     parse_drawer_uid,
     parse_like_progress,
+    parse_ribbon_checkin_columns,
+    should_scroll_ribbon_checkin_right,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,6 +121,8 @@ class DailyRoutineLogicTest(unittest.TestCase):
         ]
         self.assertTrue(is_lobby_entries(lobby_bottom))
         self.assertFalse(is_drawer_entries(lobby_bottom))
+        self.assertTrue(is_lobby_entries([{"text": "START ENSINE", "box": [1169, 671, 73, 10]}]))
+        self.assertTrue(is_lobby_entries([], [{"text": "访问地区", "box": [1120, 480, 90, 24]}]))
 
         drawer = [
             {"text": "查看更多信息", "box": [344, 300, 84, 18]},
@@ -226,8 +235,30 @@ class DailyRoutineLogicTest(unittest.TestCase):
         # 1. Top home button visible vs dark screen
         img = np.zeros((720, 1280, 3), dtype=np.uint8)
         self.assertFalse(is_top_home_button_visible(img))
+        self.assertFalse(is_top_back_button_visible(img))
         img[22:50, 175:220] = (180, 180, 180)
         self.assertTrue(is_top_home_button_visible(img))
+
+        # 1b. Top-left white back pill ('↩') vs solid white / dimmed gray
+        def _make_back_pill_frame(width: int = 1280, height: int = 720, pill_val: int = 245) -> np.ndarray:
+            frame = np.zeros((height, width, 3), dtype=np.uint8)
+            sx = width / 1280.0
+            sy = height / 720.0
+            frame[int(round(14 * sy)) : int(round(59 * sy)), int(round(16 * sx)) : int(round(148 * sx))] = (
+                pill_val,
+                pill_val,
+                pill_val,
+            )
+            # Draw dark '↩' strokes inside arrow center [62..104, 22..50]
+            frame[int(round(28 * sy)) : int(round(32 * sy)), int(round(72 * sx)) : int(round(96 * sx))] = (15, 15, 15)
+            frame[int(round(32 * sy)) : int(round(44 * sy)), int(round(92 * sx)) : int(round(96 * sx))] = (15, 15, 15)
+            frame[int(round(40 * sy)) : int(round(44 * sy)), int(round(74 * sx)) : int(round(92 * sx))] = (15, 15, 15)
+            return frame
+
+        self.assertTrue(is_top_back_button_visible(_make_back_pill_frame(1280, 720)))
+        self.assertTrue(is_top_back_button_visible(_make_back_pill_frame(1024, 576)))
+        self.assertFalse(is_top_back_button_visible(np.full((720, 1280, 3), 245, dtype=np.uint8)))
+        self.assertFalse(is_top_back_button_visible(_make_back_pill_frame(1280, 720, pill_val=100)))
 
         # 2. 全部玩家 tab blue highlight vs unselected dark gray
         img[610:645, 760:830] = (56, 59, 57)  # BGR dark gray
@@ -336,10 +367,11 @@ class DailyRoutineLogicTest(unittest.TestCase):
         img_b[495:545, 96:250] = (200, 180, 160)
         self.assertTrue(images_differ_in_roi(img_a, img_b, PASS_TITLE_ROI))
 
-    def test_daily_routine_pipeline_task_interface_integrity(self) -> None:
+    def test_daily_routine_pipeline_task_interface_and_sync_integrity(self) -> None:
         pipe_path = ROOT / "assets/resource/base/pipeline/daily/daily_routine.json"
         task_path = ROOT / "assets/resource/tasks/DailyRoutine.json"
         iface_path = ROOT / "assets/interface.json"
+        sync_path = ROOT / "tools/sync_to_packaged.py"
 
         pipeline = json.loads(pipe_path.read_text(encoding="utf-8"))
         task_cfg = json.loads(task_path.read_text(encoding="utf-8"))
@@ -380,6 +412,10 @@ class DailyRoutineLogicTest(unittest.TestCase):
         self.assertIn("daily", group_names)
         preset_names = {p["name"] for p in iface_cfg["preset"]}
         self.assertIn("daily-routine", preset_names)
+
+        if sync_path.is_file():
+            sync_text = sync_path.read_text(encoding="utf-8")
+            self.assertIn('"daily"', sync_text)
 
         with _real_maa_resource() as Resource:
             if Resource is None:
@@ -435,8 +471,8 @@ class DailyRoutineLogicTest(unittest.TestCase):
         self.assertTrue(is_revenue_ranking_entries([{"text": "营收总和排行榜"}], rank_tabs))
         self.assertTrue(is_revenue_ranking_entries([], rank_tabs))
 
-    def test_battle_pass_sidebar_cards_visited_guard_and_mouse_lock(self) -> None:
-        self.assertEqual(PASS_SIDEBAR_ROI, (10, 190, 220, 250))
+    def test_battle_pass_sidebar_cards_visited_guard_and_guarded_input(self) -> None:
+        self.assertEqual(PASS_SIDEBAR_ROI, (10, 100, 220, 360))
         sidebar_entries = [
             {"text": "SELECT", "box": [18, 220, 12, 40]},
             {"text": "自箱庭来", "box": [34, 255, 54, 14]},
@@ -446,6 +482,15 @@ class DailyRoutineLogicTest(unittest.TestCase):
         self.assertEqual([c["label"] for c in cards], ["自箱庭来", "解惑之旅"])
         self.assertEqual(cards[0]["card_point"], (110, 244))
         self.assertEqual(cards[1]["card_point"], (110, 319))
+
+        shifted_entries = [
+            {"text": "自箱庭来", "box": [27, 168, 64, 14]},
+            {"text": "解惑之旅", "box": [27, 245, 64, 14]},
+        ]
+        shifted_cards = find_battle_pass_sidebar_cards(shifted_entries)
+        self.assertEqual([c["label"] for c in shifted_cards], ["自箱庭来", "解惑之旅"])
+        self.assertEqual(shifted_cards[0]["card_point"], (110, 157))
+        self.assertEqual(shifted_cards[1]["card_point"], (110, 234))
 
         visited = {"自箱庭来"}
         self.assertTrue(is_battle_pass_title_visited("自箱庭来", visited))
@@ -457,46 +502,35 @@ class DailyRoutineLogicTest(unittest.TestCase):
             import agent.daily_routine_action as dra
         import agent.utils.input_guard as ig
 
-        pin_calls: list[tuple[int, int]] = []
-        release_calls: list[float] = []
+        ran_actions: list[tuple[str, dict[str, object]]] = []
 
-        @contextmanager
-        def _fake_pin(context, info, px, py, **_kw):
-            _ = (context, info)
-            pin_calls.append((int(px), int(py)))
-            yield True
-
-        def _fake_wait_release(_ctx, max_wait_sec=1.2):
-            release_calls.append(float(max_wait_sec))
-            return True
-
-        ran_actions: list[str] = []
-
-        def fake_run_action(name, *args, **kwargs):
-            ran_actions.append(name)
+        def fake_run_action(name, _box, _detail, override):
+            ran_actions.append((name, override[name]))
             return SimpleNamespace(success=True)
 
         ctx = SimpleNamespace(
             tasker=SimpleNamespace(
                 stopping=False,
-                controller=SimpleNamespace(info={"type": "win32", "mouse_method": 64}),
+                controller=SimpleNamespace(info={"type": "win32", "mouse_method": 256}),
             ),
             run_action=fake_run_action,
         )
         ig.clear_recorded_controller_info()
         try:
-            with (
-                patch("agent.utils.input_guard.wait_mouse_button_released", side_effect=_fake_wait_release),
-                patch("agent.utils.input_guard.pin_cursor_for_win32_click", side_effect=_fake_pin),
-            ):
+            with patch(
+                "agent.utils.input_guard.wait_mouse_button_released",
+                return_value=True,
+            ) as wait_mock:
                 self.assertTrue(dra._tap_point(ctx, "SidebarTest", (110, 319)))
                 self.assertTrue(dra._swipe_points(ctx, "ScrollTest", 700, 470, 700, 290, duration=380))
         finally:
             ig.clear_recorded_controller_info()
 
-        self.assertEqual(ran_actions, ["SidebarTestTap", "ScrollTestSwipe"])
-        self.assertEqual(pin_calls, [(110, 319)])
-        self.assertEqual(len(release_calls), 2)
+        self.assertEqual(wait_mock.call_count, 2)
+        self.assertEqual([name for name, _cfg in ran_actions], ["SidebarTestTap", "ScrollTestSwipe"])
+        self.assertEqual(ran_actions[0][1]["action"], "LongPress")
+        self.assertEqual(ran_actions[1][1]["action"], "Swipe")
+        self.assertEqual(ran_actions[1][1]["duration"], 380)
 
     def test_friend_support_event_checkin_and_split_pipelines(self) -> None:
         self.assertEqual(DRAWER_FRIEND_ICON_POINT, (39, 289))
@@ -887,6 +921,232 @@ class DailyRoutineLogicTest(unittest.TestCase):
         # Grey/non-orange button must be ignored
         img_grey = np.full((720, 1280, 3), 80, dtype=np.uint8)
         self.assertIsNone(find_eternal_supply_claim_point(img_grey, entries))
+
+    def test_battle_pass_switches_to_shifted_second_pass_even_when_first_missed_in_sidebar(self) -> None:
+        with _real_maa_resource() as Resource:
+            if Resource is None:
+                self.skipTest("maafw is not installed")
+            import agent.daily_routine_action as dra
+
+            img0 = np.full((720, 1280, 3), 10, dtype=np.uint8)
+            img1 = np.full((720, 1280, 3), 20, dtype=np.uint8)
+            cur = {"pass": 0}
+            tapped: list[tuple[str, tuple[int, int]]] = []
+
+            def fake_screencap(_ctx):
+                return img0 if cur["pass"] == 0 else img1
+
+            def fake_tap(_ctx, name: str, pt: tuple[int, int]) -> bool:
+                tapped.append((name, pt))
+                if name.startswith("DailyClaimBattlePassStep_PassSlot0_"):
+                    cur["pass"] = 1
+                return True
+
+            def fake_ocr(_ctx, _img, name: str, _roi):
+                if "Hdr" in name:
+                    return [{"text": "环游手册等级", "box": [441, 43, 124, 25]}]
+                if "Bot" in name:
+                    return [{"text": "环游手册", "box": [433, 654, 90, 27]}, {"text": "任务列表", "box": [648, 650, 116, 34]}]
+                if "Title" in name:
+                    if cur["pass"] == 0:
+                        return [{"text": "自箱庭来", "box": [99, 499, 159, 46]}]
+                    return [{"text": "解惑之旅", "box": [99, 499, 159, 46]}]
+                if "InitSidebar" in name or "Sidebar" in name:
+                    # 2026-11-24 real log: first pass absent in sidebar OCR, second pass shifted up to y=245
+                    return [{"text": "解惑之旅", "box": [27, 245, 64, 14]}]
+                return []
+
+            ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+            argv = SimpleNamespace(node_name="DailyClaimBattlePassStep", custom_action_param={})
+            action = dra.DailyRoutineBattlePassAction()
+            with (
+                patch.object(
+                    dra,
+                    "_open_drawer",
+                    return_value=(img0, [{"text": "环游手册", "box": [121, 535, 69, 21]}]),
+                ),
+                patch.object(dra, "safe_screencap", side_effect=fake_screencap),
+                patch.object(dra, "_ocr_roi", side_effect=fake_ocr),
+                patch.object(dra, "_tap_point", side_effect=fake_tap),
+                patch.object(dra, "sleep_with_stop", return_value=True),
+                patch.object(dra, "_dismiss_reward_popup_if_present", return_value=True),
+                patch.object(dra, "_return_to_lobby", return_value=True),
+            ):
+                res = action.run(ctx, argv)
+
+            self.assertTrue(getattr(res, "success", True))
+            self.assertIn(("DailyClaimBattlePassStep_PassSlot0_0", (110, 234)), tapped)
+            self.assertEqual(cur["pass"], 1)
+
+    def test_friend_support_10k_bubble_and_noise_rejection(self) -> None:
+        self.assertEqual(FRIEND_SUPPORT_COIN_ROI, (400, 185, 220, 185))
+        real_like_entries = [
+            {"text": "总城市声望：234232", "box": [134, 195, 157, 11]},
+            {"text": "Lv.81", "box": [152, 284, 45, 22]},
+            {"text": "Lv.80", "box": [258, 285, 45, 19]},
+            {"text": "虚演进程：2970", "box": [339, 195, 106, 12]},
+            {"text": "10K", "box": [484, 254, 35, 25]},
+        ]
+        dark_img = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertTrue(has_friend_support_coin_bubble(dark_img, real_like_entries))
+        self.assertEqual(find_friend_support_coin_point(real_like_entries), (502, 248))
+
+        noise_only = [
+            {"text": "-", "box": [445, 215, 120, 125]},
+            {"text": "Lv.80", "box": [450, 260, 45, 20]},
+            {"text": "虚演进程：2970", "box": [450, 220, 106, 12]},
+            {"text": "10K", "box": [200, 260, 40, 20]},  # wrong x outside bubble slot
+        ]
+        self.assertFalse(has_friend_support_coin_bubble(dark_img, noise_only))
+
+    def test_ribbon_and_generic_checkin_parsers_with_real_layout(self) -> None:
+        day_entries = [
+            {"text": "DAY", "box": [299, 340, 77, 34]},
+            {"text": "REWARD", "box": [309, 376, 60, 15]},
+            {"text": "DAY", "box": [432, 337, 77, 39]},
+            {"text": "REWARD", "box": [442, 378, 58, 12]},
+            {"text": "DAY", "box": [567, 338, 75, 36]},
+            {"text": "REWARD", "box": [575, 378, 57, 12]},
+            {"text": "DAY", "box": [698, 340, 77, 35]},
+            {"text": "REWARD", "box": [708, 378, 58, 12]},
+            {"text": "DAY", "box": [833, 338, 75, 36]},
+            {"text": "REWARD", "box": [842, 378, 57, 12]},
+            {"text": "DAY", "box": [966, 338, 74, 36]},
+            {"text": "REWARD", "box": [975, 378, 58, 12]},
+            {"text": "DAY", "box": [1098, 337, 77, 39]},
+            {"text": "REWARD", "box": [1108, 378, 58, 12]},
+        ]
+        status_all_done = [
+            {"text": "已签到", "box": [314, 637, 54, 20]},
+            {"text": "未到时间", "box": [436, 635, 73, 23]},
+            {"text": "2", "box": [509, 579, 6, 7]},
+            {"text": "未到时间", "box": [571, 636, 72, 23]},
+            {"text": "未到时间", "box": [704, 636, 73, 23]},
+            {"text": "未到时间", "box": [838, 636, 73, 23]},
+            {"text": "未到时间", "box": [970, 636, 74, 23]},
+            {"text": "未到时间", "box": [1103, 636, 75, 23]},
+        ]
+        self.assertTrue(is_ribbon_checkin_screen_entries(day_entries, status_all_done))
+        cols = parse_ribbon_checkin_columns(day_entries, status_all_done)
+        self.assertEqual([c["status"] for c in cols], ["claimed"] + ["locked"] * 6)
+        self.assertIsNone(find_ribbon_checkin_claim_point(day_entries, status_all_done, allow_unlabeled_fallback=True))
+        self.assertFalse(should_scroll_ribbon_checkin_right(day_entries, status_all_done))
+
+        # Day 2 claimable via explicit text
+        status_day2_claim = [{"text": "已签到", "box": [314, 637, 54, 20]}, {"text": "可签到", "box": [436, 635, 73, 23]}]
+        self.assertEqual(find_ribbon_checkin_claim_point(day_entries, status_day2_claim), (472, 645))
+
+        # Day 2 unlabeled + red dot fallback
+        self.assertEqual(
+            find_ribbon_checkin_claim_point(day_entries, [{"text": "已签到", "box": [314, 637, 54, 20]}], allow_unlabeled_fallback=True),
+            (470, 540),
+        )
+        self.assertIsNone(
+            find_ribbon_checkin_claim_point(day_entries, [{"text": "已签到", "box": [314, 637, 54, 20]}], allow_unlabeled_fallback=False)
+        )
+
+        # All 7 columns claimed -> suggests scrolling left to inspect day 8+
+        status_seven_claimed = [{"text": "已签到", "box": [314 + i * 133, 637, 54, 20]} for i in range(7)]
+        self.assertTrue(should_scroll_ribbon_checkin_right(day_entries, status_seven_claimed))
+
+        # Generic button excludes sidebar and top '前往招募'
+        self.assertIsNone(
+            find_generic_checkin_claim_point(
+                [
+                    {"text": "前往招募", "box": [260, 140, 69, 25]},
+                    {"text": "签到", "box": [100, 300, 60, 24]},
+                    {"text": "已签到", "box": [400, 600, 60, 24]},
+                ]
+            )
+        )
+        self.assertEqual(
+            find_generic_checkin_claim_point([{"text": "点击签到", "box": [600, 580, 90, 30]}]),
+            (645, 595),
+        )
+
+    def test_universal_event_checkin_scans_multiple_cards_in_single_visit(self) -> None:
+        with _real_maa_resource() as Resource:
+            if Resource is None:
+                self.skipTest("maafw is not installed")
+            import agent.daily_routine_action as dra
+
+            img_hub = np.full((720, 1280, 3), 15, dtype=np.uint8)
+            img_rib_before = np.full((720, 1280, 3), 25, dtype=np.uint8)
+            img_rib_after = np.full((720, 1280, 3), 40, dtype=np.uint8)
+            state = {"card": "none", "claimed_rib": False}
+            tapped: list[tuple[str, tuple[int, int]]] = []
+
+            def fake_screencap(_ctx):
+                if state["card"] == "ribbon":
+                    return img_rib_after if state["claimed_rib"] else img_rib_before
+                return img_hub
+
+            def fake_tap(_ctx, name: str, pt: tuple[int, int]) -> bool:
+                tapped.append((name, pt))
+                if name == "DailyPrepEventCheckinStep_CheckinSelectCard0":
+                    state["card"] = "qicheng"
+                elif name == "DailyPrepEventCheckinStep_CheckinSelectCard1":
+                    state["card"] = "ribbon"
+                elif "RibTap" in name:
+                    state["claimed_rib"] = True
+                return True
+
+            def fake_ocr(_ctx, _img, name: str, _roi):
+                if "Sidebar" in name:
+                    return [
+                        {"text": "▼限时活动", "box": [114, 83, 115, 28]},
+                        {"text": "启程签到", "box": [30, 175, 60, 18]},
+                        {"text": "开启箱庭签到", "box": [25, 249, 97, 23]},
+                        {"text": "常规活动", "box": [142, 565, 85, 25]},
+                    ]
+                if state["card"] == "qicheng":
+                    if "HdrReady" in name:
+                        return [{"text": "启程签到", "box": [814, 94, 252, 58]}]
+                    if "CardsReady" in name:
+                        return [{"text": "21 DAY", "box": [649, 189, 70, 57]}]
+                if state["card"] == "ribbon":
+                    if "RibDay" in name or "RibAfterDay" in name:
+                        return [
+                            {"text": "DAY", "box": [299, 340, 77, 34]},
+                            {"text": "DAY", "box": [432, 337, 77, 39]},
+                        ]
+                    if "RibStat" in name or "RibAfterStat" in name:
+                        if state["claimed_rib"]:
+                            return [
+                                {"text": "已签到", "box": [314, 637, 54, 20]},
+                                {"text": "已签到", "box": [436, 635, 73, 23]},
+                            ]
+                        return [
+                            {"text": "已签到", "box": [314, 637, 54, 20]},
+                            {"text": "可签到", "box": [436, 635, 73, 23]},
+                        ]
+                return []
+
+            ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+            argv = SimpleNamespace(node_name="DailyPrepEventCheckinStep", custom_action_param={})
+            action = dra.DailyRoutineEventCheckinAction()
+            with (
+                patch.object(dra, "open_activity_hub", return_value=True) as hub_mock,
+                patch.object(dra, "safe_screencap", side_effect=fake_screencap),
+                patch.object(dra, "_ocr_roi", side_effect=fake_ocr),
+                patch.object(dra, "_tap_point", side_effect=fake_tap),
+                patch.object(dra, "_swipe_points", return_value=True),
+                patch.object(dra, "sleep_with_stop", return_value=True),
+                patch.object(dra, "_dismiss_reward_popup_if_present", return_value=True),
+                patch.object(dra, "_return_to_lobby", return_value=True) as ret_mock,
+            ):
+                res = action.run(ctx, argv)
+
+            self.assertTrue(getattr(res, "success", True))
+            hub_mock.assert_called_once()
+            self.assertIn(("DailyPrepEventCheckinStep_CheckinSelectCard0", (108, 166)), tapped)
+            self.assertIn(("DailyPrepEventCheckinStep_CheckinSelectCard1", (108, 242)), tapped)
+            self.assertIn(("DailyPrepEventCheckinStep_CheckinCard1RibTap0", (472, 645)), tapped)
+            ret_mock.assert_called_once_with(
+                ctx,
+                "DailyPrepEventCheckinStep_CheckinDone",
+                dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
+            )
 
 
 if __name__ == "__main__":
