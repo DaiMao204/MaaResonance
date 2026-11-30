@@ -170,6 +170,17 @@
                     }
                 },
                 {
+                    "name": "PrisonPlanScan",
+                    "enabled": false,
+                    "option": {
+                        "PrisonPlanExecMode": "ExecuteSafeAuto",
+                        "PrisonPlanAutoScope": "FullSafe",
+                        "PrisonPlanReserveCoins": "Reserve15M",
+                        "PrisonPlanAutoOpenReport": "No",
+                        "PrisonPlanDebugExport": "LogAndBundle"
+                    }
+                },
+                {
                     "name": "DailyClaim",
                     "enabled": true
                 }
@@ -304,6 +315,17 @@
                     "enabled": true
                 }
             ]
+        },
+        {
+            "name": "prison-plan-scan",
+            "label": "整顿中心（监狱）自动（实验型）",
+            "description": "整顿中心（监狱）专属自动管家（支持抽屉远程打开，亦可并入一键自动日常）：先扫描整顿等级、建筑、双仓、商店工票与黑月订单，再在铁盟币保留底线、零桦石像素护栏与 1/6/16/26/36/46 阶梯锁保护下安全自动执行 14 项细分动作，并自动生成 HTML 看板与 config/planning/logs/ 脱敏排错压缩包。",
+            "task": [
+                {
+                    "name": "PrisonPlanScan",
+                    "enabled": true
+                }
+            ]
         }
     ],
     "import": [
@@ -315,6 +337,7 @@
         "resource/tasks/EventStoryDaily.json",
         "resource/tasks/DailyClaim.json",
         "resource/tasks/DailyRoutine.json",
+        "resource/tasks/PrisonPlanScan.json",
         "resource/tasks/ManualTwoCityBusiness.json",
         "resource/tasks/AutoTwoCityBusiness.json",
         "resource/tasks/StorySkip.json",
