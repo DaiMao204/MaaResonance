@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -116,10 +118,10 @@ class MainlineQuestLogicTest(unittest.TestCase):
         self.assertEqual(pipeline["MainlineInLobbyCheckByTemplate"]["threshold"], 0.88)
         self.assertNotIn("MainlineBattleAutoOptMinCost", pipeline)
 
-    def test_mainline_task_manifest_is_experimental_adb_only_without_weighted(self) -> None:
+    def test_mainline_task_manifest_exposes_all_controllers_and_options(self) -> None:
         manifest = json.loads(MAINLINE_TASK_PATH.read_text(encoding="utf-8"))
         task = next(item for item in manifest["task"] if item["name"] == "MainlineAdvance")
-        self.assertEqual(task["controller"], ["ADB"])
+        self.assertCountEqual(task["controller"], ["ADB", "Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"])
         self.assertEqual(task["group"], ["experimental"])
         self.assertEqual(
             task["option"],
@@ -143,6 +145,83 @@ class MainlineQuestLogicTest(unittest.TestCase):
                 "MainlineLeaderSkill",
             },
         )
+
+
+class MainlineNavigationActionTest(unittest.TestCase):
+    def test_pc_preflight_uses_shared_frame_check(self):
+        from agent import mainline_quest_action as mainline
+
+        context = object()
+        for ok, reason in ((True, ""), (False, "控制器输出的截图为 1281×720"), (False, "")):
+            with (
+                self.subTest(ok=ok, reason=reason),
+                patch.object(mainline, "check_pc_game_frame", return_value=(ok, reason)) as check,
+                patch("builtins.print") as output,
+            ):
+                self.assertEqual(mainline.PcMainlineCheckFrameAction().run(context, None), ok)
+                check.assert_called_once_with(context)
+                if reason:
+                    self.assertIn(reason, output.call_args.args[0])
+                else:
+                    output.assert_not_called()
+
+    def test_lobby_and_city_do_not_send_input_after_capture_or_scene_loss(self):
+        from agent import mainline_quest_action as mainline
+
+        argv = SimpleNamespace(node_name="MainlineAdvance", custom_action_param={})
+        for action in (mainline.MainlineLobbyAdvanceAction(), mainline.MainlineCitySweepAndTapQuestAction()):
+            for size, intensity, redispatch in ((None, 0, False), ((720, 1280), 0, False),
+                                               ((720, 1281), 30, False), ((720, 1280), 30, True)):
+                frame = None if size is None else np.full((*size, 3), intensity, dtype=np.uint8)
+                context = Mock()
+                context.run_recognition.return_value = SimpleNamespace(hit=False)
+                with (
+                    self.subTest(action=type(action).__name__, size=size, intensity=intensity),
+                    patch.object(mainline, "safe_screencap", return_value=frame),
+                    patch.object(mainline, "tap_point") as tap,
+                    patch.object(mainline, "swipe_points") as swipe,
+                ):
+                    self.assertEqual(action.run(context, argv), redispatch)
+                    tap.assert_not_called()
+                    swipe.assert_not_called()
+
+    def test_current_lobby_still_opens_map_and_preserves_input_failure(self):
+        from agent import mainline_quest_action as mainline
+
+        frame = np.full((720, 1280, 3), 30, dtype=np.uint8)
+        context = Mock()
+        context.run_recognition.return_value = SimpleNamespace(hit=True)
+        argv = SimpleNamespace(node_name="MainlineInLobbyCheckByTemplate", custom_action_param={})
+        for sent in (False, True):
+            with (
+                self.subTest(sent=sent),
+                patch.object(mainline, "safe_screencap", return_value=frame),
+                patch.object(mainline, "sleep_with_stop", return_value=True),
+                patch.object(mainline, "_detect_quest_icon", return_value=None),
+                patch.object(mainline, "_ocr_roi", return_value=[{"text": "启程", "box": [1160, 648, 54, 28]}]),
+                patch.object(mainline, "tap_point", return_value=sent) as tap,
+            ):
+                self.assertEqual(mainline.MainlineLobbyAdvanceAction().run(context, argv), sent)
+                tap.assert_called_once_with(context, argv.node_name, (1187, 662))
+
+    def test_city_sweep_returns_to_the_loop_if_a_pan_changes_the_page(self):
+        from agent import mainline_quest_action as mainline
+
+        city = np.full((720, 1280, 3), 30, dtype=np.uint8)
+        other = np.full_like(city, 55)
+        context = Mock()
+        context.run_recognition.side_effect = lambda name, img: SimpleNamespace(hit=img is city)
+        argv = SimpleNamespace(node_name="MainlineCityQuestSweepTap", custom_action_param={})
+        with (
+            patch.object(mainline, "safe_screencap", side_effect=[city, city, city, other, other]),
+            patch.object(mainline, "sleep_with_stop", return_value=True),
+            patch.object(mainline, "_detect_quest_icon", return_value=None),
+            patch.object(mainline, "swipe_points", return_value=True) as swipe,
+            patch.object(mainline, "tap_point") as tap,
+        ):
+            self.assertTrue(mainline.MainlineCitySweepAndTapQuestAction().run(context, argv))
+            swipe.assert_called_once()
+            tap.assert_not_called()
 
 
 if __name__ == "__main__":

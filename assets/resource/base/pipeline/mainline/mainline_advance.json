@@ -1,4 +1,9 @@
 {
+    "MainlineAdvanceStart": {
+        "action": "DoNothing",
+        "post_delay": 0,
+        "next": "MainlineAdvanceLoop"
+    },
     "MainlineAdvanceLoop": {
         "recognition": "DirectHit",
         "action": "DoNothing",

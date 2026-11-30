@@ -189,6 +189,20 @@ class NavigationAgentTest(unittest.TestCase):
                     self.assertIn("前台", log.call_args.args[1])
         self.controller.post_click.assert_not_called()
 
+    def test_pc_entry_cancelled_during_capture_does_not_mark_the_trade_failed(self):
+        capture = self.controller.post_screencap.return_value.wait.return_value
+        capture.succeeded = True
+
+        def stop_during_capture():
+            self.context.tasker.stopping = True
+            return capture
+
+        self.controller.post_screencap.return_value.wait.side_effect = stop_during_capture
+        with patch.object(trade, "_append_user_log") as log:
+            self.assertFalse(trade.PcManualBusinessCheckFrameAction().run(self.context, None))
+        capture.get.assert_not_called()
+        log.assert_not_called()
+
     def test_screencap_failure_does_not_use_cached_image(self):
         job = Mock(succeeded=False)
         self.controller.post_screencap.return_value.wait.return_value = job

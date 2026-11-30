@@ -28,6 +28,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from agent.utils.input_guard import check_pc_game_frame
 from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.profile_parser import crew_page_signature
@@ -4477,28 +4478,9 @@ def _manual_two_city_recalculate_after_account_profile(*, allow_default_account:
 @AgentServer.custom_action("pc_manual_business_check_frame")
 class PcManualBusinessCheckFrameAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        max_captures = 4
-        try:
-            for capture in range(1, max_captures + 1):
-                if context.tasker.stopping:
-                    return False
-                job = context.tasker.controller.post_screencap().wait()
-                image = job.get() if job.succeeded else None
-                if image is None:
-                    reason = "未能获取游戏窗口截图"
-                    break
-                height, width = image.shape[:2]
-                if (width, height) != (1280, 720):
-                    reason = f"控制器输出的截图为 {width}×{height}"
-                    break
-                if image.any():
-                    return True
-                if capture < max_captures:
-                    time.sleep(0.5)
-            else:
-                reason = f"连续 {max_captures} 次收到纯黑截图，请还原游戏窗口，必要时切至前台重试"
-        except Exception as exc:
-            reason = f"读取游戏窗口截图失败（{exc}）"
+        ok, reason = check_pc_game_frame(context)
+        if ok or not reason:
+            return ok
 
         state = _manual_two_city_state()
         state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_FAILED

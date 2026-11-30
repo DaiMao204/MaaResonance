@@ -3,8 +3,8 @@
         {
             "name": "MainlineAdvance",
             "label": "主线自动推进（实验性）",
-            "entry": "MainlineAdvanceLoop",
-            "description": "实验性功能，仅支持安卓模拟器（ADB）：自动识别城内主线任务标记、进站或启程导航、串联剧情跳过、自动编队、主线战斗与战后结算。禁原生自动的关卡当前仅使用「快斩随机甩牌」兜底，不保证高难通关；识别到作战失败（作战失败/挑战失败/重新挑战）将自动停止任务；暂未覆盖制作类/非城市对话支线。",
+            "entry": "MainlineAdvanceStart",
+            "description": "支持安卓模拟器和已打开的国服 PC 客户端。自动识别城内主线标记，进站或启程导航，并推进剧情、编队、战斗与结算。禁用原生自动的关卡使用快斩随机甩牌，识别到战败或无法确认页面时停止。制作类任务、非城市对话支线及高难战斗可能需要手动处理。",
             "group": [
                 "experimental"
             ],
@@ -12,7 +12,10 @@
                 "official"
             ],
             "controller": [
-                "ADB"
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
             ],
             "option": [
                 "MainlineUseClarityMedicine",

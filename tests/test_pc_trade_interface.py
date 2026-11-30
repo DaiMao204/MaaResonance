@@ -28,14 +28,14 @@ class PcTradeInterfaceTest(unittest.TestCase):
             "AutoBattle",
             "AutoTeamFormation",
             "StorySkip",
+            "MainlineAdvance",
         }
         pc_controllers = ("Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos")
         available = {ctrl: {t["name"] for t in tasks if ctrl in t["controller"]} for ctrl in ("ADB", *pc_controllers)}
         for ctrl in pc_controllers:
             with self.subTest(controller=ctrl):
                 self.assertEqual(available[ctrl], {manual, auto} | custom_pc_tasks)
-                self.assertNotIn("MainlineAdvance", available[ctrl])
-        self.assertTrue(({manual, auto, launch, "MainlineAdvance"} | custom_pc_tasks) <= available["ADB"])
+        self.assertTrue(({manual, auto, launch} | custom_pc_tasks) <= available["ADB"])
 
         presets = {p["name"]: [t for t in p["task"] if t["enabled"]] for p in interface["preset"]}
         self.assertIn("mainline-advance", presets)
@@ -131,3 +131,34 @@ class PcTradeInterfaceTest(unittest.TestCase):
             with self.subTest(node=node):
                 self.assertEqual(base[node]["action"], {"type": action, "param": {"package": "com.hermes.goda"}})
                 self.assertEqual(pc[node]["action"], "DoNothing")
+
+    def test_mainline_uses_one_shared_preset_and_checks_the_pc_frame_only_at_entry(self):
+        interface = read_json(ASSETS / "interface.json")
+        task_config = read_json(ASSETS / "resource/tasks/MainlineAdvance.json")
+        task = task_config["task"][0]
+        preset = next(preset for preset in interface["preset"] if preset["name"] == "mainline-advance")
+        controllers = {controller["name"] for controller in interface["controller"]}
+        self.assertEqual(set(task["controller"]), controllers)
+        self.assertEqual(set(preset.get("controller", controllers)), controllers)
+        self.assertEqual(preset["task"], [{"name": task["name"], "enabled": True}])
+        self.assertEqual(task_config["option"]["MainlineUseClarityMedicine"]["default_case"], "No")
+
+        base = read_json(ASSETS / "resource/base/pipeline/mainline/mainline_advance.json")
+        pc = read_json(ASSETS / "resource/pc/pipeline/pc_mainline.json")
+        entry = task["entry"]
+        self.assertEqual(base[entry]["action"], "DoNothing")
+        self.assertEqual(base[entry]["next"], "MainlineAdvanceLoop")
+        self.assertEqual(pc[entry]["custom_action"], "pc_mainline_check_frame")
+        self.assertNotIn("on_error", {**base[entry], **pc[entry]})
+        self.assertFalse(any(entry in node.get("next", []) for node in base.values()))
+        self.assertEqual(base["MainlineAdvanceLoop"]["on_error"], ["MainlineAdvanceUnknownStop"])
+        self.assertIn("[JumpBack]CommonNetworkPoorGuard", base["MainlineAdvanceLoop"]["next"])
+
+        at_station = "MainlineMapAlreadyAtStation"
+        self.assertIn("MainlineMapTapGoHomeFallback", base[at_station]["next"])
+        self.assertEqual(pc[at_station]["next"], ["MainlineMapTapGoHome"])
+        self.assertEqual(pc[at_station]["on_error"], ["MainlineAdvanceUnknownStop"])
+        go_home = base["MainlineMapTapGoHome"]
+        self.assertEqual(go_home["recognition"], "TemplateMatch")
+        self.assertEqual(go_home["next"], ["MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"])
+        self.assertEqual(go_home["on_error"], ["MainlineAdvanceUnknownStop"])

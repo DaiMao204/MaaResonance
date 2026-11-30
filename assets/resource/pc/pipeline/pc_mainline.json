@@ -1,0 +1,14 @@
+{
+    "MainlineAdvanceStart": {
+        "action": "Custom",
+        "custom_action": "pc_mainline_check_frame",
+        "focus": {
+            "Node.Action.Failed": "【主线自动推进】未取得有效的 1280×720 游戏画面。请还原游戏窗口，将客户区设为 16:9 后重新连接。"
+        }
+    },
+    "MainlineMapAlreadyAtStation": {
+        "next": ["MainlineMapTapGoHome"],
+        "timeout": 12000,
+        "on_error": ["MainlineAdvanceUnknownStop"]
+    }
+}

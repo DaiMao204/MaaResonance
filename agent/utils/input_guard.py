@@ -540,6 +540,31 @@ def run_guarded_swipe(
     return detail is not None and detail.success
 
 
+def check_pc_game_frame(context: Any) -> tuple[bool, str]:
+    """Check a fresh, normalized PC frame. An empty failure reason means cancellation."""
+    max_captures = 4
+    try:
+        for attempt in range(1, max_captures + 1):
+            if context.tasker.stopping:
+                return False, ""
+            job = context.tasker.controller.post_screencap().wait()
+            if context.tasker.stopping:
+                return False, ""
+            image = job.get() if job.succeeded else None
+            if image is None:
+                return False, "未能获取游戏窗口截图"
+            height, width = image.shape[:2]
+            if (width, height) != (1280, 720):
+                return False, f"控制器输出的截图为 {width}×{height}"
+            if image.any():
+                return True, ""
+            if attempt < max_captures:
+                time.sleep(0.5)
+    except Exception as exc:
+        return False, f"读取游戏窗口截图失败（{exc}）"
+    return False, f"连续 {max_captures} 次收到纯黑截图，请还原游戏窗口，必要时切至前台重试"
+
+
 def _raw_screencap(context: Any) -> Any | None:
     """Capture a frame safely without crashing if the task stops or controller disconnects."""
     if _is_stopping(context):

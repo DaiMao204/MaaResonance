@@ -8,7 +8,7 @@ from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, swipe_points, tap_point
-from agent.utils.input_guard import safe_screencap, sleep_with_stop
+from agent.utils.input_guard import check_pc_game_frame, safe_screencap, sleep_with_stop
 from agent.utils.network_guard import exit_on_network_restart
 from maa_resonance.logic.mainline_quest import (
     CITY_INTERACTIVE_ROI,
@@ -16,6 +16,8 @@ from maa_resonance.logic.mainline_quest import (
     DEFAULT_ICON_MIN_SCORE,
     LOBBY_RIGHT_PANEL_ROI,
     PULSE_RETRY_DELAY_SEC,
+    SCREEN_HEIGHT,
+    SCREEN_WIDTH,
     TOP_RIGHT_TASK_PANEL_ROI,
     compute_city_avatar_target,
     parse_mainline_task_summary,
@@ -24,10 +26,33 @@ from maa_resonance.logic.mainline_quest import (
 )
 
 QUEST_ICON_TEMPLATE = "quest/active_quest_icon.png"
+CITY_CHECKS = ("MainlineInCityCheckByTemplate", "MainlineInCityCheckByOcr")
+LOBBY_CHECKS = ("MainlineInLobbyCheckByTemplate", "MainlineInLobbyCheckByOcr")
 
 
 def _parse_param(raw: Any) -> dict[str, Any]:
     return parse_action_param(raw)
+
+
+@AgentServer.custom_action("pc_mainline_check_frame")
+class PcMainlineCheckFrameAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        ok, reason = check_pc_game_frame(context)
+        if not ok and reason:
+            print(f"[MainlineAdvance] 主线推进已停止：{reason}", flush=True)
+        return ok
+
+
+def _has_game_frame(image: Any) -> bool:
+    return image is not None and image.shape[:2] == (SCREEN_HEIGHT, SCREEN_WIDTH) and bool(image.any())
+
+
+def _matches_scene(context: Context, image: Any, checks: tuple[str, ...]) -> bool:
+    for name in checks:
+        result = context.run_recognition(name, image)
+        if result and result.hit:
+            return True
+    return False
 
 
 @AgentServer.custom_recognition("mainline_map_unobstructed")
@@ -133,7 +158,7 @@ class MainlineCityQuestTargetRecognition(CustomRecognition):
         params = _parse_param(getattr(argv, "custom_recognition_param", None))
         min_score = float(params.get("min_score", DEFAULT_ICON_MIN_SCORE) or DEFAULT_ICON_MIN_SCORE)
         image = getattr(argv, "image", None)
-        if image is None:
+        if not _has_game_frame(image) or not _matches_scene(context, image, CITY_CHECKS):
             return CustomRecognition.AnalyzeResult(box=None, detail={"ok": False})
 
         matched = _detect_quest_icon(
@@ -175,7 +200,7 @@ class MainlineCitySweepAndTapQuestAction(CustomAction):
             if idx > 0 and not sleep_with_stop(context, PULSE_RETRY_DELAY_SEC):
                 return None
             image = safe_screencap(context)
-            if image is None:
+            if not _has_game_frame(image) or not _matches_scene(context, image, CITY_CHECKS):
                 return None
             matched = _detect_quest_icon(
                 context,
@@ -210,6 +235,11 @@ class MainlineCitySweepAndTapQuestAction(CustomAction):
         # 2. Gentle horizontal pans across the city.
         for round_idx in range(retry_rounds + 1):
             for step_idx, (x1, y1, x2, y2) in enumerate(CITY_PAN_SWIPES):
+                image = safe_screencap(context)
+                if not _has_game_frame(image):
+                    return False
+                if not _matches_scene(context, image, CITY_CHECKS):
+                    return True  # The next main loop iteration identifies the new page.
                 if not _swipe_points(
                     context,
                     f"{argv.node_name}PanR{round_idx}S{step_idx}",
@@ -271,8 +301,10 @@ class MainlineLobbyAdvanceAction(CustomAction):
             if idx > 0 and not sleep_with_stop(context, PULSE_RETRY_DELAY_SEC):
                 return False
             image = safe_screencap(context)
-            if image is None:
+            if not _has_game_frame(image):
                 return False
+            if not _matches_scene(context, image, LOBBY_CHECKS):
+                return True
             matched = _detect_quest_icon(
                 context,
                 image,
@@ -307,10 +339,6 @@ class MainlineLobbyAdvanceAction(CustomAction):
             return _tap_box(context, argv.node_name, target_box)
 
         # No quest badge on current stop's right-side buttons -> open world map via 启程.
-        if image is None:
-            image = safe_screencap(context)
-            if image is None:
-                return False
         depart_entries = _ocr_roi(
             context,
             image,
