@@ -107,6 +107,10 @@
             "label": "日常"
         },
         {
+            "name": "combat",
+            "label": "自动作战"
+        },
+        {
             "name": "experimental",
             "label": "实验与原子工具"
         },
@@ -121,7 +125,7 @@
         {
             "name": "daily-all-in-one",
             "label": "一键自动日常",
-            "description": "拆分为独立可勾选、可调顺序的完整日常流程：开始唤醒 -> 前置收菜与限时自动签到 -> 自动商店采购 -> 共斗众志攻坚 -> 限时活动刷关清澄明度 -> 糖霜记忆每日取景 -> [可选]自动跑商 -> 每日活跃与通行证收尾领奖。",
+            "description": "可勾选日常任务并调整顺序。默认依次唤醒、收菜与限时签到、商店采购、众志攻坚、限时活动刷关、糖霜记忆取景，最后领取活跃与通行证奖励。还可选开铁安局每日悬赏和自动跑商。",
             "task": [
                 {
                     "name": "WakeUp",
@@ -138,6 +142,15 @@
                 {
                     "name": "CoopAssault",
                     "enabled": true
+                },
+                {
+                    "name": "SecurityAgency",
+                    "enabled": false,
+                    "option": {
+                        "SecurityRunMode": "DailyBounty",
+                        "SecurityAutoEnterTerminal": "Yes",
+                        "SecurityReturnLobbyOnFinish": "Yes"
+                    }
                 },
                 {
                     "name": "EventStageFarm",
@@ -184,6 +197,53 @@
                 {
                     "name": "DailyRoutine",
                     "enabled": true
+                }
+            ]
+        },
+        {
+            "name": "security-agency-bounty",
+            "label": "铁安局每日悬赏",
+            "description": "每日自动扫描 8 座城市悬赏任务，默认仅刷带「赴命奖章 + 自观测胶卷」的强敌悬赏（5★→4★→3★ 优先级），遇「可逮捕囚犯」结算自动逮捕（无逮捕令跳过），完成后返回大厅。",
+            "task": [
+                {
+                    "name": "SecurityAgency",
+                    "enabled": true,
+                    "option": {
+                        "SecurityRunMode": "DailyBounty",
+                        "SecurityAutoEnterTerminal": "Yes",
+                        "SecurityReturnLobbyOnFinish": "Yes"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "security-agency-remote",
+            "label": "铁安局驱逐 · 远程清 100%（开荒）",
+            "description": "新号开荒用：从列车大厅进入「作战终端 -> 铁安局」，自动切换未满 100% 的驱逐关卡与左侧城市（含列表滚动与跳过未解锁城市），直至全部城市驱逐进度 100%。",
+            "task": [
+                {
+                    "name": "SecurityAgency",
+                    "enabled": true,
+                    "option": {
+                        "SecurityRunMode": "RemoteExpulsion",
+                        "SecurityAutoEnterTerminal": "Yes"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "security-agency",
+            "label": "铁安局驱逐 · 本地刷声望（开荒）",
+            "description": "新号开荒用：停在单座城市的本地铁安局界面循环刷驱逐，当前关卡满 100% 后自动切下方关卡，默认达到左下角城市声望 1 级后停止（解锁远程刷取）。",
+            "task": [
+                {
+                    "name": "SecurityAgency",
+                    "enabled": true,
+                    "option": {
+                        "SecurityRunMode": "LocalReputation",
+                        "SecurityAutoEnterTerminal": "No",
+                        "SecurityTargetReputationLevel": "Level1"
+                    }
                 }
             ]
         },
@@ -318,6 +378,7 @@
         "resource/tasks/DailyRoutine.json",
         "resource/tasks/ManualTwoCityBusiness.json",
         "resource/tasks/AutoTwoCityBusiness.json",
+        "resource/tasks/SecurityAgency.json",
         "resource/tasks/StorySkip.json",
         "resource/tasks/AutoTeamFormation.json",
         "resource/tasks/AutoBattle.json",
