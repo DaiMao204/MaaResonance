@@ -11,6 +11,7 @@ from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen,
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.mall_nav import open_mall_from_lobby, select_mall_tab
+from agent.utils.network_guard import retry_on_network_restart
 from agent.utils.lobby_nav import (
     dismiss_reward_popup_if_present as _shared_dismiss_reward_popup,
     is_drawer as _shared_is_drawer,
@@ -243,6 +244,7 @@ def _open_drawer(context: Context, prefix: str) -> tuple[Any | None, list[dict[s
 class DailyRoutineMailAction(CustomAction):
     """Open Mail from the drawer, tap '一键领取', dismiss popup, and return to lobby."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Mail"
         img, _ = _open_drawer(context, prefix)
@@ -296,6 +298,7 @@ class DailyRoutineMailAction(CustomAction):
 class DailyRoutineDispatchAction(CustomAction):
     """Claim completed Dispatch rewards and optionally click '再次委托'."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         params = _parse_param(getattr(argv, "custom_action_param", None))
         reassign = bool(params.get("reassign", True))
@@ -467,6 +470,7 @@ class DailyRoutineRevenueLikeAction(CustomAction):
             or is_tiger_wealth_ranking_entries(title_entries)
         )
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_RevLike"
         img = self._enter_revenue_screen(context, prefix)
@@ -592,6 +596,7 @@ class DailyRoutineRevenueLikeAction(CustomAction):
 class DailyRoutineActivityAction(CustomAction):
     """Open Navigation Manual -> 每日活跃, claim all completed tasks, then claim 100~600 chests."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Act"
         top_tabs: list[dict[str, Any]] = []
@@ -809,6 +814,7 @@ class DailyRoutineBattlePassAction(CustomAction):
         print(f"[DailyRoutine] 通行证「{pass_label}」每日/每周任务与等级奖励检查完毕。", flush=True)
         return True
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Pass"
         img: Any = None
@@ -984,6 +990,7 @@ class DailyRoutineBattlePassAction(CustomAction):
 class DailyRoutineFriendSupportAction(CustomAction):
     """Collect friend support coins from Business Card screen and return safely to lobby."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Friend"
         img, _ = _open_drawer(context, prefix)
@@ -1044,6 +1051,7 @@ class DailyRoutineFriendSupportAction(CustomAction):
 class DailyRoutineEventCheckinAction(CustomAction):
     """Open Activity Hub -> 限时活动 -> 启程签到 and claim available check-in reward."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Checkin"
         if not open_activity_hub(context, prefix):
@@ -1124,6 +1132,7 @@ class DailyRoutineEventCheckinAction(CustomAction):
 class DailyRoutineEternalSupplyAction(CustomAction):
     """Open Mall -> 无垠补给 and claim unlocked 7-day supply reward if purchased."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Supply"
         entered, _uid = open_mall_from_lobby(context, prefix)

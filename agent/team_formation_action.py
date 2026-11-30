@@ -10,6 +10,7 @@ from maa.custom_recognition import CustomRecognition
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
+from agent.utils.network_guard import exit_on_network_restart
 from agent.utils.recognition import _ocr_entries
 from maa_resonance.logic.team_formation import (
     DEFAULT_TEAM_ROLES,
@@ -212,6 +213,7 @@ class TeamFormationNeedsUpdateRecognition(CustomRecognition):
 class TeamFormationQuickSelectAction(CustomAction):
     """Fill vacancies or replace the lineup with the configured roles."""
 
+    @exit_on_network_restart(return_value=True)
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _parse_action_param(argv)
         targets = parse_target_roles(params.get("target_roles")) or list(DEFAULT_TEAM_ROLES)

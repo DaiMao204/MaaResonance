@@ -12,6 +12,7 @@ from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen,
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
 from agent.utils.input_guard import run_guarded_click, safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_stopping, return_to_lobby
+from agent.utils.network_guard import exit_on_network_restart, retry_on_network_restart
 from maa_resonance.logic.daily_routine import REWARD_POPUP_TOP_SAFE_POINT
 from maa_resonance.logic.event_stage_farm import (
     LOW_CLARITY_CANCEL_POINT,
@@ -188,6 +189,7 @@ class EventStageFarmListReadyRecognition(CustomRecognition):
 class EventStageFarmNavigateAction(CustomAction):
     """Reset per-run counters and navigate to the configured stage detail screen."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _stage_state(context, argv)
         state["completed_runs"] = 0
@@ -271,6 +273,7 @@ class EventStageFarmNavigateAction(CustomAction):
 class EventStageFarmSelectStageFromListAction(CustomAction):
     """Select the target stage card when returned to the horizontal stage carousel."""
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         params = _resolve_stage_params(context, argv)
         target_stage_name = str(params.get("target_stage_name") or "调查报告7").strip() or "调查报告7"
@@ -286,6 +289,7 @@ class EventStageFarmSelectStageFromListAction(CustomAction):
 class EventStageFarmDetailStepAction(CustomAction):
     """Handle stage detail screen: fixed count vs native continuous auto-repeat."""
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _stage_state(context, argv)
         prefix = f"{argv.node_name}_Detail"
@@ -348,6 +352,7 @@ class EventStageFarmDetailStepAction(CustomAction):
 class EventStageFarmSettleNextAction(CustomAction):
     """Click settlement '下一步' via guarded_click and increment completed_runs."""
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _stage_state(context, argv)
         box = getattr(argv, "box", None)
@@ -371,6 +376,7 @@ class EventStageFarmSettleNextAction(CustomAction):
 class EventStageFarmHandleLowClarityAction(CustomAction):
     """Either confirm into Clarity Recovery (if medicine enabled) or cancel and exit cleanly to lobby."""
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         params = _resolve_stage_params(context, argv)
         use_medicine = bool(params.get("use_medicine", False))
@@ -389,6 +395,7 @@ class EventStageFarmHandleLowClarityAction(CustomAction):
 class EventStageFarmFinishToLobbyAction(CustomAction):
     """Cancel any clarity modal and return cleanly to the train lobby."""
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         print("[EventStageFarm] 体力或药剂配额已耗尽，返回大厅结束刷关。", flush=True)
         ok = _finish_to_lobby(context, argv, f"{argv.node_name}_Finish")

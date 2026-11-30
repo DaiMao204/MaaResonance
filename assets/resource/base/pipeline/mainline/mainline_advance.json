@@ -5,6 +5,7 @@
         "rate_limit": 900,
         "timeout": 60000,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "MainlineStorySkip",
             "MainlineBattleAuto",
             "MainlineBattleDefeatStop",

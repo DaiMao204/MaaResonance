@@ -115,7 +115,158 @@
         }
     ],
     "task": [],
-    "option": {},
+    "global_option": [
+        "NetworkReconnectGuard"
+    ],
+    "option": {
+        "NetworkReconnectGuard": {
+            "type": "switch",
+            "label": "断线弹窗自动重连守卫（全局）",
+            "description": "默认关闭。开启后在截图巡检与各任务主循环中自动识别「当前网络不佳，请尝试重新连接」弹窗并点击确认重试；短期内达上限后，安卓模拟器暂停任务并大退重启至大厅续跑，PC 端不杀进程仅弹窗提醒并停止当前任务。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "CommonNetworkPoorGuard": {
+                            "enabled": false
+                        },
+                        "CommonNetworkGuardConfig": {
+                            "attach": {
+                                "enabled": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "option": [
+                        "NetworkReconnectRetryLimit",
+                        "NetworkReconnectAdbAutoRestart",
+                        "NetworkReconnectPcAlert"
+                    ],
+                    "pipeline_override": {
+                        "CommonNetworkPoorGuard": {
+                            "enabled": true
+                        },
+                        "CommonNetworkGuardConfig": {
+                            "attach": {
+                                "enabled": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "NetworkReconnectRetryLimit": {
+            "type": "select",
+            "label": "120 秒内弹窗重试上限",
+            "description": "在 120 秒滑动窗口内连续/累计检测到网络不佳弹窗的确认重试次数，达到上限即触发大退重启（ADB）或停机提醒（PC）。",
+            "default_case": "retry_10",
+            "cases": [
+                {
+                    "name": "retry_5",
+                    "label": "短期内 5 次",
+                    "pipeline_override": {
+                        "CommonNetworkGuardOptRetryLimit": {
+                            "attach": {
+                                "max_retries": 5,
+                                "window_sec": 120.0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "retry_10",
+                    "label": "短期内 10 次（推荐）",
+                    "pipeline_override": {
+                        "CommonNetworkGuardOptRetryLimit": {
+                            "attach": {
+                                "max_retries": 10,
+                                "window_sec": 120.0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "retry_15",
+                    "label": "短期内 15 次",
+                    "pipeline_override": {
+                        "CommonNetworkGuardOptRetryLimit": {
+                            "attach": {
+                                "max_retries": 15,
+                                "window_sec": 120.0
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "NetworkReconnectAdbAutoRestart": {
+            "type": "switch",
+            "label": "ADB 满重试后大退重启至大厅续跑",
+            "description": "仅对安卓模拟器生效：重试达上限时暂停当前任务，强制关闭并重启《雷索纳斯》，自动通过登录弹窗回到列车大厅后再恢复执行。",
+            "controller": [
+                "ADB"
+            ],
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "CommonNetworkGuardOptAdbRestart": {
+                            "attach": {
+                                "adb_auto_restart": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "CommonNetworkGuardOptAdbRestart": {
+                            "attach": {
+                                "adb_auto_restart": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "NetworkReconnectPcAlert": {
+            "type": "switch",
+            "label": "PC 满重试后弹窗提醒并停机",
+            "description": "仅对 PC 客户端生效：不主动结束游戏进程，重试达上限后弹出置顶提醒对话框并停止当前任务。",
+            "controller": [
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "CommonNetworkGuardOptPcAlert": {
+                            "attach": {
+                                "pc_popup_alert": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "CommonNetworkGuardOptPcAlert": {
+                            "attach": {
+                                "pc_popup_alert": false
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
     "preset": [
         {
             "name": "daily-all-in-one",

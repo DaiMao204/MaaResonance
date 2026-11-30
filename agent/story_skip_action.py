@@ -8,6 +8,7 @@ from maa.custom_action import CustomAction
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
+from agent.utils.network_guard import exit_on_network_restart
 from maa_resonance.logic.story_skip import plan_story_skip_step
 
 STORY_TOP_OCR_ROI = [0, 0, 1280, 90]
@@ -32,6 +33,7 @@ def _tap_point(context: Context, node_name: str, x: int, y: int) -> bool:
 class StorySkipLoopAction(CustomAction):
     """Loop through dialogue choices and skip prompts until exiting story mode."""
 
+    @exit_on_network_restart(return_value=True)
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _parse_action_param(argv)
         choice_index = int(params.get("choice_index", DEFAULT_CHOICE_INDEX) or 0)

@@ -9,6 +9,7 @@ from maa.custom_recognition import CustomRecognition
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
+from agent.utils.network_guard import exit_on_network_restart
 from maa_resonance.logic.mainline_quest import (
     CITY_INTERACTIVE_ROI,
     CITY_PAN_SWIPES,
@@ -187,6 +188,7 @@ class MainlineCitySweepAndTapQuestAction(CustomAction):
                 return matched
         return None
 
+    @exit_on_network_restart(return_value=True)
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _parse_param(getattr(argv, "custom_action_param", None))
         min_score = float(params.get("min_score", DEFAULT_ICON_MIN_SCORE) or DEFAULT_ICON_MIN_SCORE)
@@ -258,6 +260,7 @@ class MainlineCitySweepAndTapQuestAction(CustomAction):
 class MainlineLobbyAdvanceAction(CustomAction):
     """On the train-station lobby screen, enter local quest target or open the world map."""
 
+    @exit_on_network_restart(return_value=True)
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _parse_param(getattr(argv, "custom_action_param", None))
         min_score = float(params.get("min_score", DEFAULT_ICON_MIN_SCORE) or DEFAULT_ICON_MIN_SCORE)
