@@ -1,0 +1,11 @@
+{
+    "LaunchGameStart": {
+        "next": "PcLaunchGameRecover"
+    },
+    "PcLaunchGameRecover": {
+        "action": "Custom",
+        "custom_action": "pc_launch_game_recover",
+        "next": "LaunchGameComplete",
+        "on_error": "LaunchGameFailed"
+    }
+}

@@ -28,7 +28,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from agent.utils.input_guard import check_pc_game_frame
+from agent.utils.action_helpers import ocr_roi
+from agent.utils.input_guard import _raw_screencap, check_pc_game_frame, run_guarded_click, sleep_with_stop
 from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.profile_parser import crew_page_signature
@@ -85,6 +86,7 @@ from maa_resonance.logic.network_guard import is_network_poor_popup_pixels
 from maa_resonance.logic.travel_parser import travel_status_from_texts
 from maa_resonance.logic.travel_pickup import is_travel_hud
 from maa_resonance.logic.travel_pickup_runtime import run_pickup_window
+from maa_resonance.logic.wake_up import is_login_auth_blocker, is_title_start_screen
 from utils.map_probe import destination_map_coordinate_probe
 from utils.map_probe import destination_map_vicinity_probe
 
@@ -592,9 +594,91 @@ def _start_user_log(task_entry: str, run_id: str, message: str) -> None:
 class LaunchGameStartAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         run_id = f"launch-{int(time.time())}"
-        _start_user_log(LAUNCH_GAME_TASK_ENTRY, run_id, "启动游戏：正在检查游戏是否已在前台运行。")
+        _start_user_log(LAUNCH_GAME_TASK_ENTRY, run_id, "启动游戏：正在检查游戏画面。")
         _json_payload("launch_game_start", {"ok": True, "run_id": run_id})
         return True
+
+
+_PC_LAUNCH_OCR_FORMS = str.maketrans("資載確認進遊戲碼號帳戶錄實驗證機掃擊點經螢", "资载确认进游戏码号账户录实验证机扫击点经屏")
+
+
+def _pc_launch_prompt(entries: list[dict[str, Any]]) -> tuple[str, tuple[int, int] | None]:
+    """Classify one frame before any game-state recognition or input."""
+    texts = [re.sub(r"\s+", "", entry["text"]).translate(_PC_LAUNCH_OCR_FORMS) for entry in entries]
+    if is_login_auth_blocker(entries) or any(
+        re.search(r"密码|短信|验证码|实名|手机号|身份证|"
+                  r"(?:账号|帐号|账户|帐户|手机|扫码|密码|微信|QQ)(?:登录|登入)|^(?:登录|登入)$", text, re.I)
+        for text in texts
+    ):
+        return "auth", None
+
+    def point(entry: dict[str, Any]) -> tuple[int, int]:
+        return round(entry["center_x"]), round(entry["center_y"])
+
+    if any("下载资源包" in text or "需要下载资源" in text for text in texts):
+        for entry, text in zip(entries, texts):
+            x, y = point(entry)
+            if text in ("确认", "确定") and 320 <= x < 960 and 440 <= y < 570:
+                return "download", (x, y)
+        return "wait", None
+    if any(text in ("确认", "确定", "取消", "同意", "拒绝", "关闭") for text in texts):
+        return "wait", None
+    for entry, text in zip(entries, texts):
+        x, y = point(entry)
+        if 250 <= x < 1030 and 430 <= y < 680 and "进入游戏" in text and is_title_start_screen([{"text": text}]):
+            return "title", (x, y)
+    return "observe", None
+
+
+@AgentServer.custom_action("pc_launch_game_recover")
+class PcLaunchGameRecoverAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        deadline = time.monotonic() + 60.0
+        attempts = {"title": 0, "download": 0}
+        received_frame = False
+        while time.monotonic() < deadline:
+            # The generic screenshot guard may click network dialogs. LaunchGame only handles
+            # its own recognised prompts after checking the same frame for authentication.
+            image = _raw_screencap(context)
+            if image is not None and image.shape[:2] != (720, 1280):
+                height, width = image.shape[:2]
+                _append_user_log(
+                    LAUNCH_GAME_TASK_ENTRY,
+                    f"PC 控制器输出 {width}×{height}，请将游戏客户区调整为 16:9 并保持短边缩放到 720。",
+                    level="error", event="pc_launch_game_frame_failed",
+                )
+                return False
+            delay = 1.0
+            if image is not None and image.any():
+                received_frame = True
+                entries = ocr_roi(context, image, "PcLaunchGameScreenOcr", [0, 0, 1280, 720])
+                prompt, point = _pc_launch_prompt(entries)
+                if prompt == "auth":
+                    _append_user_log(LAUNCH_GAME_TASK_ENTRY, "请在游戏窗口手工完成账号登录或身份验证，然后重新运行启动游戏。",
+                                     level="error", event="pc_launch_game_manual_login")
+                    return False
+                if point is not None:
+                    if attempts[prompt] >= 3:
+                        break
+                    attempts[prompt] += 1
+                    if not run_guarded_click(context, "PcLaunchGamePromptClick", *point):
+                        return False
+                    delay = 4.0 if prompt == "download" else 2.0
+                elif prompt == "observe":
+                    for node in ("StateRecoveryMainMapReadyByTemplate", "StateRecoveryMainMapReadyByOcr",
+                                 "LaunchGameAlreadyRunningTravelEvent", "LaunchGameAlreadyRunningTravelHud",
+                                 "LaunchGameAlreadyRunningFightActive"):
+                        if getattr(context.run_recognition(node, image), "hit", False):
+                            return True
+            if not sleep_with_stop(context, delay):
+                return False
+        if received_frame:
+            _append_user_log(LAUNCH_GAME_TASK_ENTRY, "未能确认游戏已进入主界面、行车或战斗，请检查当前窗口并手工处理。",
+                             level="error", event="pc_launch_game_unrecognized")
+        else:
+            _append_user_log(LAUNCH_GAME_TASK_ENTRY, "等待 PC 游戏画面超时，一直没有截图或仅收到纯黑截图，请还原游戏窗口并重试。",
+                             level="error", event="pc_launch_game_frame_failed")
+        return False
 
 
 @AgentServer.custom_action("launch_game_already_running")

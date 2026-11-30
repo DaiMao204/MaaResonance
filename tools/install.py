@@ -371,6 +371,10 @@ def install_resource() -> Path:
             "-u",
             "./agent/main.py",
         ]
+    for pretask in interface.get("pretask", []):
+        if pretask.get("name") == "PcLaunchGame":
+            pretask["exec"] = packaged_agent_python()
+            pretask["args"] = ["-u", "./agent/pc_launch_game.py"]
 
     with open(install_path / "interface.json", "w", encoding="utf-8") as f:
         jsonc.dump(interface, f, ensure_ascii=False, indent=4)

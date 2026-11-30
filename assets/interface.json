@@ -120,10 +120,34 @@
         }
     ],
     "task": [],
+    "pretask": [
+        {
+            "name": "PcLaunchGame",
+            "label": "打开 PC 游戏（连接前）",
+            "description": "自动查找并打开《雷索纳斯》的 Windows 快捷方式，等待游戏窗口出现。也可在选项里指定 .lnk 文件。",
+            "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
+            "resource": ["official"],
+            "exec": "python",
+            "args": ["-u", "../agent/pc_launch_game.py"],
+            "option": ["PcGameShortcut"]
+        }
+    ],
     "global_option": [
         "NetworkReconnectGuard"
     ],
     "option": {
+        "PcGameShortcut": {
+            "type": "input",
+            "label": "游戏快捷方式",
+            "inputs": [
+                {
+                    "name": "path",
+                    "label": "快捷方式路径（可留空）",
+                    "description": "留空自动查找。若未找到，请填写游戏 .lnk 文件的完整路径，例如 C:\\Users\\Public\\Desktop\\雷索纳斯.lnk。",
+                    "default": ""
+                }
+            ]
+        },
         "NetworkReconnectGuard": {
             "type": "switch",
             "label": "断线弹窗自动重连守卫（全局）",
@@ -469,6 +493,16 @@
                         "ManualTwoCityUseMedicine": "No"
                     }
                 }
+            ]
+        },
+        {
+            "name": "pc-launch-game",
+            "label": "PC 启动游戏",
+            "description": "先通过 Windows 快捷方式打开游戏，再连接窗口并尝试进入主界面。找不到快捷方式时，可展开“打开 PC 游戏（连接前）”填写 .lnk 路径。",
+            "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
+            "task": [
+                {"name": "__MXU_PRETASK__PcLaunchGame", "enabled": true},
+                {"name": "LaunchGame", "enabled": true}
             ]
         },
         {

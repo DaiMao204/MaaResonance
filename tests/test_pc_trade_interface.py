@@ -34,8 +34,9 @@ class PcTradeInterfaceTest(unittest.TestCase):
         available = {ctrl: {t["name"] for t in tasks if ctrl in t["controller"]} for ctrl in ("ADB", *pc_controllers)}
         for ctrl in pc_controllers:
             with self.subTest(controller=ctrl):
-                self.assertEqual(available[ctrl], {manual, auto} | custom_pc_tasks)
+                self.assertEqual(available[ctrl], {manual, auto, launch, "__MXU_PRETASK__PcLaunchGame"} | custom_pc_tasks)
         self.assertTrue(({manual, auto, launch} | custom_pc_tasks) <= available["ADB"])
+        self.assertNotIn("__MXU_PRETASK__PcLaunchGame", available["ADB"])
 
         presets = {p["name"]: [t for t in p["task"] if t["enabled"]] for p in interface["preset"]}
         self.assertIn("mainline-advance", presets)
@@ -83,6 +84,28 @@ class PcTradeInterfaceTest(unittest.TestCase):
                 ("DailyClaim", True),
             ],
         )
+
+    def test_pc_launch_preset_runs_shortcut_before_connecting_to_the_game(self):
+        interface = read_json(ASSETS / "interface.json")
+        tasks = {t["name"]: t for t in read_json(ASSETS / "resource/tasks/LaunchGame.json")["task"]}
+        pc = {c["name"] for c in interface["controller"] if c["type"] == "Win32"}
+        pretask = next(p for p in interface["pretask"] if p["name"] == "PcLaunchGame")
+        self.assertEqual(set(pretask["controller"]), pc)
+        self.assertEqual(pretask["exec"], "python")
+        self.assertEqual(pretask["args"], ["-u", "../agent/pc_launch_game.py"])
+        self.assertEqual(pretask["option"], ["PcGameShortcut"])
+        field, = interface["option"]["PcGameShortcut"]["inputs"]
+        self.assertEqual((field["name"], field["default"]), ("path", ""))
+
+        # MXU v2.3.0 applies only preset.task entries declared in PI task[].
+        # Its runner recognizes this same name as a pretask before HWND lookup.
+        alias = "__MXU_PRETASK__" + pretask["name"]
+        self.assertEqual(tasks[alias]["option"], pretask["option"])
+        self.assertEqual(set(tasks[alias]["controller"]), pc)
+        preset = next(p for p in interface["preset"] if p["name"] == "pc-launch-game")
+        self.assertEqual(set(preset["controller"]), pc)
+        self.assertEqual([t["name"] for t in preset["task"] if t["enabled"]], [alias, "LaunchGame"])
+        self.assertEqual(set(tasks["LaunchGame"]["controller"]), pc | {"ADB"})
 
     def test_android_lifecycle_actions_are_overridden_only_on_pc(self):
         interface = read_json(ASSETS / "interface.json")
