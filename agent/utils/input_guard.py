@@ -540,7 +540,7 @@ def run_guarded_swipe(
     return detail is not None and detail.success
 
 
-def safe_screencap(context: Any) -> Any | None:
+def _raw_screencap(context: Any) -> Any | None:
     """Capture a frame safely without crashing if the task stops or controller disconnects."""
     if _is_stopping(context):
         return None
@@ -557,3 +557,15 @@ def safe_screencap(context: Any) -> Any | None:
         return getattr(controller, "cached_image", None)
     except (OSError, RuntimeError, AttributeError):
         return None
+
+
+def safe_screencap(context: Any) -> Any | None:
+    """Capture a frame safely and handle network reconnect popups when NetworkReconnectGuard is enabled."""
+    image = _raw_screencap(context)
+    if image is None:
+        return None
+    try:
+        from agent.utils.network_guard import guard_screencap_frame
+    except ImportError:
+        from .network_guard import guard_screencap_frame
+    return guard_screencap_frame(context, image, raw_screencap_fn=_raw_screencap)

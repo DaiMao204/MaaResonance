@@ -12,6 +12,7 @@ from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen,
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import dismiss_reward_popup_if_present, is_stopping, return_to_lobby
+from agent.utils.network_guard import exit_on_network_restart, retry_on_network_restart
 from maa_resonance.logic.coop_assault import (
     COOP_HOME_ENTER_FALLBACK,
     COOP_HOME_ENTER_ROI,
@@ -154,6 +155,7 @@ class CoopAssaultPrepareReadyRecognition(CustomRecognition):
 class CoopAssaultEnterHubAction(CustomAction):
     """Navigate to Activity Hub -> 众志攻坚 and enter the 3-boss map."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _task_state(context, argv)
         state["initial_remaining"] = None
@@ -256,6 +258,7 @@ def _select_difficulty_and_enter(
 class CoopAssaultPrepareAndEnterAction(CustomAction):
     """Select target boss, choose difficulty, and enter formation."""
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _task_state(context, argv)
         state["steps"] = int(state["steps"]) + 1
@@ -293,6 +296,7 @@ class CoopAssaultPrepareAndEnterAction(CustomAction):
 class CoopAssaultSelectDiffAndEnterAction(CustomAction):
     """Select difficulty and enter formation when already on the boss prepare modal."""
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         params = _resolve_coop_params(context, argv, "custom_action_param")
         preferred_diff = int(params.get("preferred_difficulty", 0) or 0)
@@ -325,6 +329,7 @@ class CoopAssaultClaimAndFinishAction(CustomAction):
                 return False
         return True
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _task_state(context, argv)
         prefix = f"{argv.node_name}_Finish"

@@ -13,6 +13,7 @@ from agent.utils.input_guard import (
     sleep_with_stop,
     wait_mouse_button_released,
 )
+from agent.utils.network_guard import exit_on_network_restart
 from maa_resonance.logic.battle_autoplay import (
     BattleState,
     CardWeightConfig,
@@ -193,6 +194,7 @@ def _recognize_cards_for_step(
 class BattleAutoplayLoopAction(CustomAction):
     """Experimental combat loop: prefers native auto-battle, otherwise fast-rushes hand cards."""
 
+    @exit_on_network_restart(return_value=True)
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _resolve_action_params(context, argv)
         config = _build_weight_config(params)

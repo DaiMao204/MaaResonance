@@ -43,7 +43,9 @@
         "rate_limit": 850,
         "timeout": 180000,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "CoopAssaultDoneCheck",
+            "CoopAssaultAfterRestartReenter",
             "CoopAssaultStorySkip",
             "CoopAssaultBattleAuto",
             "CoopAssaultDefeatStop",
@@ -69,6 +71,14 @@
         "action": "DoNothing",
         "next": [
             "CoopAssaultComplete"
+        ]
+    },
+    "CoopAssaultAfterRestartReenter": {
+        "recognition": "Custom",
+        "custom_recognition": "network_guard_consume_restart",
+        "action": "DoNothing",
+        "next": [
+            "CoopAssaultStart"
         ]
     },
     "CoopAssaultStorySkip": {

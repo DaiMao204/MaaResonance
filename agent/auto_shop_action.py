@@ -11,6 +11,7 @@ from maa.custom_action import CustomAction
 from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import dismiss_reward_popup_if_present, is_stopping, open_drawer, return_to_lobby
+from agent.utils.network_guard import retry_on_network_restart
 from agent.utils.mall_nav import (
     enter_current_city_chamber_exchange,
     enter_mall_from_open_drawer,
@@ -821,6 +822,7 @@ def _run_exchange_shop(
 class AutoShopRunAction(CustomAction):
     """Run periodic AutoShop across Black Moon HQ, Fuming Shop, and Chamber Mileage with per-UID caching."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}"
         params = _resolve_shop_params(context, argv)

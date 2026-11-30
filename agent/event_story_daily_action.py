@@ -12,6 +12,7 @@ from agent.utils.action_helpers import ocr_roi, poll_screen, tap_point
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_stopping, return_to_lobby
+from agent.utils.network_guard import exit_on_network_restart, retry_on_network_restart
 from maa_resonance.logic.daily_routine import REWARD_POPUP_TOP_SAFE_POINT
 from maa_resonance.logic.event_story_daily import (
     FROSTING_CARDS_ROI,
@@ -69,6 +70,7 @@ class EventStoryDailyCardsReadyRecognition(CustomRecognition):
 class EventStoryDailyEnterAction(CustomAction):
     """Navigate to Activity Hub -> 糖霜记忆 -> 前往取景."""
 
+    @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _story_state(context, argv)
         state["steps"] = 0
@@ -123,6 +125,7 @@ class EventStoryDailyEnterAction(CustomAction):
 class EventStoryDailyCardStepAction(CustomAction):
     """Click active '开始取景' card and open formation, or exit to lobby when none remain."""
 
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _story_state(context, argv)
         state["steps"] = int(state["steps"]) + 1

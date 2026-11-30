@@ -19,7 +19,9 @@
         "rate_limit": 850,
         "timeout": 86400000,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "EventStoryDailyDoneCheck",
+            "EventStoryDailyAfterRestartReenter",
             "EventStoryDailyStorySkip",
             "EventStoryDailyBattleAuto",
             "EventStoryDailySettleNextTemplate",
@@ -40,6 +42,14 @@
         "action": "DoNothing",
         "next": [
             "EventStoryDailyComplete"
+        ]
+    },
+    "EventStoryDailyAfterRestartReenter": {
+        "recognition": "Custom",
+        "custom_recognition": "network_guard_consume_restart",
+        "action": "DoNothing",
+        "next": [
+            "EventStoryDailyStart"
         ]
     },
     "EventStoryDailyStorySkip": {

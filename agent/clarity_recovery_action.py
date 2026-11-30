@@ -8,6 +8,7 @@ from maa.custom_action import CustomAction
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
+from agent.utils.network_guard import exit_on_network_restart
 from maa_resonance.logic.clarity_recovery import (
     CLARITY_BACK_POINT,
     CLARITY_POPUP_ROI,
@@ -122,6 +123,7 @@ class ClarityRecoveryAction(CustomAction):
             sleep_with_stop(context, 0.7)
         return True
 
+    @exit_on_network_restart(return_value=True)
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = parse_action_param(getattr(argv, "custom_action_param", None))
         limits = parse_clarity_limits(params)

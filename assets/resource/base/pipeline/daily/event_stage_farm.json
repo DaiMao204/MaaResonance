@@ -55,7 +55,9 @@
         "rate_limit": 700,
         "timeout": 180000,
         "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
             "EventStageFarmDoneCheck",
+            "EventStageFarmAfterRestartReenter",
             "EventStageFarmStorySkip",
             "EventStageFarmBattleAuto",
             "EventStageFarmClarityRecovery",
@@ -83,6 +85,14 @@
         "action": "DoNothing",
         "next": [
             "EventStageFarmComplete"
+        ]
+    },
+    "EventStageFarmAfterRestartReenter": {
+        "recognition": "Custom",
+        "custom_recognition": "network_guard_consume_restart",
+        "action": "DoNothing",
+        "next": [
+            "EventStageFarmStart"
         ]
     },
     "EventStageFarmStorySkip": {
