@@ -54,17 +54,22 @@ class SemiAutoGuideItem(BaseModel):
     steps: List[str] = Field(default_factory=list)
 
 
+def format_receipt_asset(value: int | None) -> str:
+    return "未复测" if value is None else f"{value:,}"
+
+
 class PrisonRunReceipt(BaseModel):
     """整顿中心单次运行的实机执行与安全审计回执。"""
 
     mode: Literal["plan_only", "execute_safe_auto"]
     scope: str = "full_safe"
-    coins_before: int = 0
-    coins_after: int = 0
-    tickets_before: int = 0
-    tickets_after: int = 0
-    huashi_before: int = 0
-    huashi_after: int = 0
+    coins_before: int | None = None
+    coins_after: int | None = None
+    tickets_before: int | None = None
+    tickets_after: int | None = None
+    huashi_before: int | None = None
+    huashi_after: int | None = None
+    interrupted_reason: str = ""
     executed: List[PrisonActionOutcome] = Field(default_factory=list)
     skipped: List[PrisonActionOutcome] = Field(default_factory=list)
     guard_aborts: List[PrisonActionOutcome] = Field(default_factory=list)

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.daily_routine import (
     ACTIVITY_CHEST_XS,
@@ -101,7 +102,8 @@ def _real_maa_resource():
     try:
         try:
             resource_mod = importlib.import_module("maa.resource")
-            yield resource_mod.Resource
+            with offline_agent_import():
+                yield resource_mod.Resource
         except ImportError:
             yield None
     finally:
@@ -893,6 +895,56 @@ class DailyRoutineLogicTest(unittest.TestCase):
             self.assertIn("DailyPrepDispatchStep_DispatchOpenTile", tapped)
             self.assertIn("DailyPrepDispatchStep_DispatchClaim0", tapped)
             ret_mock.assert_called_once_with(ctx, "DailyPrepDispatchStep_DispatchDone")
+
+    def test_drawer_uid_prefers_one_labeled_value_and_rejects_conflicts(self) -> None:
+        for texts, expected in (
+            (["9876543210", "UID:1234567890"], "1234567890"),
+            (["uid：12345O7890", "9876543210"], "1234507890"),
+            (["账号 UID ：1234567890", "9876543210"], "1234567890"),
+            (["UID:123456 987654"], ""),
+            (["UID:1234567890", "UID:9876543210"], ""),
+            (["UID:???", "9876543210"], ""),
+            (["0：1234567890", "9876543210"], ""),
+            (["O:", "9876543210"], ""),
+            (["UID:123456789012345", "9876543210"], ""),
+            (["UID:", "1234567890", "9876543210"], ""),
+            (["1234567890", "9876543210"], ""),
+            (["1234567890", "1234567890"], "1234567890"),
+            (["资产9876543210", "Lv.120"], ""),
+        ):
+            for ordered in (texts, list(reversed(texts))):
+                with self.subTest(items=ordered):
+                    self.assertEqual(parse_drawer_uid([{"text": text} for text in ordered]), expected)
+        split = [
+            {"text": "9876543210", "box": [145, 35, 75, 11]},
+            {"text": "1234567890", "box": [145, 15, 75, 11]},
+            {"text": "UID:", "box": [108, 12, 34, 17]},
+        ]
+        self.assertEqual(parse_drawer_uid(split), "1234567890")
+        split[0]["box"] = [145, 15, 75, 11]
+        self.assertEqual(parse_drawer_uid(split), "")
+
+    def test_drawer_uid_split_prefixes_and_partial_numbers_in_any_order(self) -> None:
+        from itertools import permutations
+
+        def entry(text, x, y, width):
+            return {"text": text, "box": [x, y, width, 14]}
+
+        other_row = entry("9876543210", 102, 32, 70)
+        for tokens, expected in (
+            ([entry("UI", 100, 10, 10), entry("D:1234567890", 111, 10, 78), other_row], "1234567890"),
+            ([entry("U", 100, 10, 8), entry("ID:1234567890", 109, 10, 81), other_row], "1234567890"),
+            ([entry("U", 100, 10, 8), entry("I", 109, 10, 4), entry("D:", 114, 10, 12),
+              entry("1234567890", 127, 10, 70), other_row], "1234567890"),
+            ([entry("UID", 100, 10, 25), entry(":1234567890", 126, 10, 76), other_row], "1234567890"),
+            ([entry("UI", 100, 32, 10), entry("D:1234567890", 111, 10, 78), other_row], ""),
+            ([entry("UID:", 100, 10, 25), entry("12", 126, 10, 10), entry("34567890", 137, 10, 52)], ""),
+            ([entry("UID:123456", 100, 10, 55), entry("7890", 156, 10, 28)], ""),
+            ([entry("UID:", 100, 10, 25), entry("1234567", 126, 10, 45), entry("890123", 172, 10, 39)], ""),
+        ):
+            for ordered in permutations(tokens):
+                with self.subTest(items=[item["text"] for item in ordered]):
+                    self.assertEqual(parse_drawer_uid(list(ordered)), expected)
 
     def test_drawer_uid_mall_bar_and_eternal_supply_helpers(self) -> None:
         self.assertEqual(

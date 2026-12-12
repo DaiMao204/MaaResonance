@@ -4,12 +4,10 @@
         "action": "Custom",
         "custom_action": "island_plan_scan_run",
         "focus": {
-            "Node.Action.Starting": "【海岛（实验型）】正在扫描海岛实况并按安全护栏执行零风险日常..."
+            "Node.Action.Starting": "【海岛（实验型）】正在扫描海岛实况并按所选模式执行...",
+            "Node.Action.Failed": "【海岛】本次任务失败，请核对当前账号和活动入口。"
         },
         "next": [
-            "IslandPlanComplete"
-        ],
-        "on_error": [
             "IslandPlanComplete"
         ]
     },

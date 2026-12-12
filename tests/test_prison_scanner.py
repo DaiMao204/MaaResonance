@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.planning import (
     PRISON_BREAKOUT_DISMISS_POINT,
@@ -57,7 +58,8 @@ def _real_maa_resource():
     try:
         try:
             resource_mod = importlib.import_module("maa.resource")
-            yield resource_mod.Resource
+            with offline_agent_import():
+                yield resource_mod.Resource
         except ImportError:
             yield None
     finally:
@@ -622,7 +624,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 buf = io.StringIO()
                 with (
                     patch.object(ppa, "ROOT_PATH", tmp_root),
-                    patch.object(ppa, "find_account_config", return_value=(acc_file, {"uid": "8820083699"})),
+                    patch.object(ppa, "_navigate_lobby_to_prison", return_value=(True, "8820083699", {}, "ok_drawer")),
                     patch.object(ppa, "safe_screencap", return_value=fake_img),
                     patch.object(ppa, "ocr_roi", side_effect=fake_ocr),
                     patch.object(ppa, "tap_point", side_effect=fake_tap),
@@ -638,7 +640,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 tap_names = [name for name, _pt in tapped_points]
                 self.assertTrue(any("TapWarehouse" in n for n in tap_names))
                 self.assertTrue(any("TapOrders" in n for n in tap_names))
-                self.assertTrue(any("Back" in n for n in tap_names))
+                self.assertFalse(any("Confirm" in n for n in tap_names))
 
                 prison_state_file = tmp_root / "config" / "planning" / "prison_state_8820083699.json"
                 updated = json.loads(prison_state_file.read_text(encoding="utf-8"))
@@ -664,7 +666,107 @@ class PrisonPlanActionTests(unittest.TestCase):
                 self.assertNotIn("乘员养成缺口", html_text)
                 self.assertIn("纯棉布料", buf.getvalue())
 
-    def test_action_fallback_when_not_at_yunxiuqiao(self) -> None:
+    def test_no_uid_and_cached_balances_never_authorize_spending(self) -> None:
+        from unittest import mock
+        with offline_agent_import():
+            import agent.prison_plan_action as ppa
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        uid = "8820083699"
+        for current_uid in ("unknown", uid):
+            with self.subTest(uid=current_uid), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                account = root / "config" / "accounts" / f"{uid}.json"
+                account.parent.mkdir(parents=True)
+                account.write_text(json.dumps({"uid": uid, "wallet": {"coins": 50000000}}), encoding="utf-8")
+                options = {"exec_mode": "execute_safe_auto", "auto_scope": "custom",
+                           "enabled_modules": ["warehouse_coin_expand"], "scan_subpages": False,
+                           "auto_open_report": False, "diag_export_mode": "log"}
+                ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), get_node_data=lambda _n: None)
+
+                def ocr(_ctx, _img, name, _roi):
+                    if "Top" in name:
+                        return [{"text": "整顿中心 LV7", "box": [370, 20, 120, 28]}]
+                    if "Dock" in name:
+                        return [{"text": "仓库"}, {"text": "订单站"}]
+                    return []
+
+                with (
+                    mock.patch.object(ppa, "ROOT_PATH", root),
+                    mock.patch.object(ppa, "_navigate_lobby_to_prison", return_value=(True, current_uid, {}, "ok_drawer")),
+                    mock.patch.object(ppa, "safe_screencap", return_value=frame),
+                    mock.patch.object(ppa, "ocr_roi", side_effect=ocr),
+                    mock.patch.object(ppa, "sleep_with_stop", return_value=True),
+                    mock.patch.object(ppa, "swipe_points", return_value=True),
+                    mock.patch.object(ppa, "tap_point", return_value=True) as tap,
+                    mock.patch.object(ppa, "return_to_lobby", return_value=True),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    result = ppa.PrisonPlanScanAction().run(ctx, SimpleNamespace(custom_action_param=json.dumps(options)))
+                planning = root / "config" / "planning"
+                self.assertFalse(any("ExecTapWh" in call.args[1] for call in tap.call_args_list))
+                self.assertFalse((planning / "prison_state_unknown.json").exists())
+                if current_uid == "unknown":
+                    self.assertFalse(result.success)
+                    self.assertEqual(list(planning.glob("latest_report*")), [])
+                else:
+                    self.assertTrue(result.success)
+                    report = json.loads((planning / f"latest_report_{uid}.json").read_text(encoding="utf-8"))
+                    receipt = report["run_receipt"]
+                    self.assertEqual(receipt["mode"], "execute_safe_auto")
+                    self.assertIsNone(receipt["coins_before"])
+                    self.assertIsNone(receipt["coins_after"])
+                    self.assertEqual(receipt["executed"], [])
+                    saved = json.loads((planning / f"prison_state_{uid}.json").read_text(encoding="utf-8"))
+                    self.assertEqual(saved["wallet"]["coins"], 50000000)
+
+    def test_unrecognized_stage_screen_sends_no_input(self) -> None:
+        with offline_agent_import():
+            import agent.prison_plan_action as ppa
+        from maa_resonance.logic.planning import AccountSnapshot, PrisonPlanOptions, plan_prison, build_prison_execution_plan
+
+        snapshot = AccountSnapshot(uid="8820083699")
+        options = PrisonPlanOptions()
+        report = plan_prison(snapshot, options)
+        plan = build_prison_execution_plan(snapshot, report, options)
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        with (
+            patch.object(ppa, "ocr_roi", return_value=[]),
+            patch.object(ppa, "safe_screencap", return_value=np.zeros((720, 1280, 3), dtype=np.uint8)),
+            patch.object(ppa, "tap_point") as tap,
+            patch.object(ppa, "swipe_points") as swipe,
+        ):
+            receipt = ppa._execute_safe_auto_actions(ctx, snapshot=snapshot, prison_report=report, execution_plan=plan,
+                                                     auto_scope="full_safe", prefix="Black", orders_scanned=False, scanned_orders=[])
+        tap.assert_not_called()
+        swipe.assert_not_called()
+        self.assertTrue(receipt.interrupted_reason)
+        self.assertEqual(receipt.guard_aborts[0].action_type, "overview_lost")
+
+    def test_lobby_and_subpage_recovery_send_no_input_on_blank_frames(self) -> None:
+        with offline_agent_import():
+            import agent.prison_plan_action as ppa
+        from agent.utils import lobby_nav
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        for brightness in (0, 255):
+            frame = np.full((720, 1280, 3), brightness, dtype=np.uint8)
+            with (
+                self.subTest(brightness=brightness),
+                patch.object(ppa, "safe_screencap", return_value=frame),
+                patch.object(ppa, "ocr_roi", return_value=[]),
+                patch.object(ppa, "tap_point") as prison_tap,
+                patch.object(lobby_nav, "safe_screencap", return_value=frame),
+                patch.object(lobby_nav, "ocr_roi", return_value=[]),
+                patch.object(lobby_nav, "tap_point") as lobby_tap,
+            ):
+                self.assertFalse(ppa._back_to_prison_overview(ctx, "Back"))
+                self.assertFalse(ppa._return_prison_to_lobby(ctx, "Lobby"))
+                entered, _, _, _ = ppa._navigate_lobby_to_prison(ctx, "Enter")
+                self.assertFalse(entered)
+                prison_tap.assert_not_called()
+                lobby_tap.assert_not_called()
+
+    def test_inaccessible_prison_does_not_report_cached_scan_as_success(self) -> None:
         with _real_maa_resource() as Resource:
             if Resource is None:
                 self.skipTest("maafw is not installed")
@@ -702,10 +804,10 @@ class PrisonPlanActionTests(unittest.TestCase):
                 ):
                     result = ppa.PrisonPlanScanAction().run(ctx, SimpleNamespace(custom_action_param="{}"))
 
-                self.assertTrue(result.success)
-                self.assertIn("云岫桥基地", buf.getvalue())
-                self.assertTrue((tmp_root / "config" / "planning" / "latest_report_8820083699.md").is_file())
-                self.assertTrue((tmp_root / "config" / "planning" / "latest_report_8820083699.html").is_file())
+                self.assertFalse(result.success)
+                planning = tmp_root / "config" / "planning"
+                self.assertEqual(list(planning.glob("latest_report*")), [])
+                self.assertEqual(list(planning.glob("prison_state*")), [])
 
     def test_action_enters_prison_via_drawer_tile_with_numpy_image_and_pushes_focus(self) -> None:
         with _real_maa_resource() as Resource:
@@ -923,7 +1025,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 buf = io.StringIO()
                 with (
                     patch.object(ppa, "ROOT_PATH", tmp_root),
-                    patch.object(ppa, "find_account_config", return_value=(acc_file, {"uid": "8820083699"})),
+                    patch.object(ppa, "_navigate_lobby_to_prison", return_value=(True, "8820083699", {}, "ok_drawer")),
                     patch.object(ppa, "safe_screencap", return_value=fake_img),
                     patch.object(ppa, "ocr_roi", side_effect=fake_ocr),
                     patch.object(ppa, "tap_point", side_effect=fake_tap),
@@ -1087,7 +1189,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 )
                 with (
                     patch.object(ppa, "ROOT_PATH", tmp_root),
-                    patch.object(ppa, "find_account_config", return_value=(acc_file, {"uid": "8820083699"})),
+                    patch.object(ppa, "_navigate_lobby_to_prison", return_value=(True, "8820083699", {}, "ok_drawer")),
                     patch.object(ppa, "return_to_lobby", side_effect=AssertionError("原地关弹窗即可，不应退回大厅")),
                     patch.object(ppa, "safe_screencap", return_value=fake_img),
                     patch.object(ppa, "ocr_roi", side_effect=fake_ocr_b),
@@ -1233,15 +1335,16 @@ class PrisonPlanIntegrationTests(unittest.TestCase):
                     self.assertIn(target_node, pipeline)
                     override_targets.add(target_node)
 
-        from agent.prison_plan_action import PRISON_PLAN_ATTACH_NODES
+        with offline_agent_import():
+            from agent.prison_plan_action import PRISON_PLAN_ATTACH_NODES
 
         self.assertEqual(override_targets, set(PRISON_PLAN_ATTACH_NODES))
 
         self.assertIn("resource/tasks/PrisonPlanScan.json", iface_cfg["import"])
         preset_map = {p["name"]: p for p in iface_cfg["preset"]}
         self.assertIn("prison-plan-scan", preset_map)
-        self.assertEqual(preset_map["prison-plan-scan"]["label"], "整顿中心（监狱）自动（实验型）")
-        self.assertEqual(task_cfg["task"][0]["label"], "整顿中心（监狱）自动（实验型）")
+        self.assertEqual(preset_map["prison-plan-scan"]["label"], task_cfg["task"][0]["label"])
+        self.assertEqual(task_cfg["option"]["PrisonPlanExecMode"]["default_case"], "PlanOnly")
         daily_tasks = {t["name"]: t for t in preset_map["daily-all-in-one"]["task"]}
         self.assertIn("PrisonPlanScan", daily_tasks)
         self.assertFalse(bool(daily_tasks["PrisonPlanScan"]["enabled"]))

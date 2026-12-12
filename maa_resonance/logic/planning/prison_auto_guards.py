@@ -285,31 +285,26 @@ def _verify_left_white_right_dark_tabs(
     return True, "ok"
 
 
-def has_warehouse_left_coin_price(
-    tab_ocr_entries: Sequence[Mapping[str, Any]],
-) -> bool:
-    """判定弹窗左侧铁盟币页签区是否识别到合法铁盟币价格数字（实机通常为 >= 1000 整数如 10000）。"""
-    for entry in _safe_merge(tab_ocr_entries, max_gap_x=6, max_row_diff=12.0):
-        text = _clean_text(entry.get("text"))
-        if not text or "/" in text:
-            continue
+def warehouse_coin_unit_price(tab_entries: Sequence[Mapping[str, Any]]) -> int | None:
+    """Read the unit price printed on the coin tab, excluding the remaining count."""
+    prices: set[int] = set()
+    for entry in tab_entries:
         center = _entry_center(entry)
-        if center is not None and not (center[0] < 640 and 410 <= center[1] <= 485):
+        if center is None or not (center[0] < 640 and 410 <= center[1] <= 485):
             continue
-        cleaned = text.replace(",", "").replace("，", "")
-        for tok in re.findall(r"\d+", cleaned):
-            val = int(tok)
-            if 1000 <= val <= 1_000_000:
-                return True
-        if "剩余" not in text and any(unit in cleaned for unit in ("k", "K", "w", "W", "万")):
-            parsed = parse_cn_number(cleaned)
-            if parsed is not None and 1000 <= parsed <= 10_000_000:
-                return True
-            for abbr_tok in re.findall(r"\d+(?:\.\d+)?\s*[kKwW万]", cleaned):
-                abbr_val = parse_cn_number(abbr_tok)
-                if abbr_val is not None and 1000 <= abbr_val <= 10_000_000:
-                    return True
-    return False
+        text = _clean_text(entry.get("text")).replace(",", "").replace("，", "")
+        text = re.sub(r"剩余\s*\d+\s*次?", "", text)
+        if "/" in text or "桦石" in text:
+            continue
+        for token in re.findall(r"\d+(?:\.\d+)?[kKwW万]?", text):
+            value = parse_cn_number(token)
+            if value is not None and value >= 1000:
+                prices.add(value)
+    return prices.pop() if len(prices) == 1 else None
+
+
+def has_warehouse_left_coin_price(tab_ocr_entries: Sequence[Mapping[str, Any]]) -> bool:
+    return warehouse_coin_unit_price(tab_ocr_entries) is not None
 
 
 def verify_warehouse_coins_tab_safe(
@@ -567,14 +562,13 @@ def parse_exchange_shop_recipe_rows(
                 cost_val = parse_cn_number(cost_raw)
                 if cost_val is None or cost_val <= 0:
                     continue
-                if cx < 785 and coin_cost == 0:
-                    coin_cost = cost_val
-                elif 785 <= cx < 880 and ticket_cost == 0:
-                    ticket_cost = cost_val
-                elif coin_cost == 0 and cost_val >= 20_000:
-                    coin_cost = cost_val
-                elif ticket_cost == 0:
-                    ticket_cost = cost_val
+                if 650 <= cx < 785:
+                    coin_cost = cost_val if coin_cost == 0 else -1
+                elif 785 <= cx < 900:
+                    ticket_cost = cost_val if ticket_cost == 0 else -1
+
+        if not locked and (coin_cost <= 0 or ticket_cost <= 0):
+            continue
 
         y1, _y2 = row_bands[idx]
         exchange_point = (1152, y1 + 56)
@@ -631,10 +625,11 @@ def parse_room_build_panel(
         and ("已升级" not in btn_text)
         and ("不足" not in btn_text)
         and ("等级不足" not in panel_text)
+        and ("桦石" not in panel_text + btn_text)
     )
 
     required_coins: Optional[int] = None
-    required_tickets: int = 0
+    required_tickets: int | None = None
     for entry in merged_panel:
         text = _clean_text(entry.get("text"))
         if "/" not in text or "-/-" in text:
@@ -650,18 +645,18 @@ def parse_room_build_panel(
             text,
         ):
             cost_val = parse_cn_number(cost_raw)
-            if cost_val is not None and cost_val > 0:
+            if cost_val is not None:
                 parsed_vals.append(cost_val)
         if len(parsed_vals) >= 2 and cx < 1010:
             if required_coins is None:
                 required_coins = parsed_vals[0]
-            if required_tickets == 0:
+            if required_tickets is None:
                 required_tickets = parsed_vals[1]
         elif len(parsed_vals) == 1:
             cost_val = parsed_vals[0]
             if cx < 890 and required_coins is None:
                 required_coins = cost_val
-            elif 890 <= cx < 1010 and required_tickets == 0:
+            elif 890 <= cx < 1010 and required_tickets is None:
                 required_tickets = cost_val
 
     return {
@@ -959,6 +954,39 @@ def parse_production_ready_panel(
         "materials_sufficient": materials_sufficient,
         "material_ratios": ratios,
     }
+
+
+def exchange_confirmation_matches(entries: Sequence[Mapping[str, Any]], item: str, coins: int, tickets: int) -> bool:
+    """Check an explicit quote or the game's single-item “以上素材” confirmation."""
+    target = _clean_text(item)
+    text = "".join(_clean_text(entry.get("text")) for entry in entries)
+    if not target or "桦石" in text:
+        return False
+    text = text.replace("，", ",").replace("：", ":")
+    text = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", text)
+    # Only a one-item purchase may use the quote from the selected row.
+    product = re.search(
+        r"兑换[「『【“]?" + re.escape(target) + r"[」』】”]?(?:[×xX*]1)?(?=吗|[？?。！!]|取消|确定|确认|$)", text
+    )
+    if product is None:
+        return False
+    text = text[:product.start()] + "兑换" + text[product.end():]
+    amount = r"\d+(?:\.\d+)?[kKmMwW万亿]?"
+    currency = r"铁盟币|工票"
+    quotes = re.compile(rf"({amount})({currency})|({currency})[:×]?({amount})")
+    seen = set()
+    expected = {"铁盟币": coins, "工票": tickets}
+    for quote in quotes.finditer(text):
+        unit = quote[2] or quote[3]
+        if unit in seen or parse_cn_number(quote[1] or quote[4]) != expected[unit]:
+            return False
+        seen.add(unit)
+    remainder = quotes.sub("", text)
+    if re.search(r"[\d￥$]|铁盟币|工票|金币|钻石|贝壳|资材券", remainder):
+        return False
+    if seen:
+        return all(unit in seen for unit, cost in expected.items() if cost > 0)
+    return "消耗以上素材兑换" in text or "消耗以上材料兑换" in text
 
 
 def find_modal_confirm_button_point(
@@ -1294,7 +1322,7 @@ def parse_workshop_machine_upgrade_cost(
     )
 
     required_coins: Optional[int] = None
-    required_tickets: int = 0
+    required_tickets: int | None = None
     for entry in merged_cost:
         text = _clean_text(entry.get("text"))
         if "/" not in text or "-/-" in text:
@@ -1307,17 +1335,17 @@ def parse_workshop_machine_upgrade_cost(
             text,
         ):
             val = parse_cn_number(req_raw)
-            if val is not None and val > 0:
+            if val is not None:
                 parsed_vals.append(val)
         if len(parsed_vals) >= 2:
             if required_coins is None:
                 required_coins = parsed_vals[0]
-            if required_tickets == 0:
+            if required_tickets is None:
                 required_tickets = parsed_vals[1]
         elif len(parsed_vals) == 1:
             if cx < 1038 and required_coins is None:
                 required_coins = parsed_vals[0]
-            elif cx >= 1038 and required_tickets == 0:
+            elif cx >= 1038 and required_tickets is None:
                 required_tickets = parsed_vals[0]
 
     return {

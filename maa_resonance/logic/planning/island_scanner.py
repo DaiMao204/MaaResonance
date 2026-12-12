@@ -425,6 +425,15 @@ def _pick_compact_number_entry(
     return best_val
 
 
+def _observed_island_count(text: str) -> int | None:
+    matched = re.search(r"(?:已解锁(?:岛屿|海岛)?|已开放岛屿)\s*[:：]?\s*([1-6])\s*(?:/\s*6|个岛|座岛)", text)
+    if matched:
+        return int(matched.group(1))
+    if re.search(r"(?:全部|所有)(?:六个|6个)?(?:岛屿|海岛)已解锁|(?:岛屿|海岛)已全部解锁", text):
+        return 6
+    return None
+
+
 def parse_island_main_hud(
     top_entries: Sequence[Mapping[str, Any]],
     left_entries: Sequence[Mapping[str, Any]],
@@ -434,15 +443,7 @@ def parse_island_main_hud(
     shell_entries: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """解析海岛主界面顶栏代币、左下等级/今日收益与人数/怪数/清洁度。"""
-    result: dict[str, Any] = {
-        "level": 0,
-        "today_revenue_coins": 0,
-        "visitors_current": 0,
-        "active_monsters": 0,
-        "cleanliness_pct": 100,
-        "material_tickets": 0,
-        "shell_coins": 0,
-    }
+    result: dict[str, Any] = {}
     if ticket_entries:
         tkt_val = _pick_compact_number_entry(ticket_entries)
         if tkt_val is not None:
@@ -452,15 +453,18 @@ def parse_island_main_hud(
         if shl_val is not None:
             result["shell_coins"] = shl_val
 
-    if result["material_tickets"] == 0:
+    if "material_tickets" not in result:
         tkt_val = _pick_compact_number_entry(top_entries, min_cx=780, max_cx=975)
         if tkt_val is not None:
             result["material_tickets"] = tkt_val
-    if result["shell_coins"] == 0:
+    if "shell_coins" not in result:
         shl_val = _pick_compact_number_entry(top_entries, min_cx=985, max_cx=1165)
         if shl_val is not None:
             result["shell_coins"] = shl_val
 
+    count = _observed_island_count(_joined(top_entries) + " " + _joined(left_entries))
+    if count is not None:
+        result["unlocked_islands"] = count
     left_txt = _joined(left_entries)
     lv_val = _extract_level_value(left_txt)
     if lv_val is None:
@@ -558,28 +562,7 @@ def parse_island_report_overview(
     basic_entries: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """解析海岛经营报表（总览页）：等级、垃圾产出/数量、7 维+清洁度、稳定指数、木屋等级等。"""
-    out: dict[str, Any] = {
-        "level": 0,
-        "trash_rate_per_hour": 0,
-        "trash_blocks_stored": 0,
-        "scores": {
-            "舒适": 0,
-            "娱乐": 0,
-            "绿植": 0,
-            "宠物": 0,
-            "水族": 0,
-            "美食": 0,
-            "医疗": 0,
-        },
-        "cleanliness_pct": 100,
-        "operating_days": 0,
-        "total_visitors": 0,
-        "stability_current": 0,
-        "stability_max": 200,
-        "facilities_count": 0,
-        "cabin_level": 0,
-        "decorations_count": 0,
-    }
+    out: dict[str, Any] = {"scores": {}}
     left_txt = _joined(left_entries)
     lv_val = _extract_level_value(left_txt)
     if lv_val is not None:
@@ -672,6 +655,9 @@ def parse_island_report_overview(
 
     # 基本信息 3 列 × 2 行网格（ROI (505, 350, 600, 225)）
     basic_txt = _joined(basic_entries)
+    count = _observed_island_count(left_txt + " " + basic_txt)
+    if count is not None:
+        out["unlocked_islands"] = count
     m_stab = _RATIO_RE.search(basic_txt)
     if m_stab:
         out["stability_current"] = int(m_stab.group(1))
@@ -717,15 +703,7 @@ def parse_island_ops_overview(
     footer_entries: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """解析营运概览（平均游玩天数、分成/票价/税率、累计游客、待领收益）。"""
-    out: dict[str, Any] = {
-        "avg_stay_days": 1.0,
-        "share_ratio_pct": 3.0,
-        "ticket_price": 500,
-        "tax_rate_pct": 5.0,
-        "total_visitors": 0,
-        "pending_revenue_coins": 0,
-        "collect_point": None,
-    }
+    out: dict[str, Any] = {}
     stay_txt = _joined(stay_entries)
     m_stay = re.search(r"(\d+(?:\.\d+)?)", stay_txt)
     if m_stay:
@@ -824,28 +802,43 @@ def parse_island_ops_invest(
     rem_txt = _joined(remaining_entries)
     sum_txt = _joined(summary_entries)
     m_rem = re.search(r"剩余投资次数[^\d]*(\d+)", rem_txt)
-    rem = int(m_rem.group(1)) if m_rem else 0
-    invested = 0
+    out = {"invest_remaining": int(m_rem.group(1))} if m_rem else {}
     m_inv = re.search(r"(\d[\d,]*)\s*已投资金额", sum_txt)
     if m_inv:
-        invested = parse_compact_number(m_inv.group(1), 0)
+        out["invested_total"] = parse_compact_number(m_inv.group(1), 0)
     else:
         for e in summary_entries:
             if isinstance(e, Mapping):
                 txt = _clean_text(e.get("text")).replace(",", "")
                 if txt.isdigit():
-                    invested = int(txt)
+                    out["invested_total"] = int(txt)
                     break
-    return {"invest_remaining": rem, "invested_total": invested}
+    return out
 
 
-def parse_island_ops_coins(entries: Sequence[Mapping[str, Any]]) -> int:
+def parse_island_ops_coins(entries: Sequence[Mapping[str, Any]]) -> int | None:
     """解析运营投资界面右上角实时铁盟币余额（如 46991972+ -> 46991972）。"""
-    val = _pick_compact_number_entry(entries, min_score=0.5)
-    return int(val) if val is not None else 0
+    amounts = {
+        parse_compact_number(text) for entry in entries if isinstance(entry, Mapping) and _entry_score(entry) >= 0.5
+        if _PURE_COMPACT_RE.fullmatch(text := _clean_text(entry.get("text")).rstrip("+"))
+    }
+    return amounts.pop() if len(amounts) == 1 else None
 
 
-_INVEST_COL_FALLBACK_X: tuple[int, int, int] = (714, 932, 1152)
+def island_invest_confirm_point(entries: Sequence[Mapping[str, Any]], cost: int) -> tuple[int, int] | None:
+    """核对付款对象和实际金额，只返回同一弹窗内独立的确定按钮。"""
+    text = _joined(entries).replace(",", "").replace("，", "")
+    if "桦石" in text or cost <= 0:
+        return None
+    number = r"(\d+(?:\.\d+)?\s*[kKmMwW万亿]?)"
+    amounts = re.findall(number + r"\s*铁盟币", text)
+    amounts += re.findall(r"铁盟币\s*[:：×x]?\s*" + number, text)
+    if not amounts or any(parse_compact_number(value, -1) != cost for value in amounts):
+        return None
+    for entry in entries:
+        if _clean_text(entry.get("text")) in ("确认", "确定"):
+            return _entry_center(entry)
+    return None
 
 
 def parse_island_invest_cards(cards_entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -913,31 +906,19 @@ def parse_island_invest_cards(cards_entries: Sequence[Mapping[str, Any]]) -> lis
             desc_cost = parse_compact_number(m_desc_cost.group(1), 0)
 
         cost_coins = 0
-        tap_point: tuple[int, int] = (_INVEST_COL_FALLBACK_X[col], 648)
-        bottom_candidates: list[tuple[int, int, int, int, int, int, str]] = []
+        tap_point = None
         for cx, cy, txt, _ in items:
-            if cy < 540 or not re.search(r"\d", txt):
+            if cy < 590 or not _PURE_COMPACT_RE.fullmatch(txt):
                 continue
-            parsed_cost = parse_compact_number(txt, 0)
-            if parsed_cost <= 0:
+            price = parse_compact_number(txt, 0)
+            if price < 100:  # 货币图标常被 OCR 当作单个数字
                 continue
-            digit_cnt = sum(1 for ch in txt if ch.isdigit())
-            exact_desc = 1 if (desc_cost > 0 and parsed_cost == desc_cost) else 0
-            at_button_row = 1 if cy >= 590 else 0
-            ge_hundred = 1 if parsed_cost >= 100 else 0
-            bottom_candidates.append(
-                (exact_desc, at_button_row, ge_hundred, digit_cnt, parsed_cost, cx, cy)
-            )
-        bottom_candidates.sort(reverse=True)
-        if bottom_candidates:
-            _, _, _, _, parsed_cost, cx, cy = bottom_candidates[0]
-            if parsed_cost < 100 and desc_cost >= 100:
-                cost_coins = desc_cost
-            else:
-                cost_coins = parsed_cost
-            tap_point = (cx, cy)
-        elif desc_cost > 0:
-            cost_coins = desc_cost
+            if cost_coins and price != cost_coins:
+                cost_coins, tap_point = 0, None
+                break
+            cost_coins, tap_point = price, (cx, cy)
+        if desc_cost and cost_coins != desc_cost:
+            cost_coins, tap_point = 0, None
 
         cards.append(
             {
@@ -1029,6 +1010,9 @@ def parse_island_expand_modal(
         "cancel_point": ISLAND_EXPAND_CANCEL_FALLBACK,
         "confirm_point": None,
     }
+    next_island = re.search(r"解锁\s*(?:第\s*)?0?([2-6])\s*(?:号岛|岛)", modal_txt)
+    if next_island and out["is_expand_modal"]:
+        out["unlocked_islands"] = int(next_island.group(1)) - 1
     m_req = re.search(r"需求[^\d]*L[Vv]\.?\s*(\d+)", modal_txt)
     if m_req:
         out["required_level"] = int(m_req.group(1))
@@ -1085,8 +1069,8 @@ def evaluate_island_expand_safe(
     modal_data: Mapping[str, Any],
     *,
     current_level: int,
-    live_coins: int,
-    live_tickets: int,
+    live_coins: int | None,
+    live_tickets: int | None,
     reserve_coins: int,
 ) -> tuple[bool, str]:
     """海岛扩建执行前硬护栏校验：等级、扣费后铁盟币底线、资材券余额、零桦石、确认按钮齐全。"""
@@ -1103,7 +1087,9 @@ def evaluate_island_expand_safe(
     req_lv = int(modal_data.get("required_level") or 0)
     if req_lv > 0 and int(current_level) < req_lv:
         return False, f"海岛等级不足（当前 LV{current_level} < 需求 LV{req_lv}）"
-    effective_coins = int(live_coins) if int(live_coins) > 0 else int(modal_data.get("have_coins") or 0)
+    effective_coins = int(modal_data.get("have_coins") or 0)
+    if live_coins is not None:
+        effective_coins = min(effective_coins, live_coins)
     if effective_coins <= 0:
         return False, "铁盟币余额未知，无法校验留存底线"
     if effective_coins - cost_coins < int(reserve_coins):
@@ -1111,7 +1097,9 @@ def evaluate_island_expand_safe(
             False,
             f"扩建后铁盟币将低于底线（{effective_coins:,} - {cost_coins:,} < {int(reserve_coins):,}）",
         )
-    effective_tickets = int(live_tickets) if int(live_tickets) > 0 else int(modal_data.get("have_tickets") or 0)
+    effective_tickets = int(modal_data.get("have_tickets") or 0)
+    if live_tickets is not None:
+        effective_tickets = min(effective_tickets, live_tickets)
     if effective_tickets < cost_tickets:
         return False, f"资材券不足（{effective_tickets:,} < {cost_tickets:,}）"
     return True, "ok"
@@ -1122,9 +1110,9 @@ def parse_island_exchange_shop(
     list_entries: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """只读解析海岛兑换处顶栏货币（含排球奖币/贝币）与商品库存/可兑状态。"""
-    coins = _pick_compact_number_entry(currency_entries, min_score=0.4, min_cx=650, max_cx=860) or 0
-    volleyball = _pick_compact_number_entry(currency_entries, min_score=0.4, min_cx=860, max_cx=1070) or 0
-    shells = _pick_compact_number_entry(currency_entries, min_score=0.4, min_cx=1070, max_cx=1275) or 0
+    coins = _pick_compact_number_entry(currency_entries, min_score=0.4, min_cx=650, max_cx=860)
+    volleyball = _pick_compact_number_entry(currency_entries, min_score=0.4, min_cx=860, max_cx=1070)
+    shells = _pick_compact_number_entry(currency_entries, min_score=0.4, min_cx=1070, max_cx=1275)
 
     _EXCHANGE_BADGE_NOISE = {"福礼", "特惠", "限购", "热卖", "折扣", "新品", "EXCHANGE"}
     positioned: list[tuple[int, int, str]] = []
@@ -1209,12 +1197,8 @@ def parse_island_exchange_shop(
             }
         )
 
-    return {
-        "coins": int(coins),
-        "volleyball_coins": int(volleyball),
-        "shell_coins": int(shells),
-        "items": items,
-    }
+    balances = {"coins": coins, "volleyball_coins": volleyball, "shell_coins": shells}
+    return {"items": items, **{key: value for key, value in balances.items() if value is not None}}
 
 
 def parse_island_trash_screen(
@@ -1224,13 +1208,7 @@ def parse_island_trash_screen(
     storage_entries: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """解析海岛垃圾产出总览：产率、待压缩数、压缩机等级、暂存区 used/cap。"""
-    out = {
-        "trash_rate_per_hour": 0,
-        "trash_pending_raw": 0,
-        "trash_station_level": 1,
-        "trash_blocks_stored": 0,
-        "trash_blocks_cap": 0,
-    }
+    out: dict[str, int] = {}
     hdr_txt = _joined(header_entries)
     m_rate = _RATE_RE.search(hdr_txt)
     if m_rate:
@@ -1309,79 +1287,6 @@ def find_island_loot_locker_claim_point(entries: Sequence[Mapping[str, Any]]) ->
             if pt is not None:
                 return pt
     return ISLAND_LOOT_LOCKER_CLAIM_FALLBACK
-
-
-def parse_drawer_wallet(drawer_entries: Sequence[Mapping[str, Any]]) -> dict[str, int]:
-    """从左侧功能抽屉 OCR 结果中提取澄清度、铁盟币与桦石估计值。"""
-    import re
-
-    result: dict[str, int] = {}
-    clarity_candidates: list[tuple[int, int]] = []
-    for entry in drawer_entries:
-        if not isinstance(entry, Mapping):
-            continue
-        center = _entry_center(entry)
-        if center is not None and center[1] >= 360:
-            continue
-        text = _clean_text(entry.get("text")).replace(",", "").replace("，", "")
-        if not text:
-            continue
-        match = re.search(r"(\d+)\s*/\s*(\d+)", text)
-        if match is None:
-            continue
-        cur = int(match.group(1))
-        cap = int(match.group(2))
-        if cap >= 60 and 0 <= cur <= 9999:
-            clarity_candidates.append((center[0] if center is not None else 0, cur))
-    if clarity_candidates:
-        clarity_candidates.sort(key=lambda item: item[0])
-        result["clarity_estimate"] = clarity_candidates[0][1]
-
-    asset_y: int | None = None
-    for entry in drawer_entries:
-        if not isinstance(entry, Mapping):
-            continue
-        text = _clean_text(entry.get("text"))
-        center = _entry_center(entry)
-        if center is not None and "资产" in text:
-            asset_y = center[1]
-            break
-
-    coin_candidates: list[tuple[int, int]] = []
-    huashi_candidates: list[tuple[int, int]] = []
-    for entry in drawer_entries:
-        if not isinstance(entry, Mapping):
-            continue
-        center = _entry_center(entry)
-        if center is None:
-            continue
-        cx, cy = center
-        if asset_y is not None:
-            if abs(cy - asset_y) > 24:
-                continue
-        elif not (185 <= cy <= 240):
-            continue
-        if not (145 <= cx <= 560):
-            continue
-        text = _clean_text(entry.get("text"))
-        upper = text.upper()
-        if not text or "/" in text or "LV" in upper or "UID" in upper:
-            continue
-        val = parse_compact_number(text.replace("，", ""), -1)
-        if val < 0:
-            continue
-        if cx < 350:
-            coin_candidates.append((cx, val))
-        else:
-            huashi_candidates.append((cx, val))
-
-    if coin_candidates:
-        coin_candidates.sort(key=lambda item: (-item[1], item[0]))
-        result["coin_estimate"] = coin_candidates[0][1]
-    if huashi_candidates:
-        huashi_candidates.sort(key=lambda item: item[0])
-        result["huashi_estimate"] = huashi_candidates[0][1]
-    return result
 
 
 def find_friend_list_visit_points(list_entries: Sequence[Mapping[str, Any]]) -> list[tuple[int, int]]:

@@ -1,11 +1,14 @@
 """Shared Activity Hub (活动中心) navigation helpers."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from maa.context import Context
 
 from agent.utils.action_helpers import ocr_roi, poll_screen, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
-from agent.utils.lobby_nav import is_stopping, open_drawer, return_to_lobby
+from agent.utils.lobby_nav import can_tap_lobby, is_stopping, open_drawer, return_to_lobby
 from maa_resonance.logic.activity_hub import (
     ACTIVITY_HUB_SCROLL_SWIPE,
     ACTIVITY_HUB_SIDEBAR_ROI,
@@ -19,7 +22,9 @@ from maa_resonance.logic.activity_hub import (
 from maa_resonance.logic.daily_routine import find_drawer_entry_point
 
 
-def open_activity_hub(context: Context, prefix: str) -> bool:
+def open_activity_hub(
+    context: Context, prefix: str, *, back_from: Callable[[Context, str, Any], bool] | None = None,
+) -> bool:
     """Navigate to the Activity Hub sidebar screen from anywhere."""
     img = safe_screencap(context)
     if img is None:
@@ -29,11 +34,13 @@ def open_activity_hub(context: Context, prefix: str) -> bool:
     if is_activity_hub_entries(sidebar_entries):
         return True
 
-    if not return_to_lobby(context, f"{prefix}ToLobby"):
-        if is_stopping(context):
+    if not return_to_lobby(context, f"{prefix}ToLobby", back_from=back_from):
+        if back_from is not None or is_stopping(context):
             return False
 
     for attempt in range(2):
+        if back_from is not None and not can_tap_lobby(context, f"{prefix}BeforeActivity{attempt}"):
+            return False
         if not tap_point(context, f"{prefix}LobbyActivity{attempt}", LOBBY_ACTIVITY_ICON_POINT):
             return False
         _, matched, aborted = poll_screen(
@@ -53,10 +60,14 @@ def open_activity_hub(context: Context, prefix: str) -> bool:
             return True
 
     # Fallback via left profile drawer -> 活动 tile.
-    drawer_img, drawer_entries = open_drawer(context, f"{prefix}FallbackDrawer")
+    drawer_img, drawer_entries = open_drawer(context, f"{prefix}FallbackDrawer", back_from=back_from)
     if drawer_img is None:
         return False
-    act_pt = find_drawer_entry_point(drawer_entries, ("活动",)) or (609, 431)
+    act_pt = find_drawer_entry_point(drawer_entries, ("活动",))
+    if act_pt is None:
+        if back_from is not None:
+            return False
+        act_pt = (609, 431)
     if not tap_point(context, f"{prefix}DrawerActivity", act_pt):
         return False
     _, matched, aborted = poll_screen(

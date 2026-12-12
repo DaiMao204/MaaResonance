@@ -1122,12 +1122,12 @@ def format_mxu_plain_summary(
         lines.append(f"{growth_report.weekday_name}体力：{stages_short}（+{growth_report.expected_total_prisoners}囚犯）")
 
     if run_receipt is not None and run_receipt.mode == "execute_safe_auto":
-        spent_coins = max(0, int(run_receipt.coins_before) - int(run_receipt.coins_after))
-        spent_tickets = max(0, int(run_receipt.tickets_before) - int(run_receipt.tickets_after))
-        spent_huashi = max(0, int(run_receipt.huashi_before) - int(run_receipt.huashi_after))
+        spent_coins = "未核实" if run_receipt.coins_before is None or run_receipt.coins_after is None else _short_coin_str(max(0, run_receipt.coins_before - run_receipt.coins_after))
+        spent_tickets = "未核实" if run_receipt.tickets_before is None or run_receipt.tickets_after is None else f"{max(0, run_receipt.tickets_before - run_receipt.tickets_after):,}"
+        spent_huashi = "未复测" if run_receipt.huashi_before is None or run_receipt.huashi_after is None else f"{max(0, run_receipt.huashi_before - run_receipt.huashi_after):,}"
         lines.append(
             f"本次执行：完成 {len(run_receipt.executed)} 项 / 跳过 {len(run_receipt.skipped)} 项 / "
-            f"护栏拦截 {len(run_receipt.guard_aborts)} 项（花币 {_short_coin_str(spent_coins)}、工票 {spent_tickets:,}、桦石 {spent_huashi:,}）"
+            f"护栏拦截 {len(run_receipt.guard_aborts)} 项（花币 {spent_coins}、工票 {spent_tickets}、桦石 {spent_huashi}）"
         )
 
     guides = (

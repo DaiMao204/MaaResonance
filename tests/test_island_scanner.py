@@ -1,6 +1,7 @@
 import unittest
 
 import numpy as np
+from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.planning import (
     ISLAND_LOOT_LOCKER_CLAIM_FALLBACK,
@@ -456,7 +457,8 @@ class IslandScannerTest(unittest.TestCase):
 class IslandPlanActionSocialAndRetryTests(unittest.TestCase):
     def test_drawer_retry_and_secflow_visits_with_noisy_avatar_info(self):
         try:
-            import agent.island_plan_action as ipa
+            with offline_agent_import():
+                import agent.island_plan_action as ipa
         except ModuleNotFoundError:
             self.skipTest("maafw is not installed")
         from unittest.mock import patch
@@ -774,7 +776,8 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
 
     def test_clear_own_monsters_retry_and_stage3a_action_mocks(self):
         try:
-            import agent.island_plan_action as ipa
+            with offline_agent_import():
+                import agent.island_plan_action as ipa
         except ModuleNotFoundError:
             self.skipTest("maafw is not installed")
         from unittest.mock import patch
@@ -921,7 +924,6 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
                 claim_revenue=False,
                 auto_invest=True,
                 reserve_coins=15_000_000,
-                coins_budget=46_991_972,
                 state=state_inv,
             )
         self.assertEqual(state_inv.invest_executed_count, 1)
@@ -932,7 +934,8 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
 
     def test_claim_todo_circle_offset_and_unchanged_stop(self):
         try:
-            import agent.island_plan_action as ipa
+            with offline_agent_import():
+                import agent.island_plan_action as ipa
         except ModuleNotFoundError:
             self.skipTest("maafw is not installed")
         from unittest.mock import patch
@@ -1081,7 +1084,8 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
 
     def test_moving_monster_redetect_and_live_count_tolerance(self):
         try:
-            import agent.island_plan_action as ipa
+            with offline_agent_import():
+                import agent.island_plan_action as ipa
         except ModuleNotFoundError:
             self.skipTest("maafw is not installed")
         from unittest.mock import patch
@@ -1229,7 +1233,8 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
 
         # 3) Mock _try_enter_and_fight_monster：进入编队页但消耗为 -20 时走 ISLAND_BACK_POINT，绝不点 ISLAND_SKY_DISMISS_POINT
         try:
-            import agent.island_plan_action as ipa
+            with offline_agent_import():
+                import agent.island_plan_action as ipa
         except ModuleNotFoundError:
             self.skipTest("maafw is not installed")
         from unittest.mock import patch
@@ -1302,7 +1307,8 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
         )
 
         try:
-            import agent.island_plan_action as ipa
+            with offline_agent_import():
+                import agent.island_plan_action as ipa
         except ModuleNotFoundError:
             self.skipTest("maafw is not installed")
         from types import SimpleNamespace

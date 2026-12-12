@@ -117,6 +117,7 @@ def format_island_report_html(
         receipt_html = f"""
         <section class="card">
           <h2>本次自动化执行回执（{_e(receipt.exec_mode)} · {_e(receipt.auto_scope)}）</h2>
+          <p>本次余额：{_e(receipt.token_balance_summary())}</p>
           <div class="kpi-mini-row">
             <span>收取营运收益：<strong class="num">{receipt.revenue_claimed_coins:,}</strong> 币</span>
             <span>收取海岛垃圾块：<strong class="num">{receipt.trash_blocks_collected}</strong></span>
@@ -210,7 +211,7 @@ def format_island_report_html(
     <section class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">海岛等级与扩建</div>
-        <div class="kpi-value">LV {report.island_level} · {report.unlocked_islands}/6 岛</div>
+        <div class="kpi-value">LV {report.island_level} · {_e(report.island_count_label)}</div>
         <div class="kpi-sub">沙滩小屋 LV{report.cabin_level}/6 · 垃圾站 LV{report.trash_station_level}</div>
       </div>
       <div class="kpi-card">

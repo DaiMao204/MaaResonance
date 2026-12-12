@@ -8,21 +8,18 @@
         },
         "next": [
             "PrisonPlanComplete"
-        ],
-        "on_error": [
-            "PrisonPlanComplete"
         ]
     },
     "PrisonPlanOptExecMode": {
         "action": "DoNothing",
         "attach": {
-            "exec_mode": "execute_safe_auto"
+            "exec_mode": "plan_only"
         }
     },
     "PrisonPlanOptAutoScope": {
         "action": "DoNothing",
         "attach": {
-            "auto_scope": "full_safe",
+            "auto_scope": "orders_and_prod",
             "modules_ui_configured": false
         }
     },

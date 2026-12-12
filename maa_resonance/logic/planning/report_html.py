@@ -10,6 +10,7 @@ from maa_resonance.logic.planning.prison_executor import (
     PrisonActionStep,
     PrisonExecutionPlan,
     PrisonRunReceipt,
+    format_receipt_asset,
 )
 from maa_resonance.logic.planning.prison_planner import PrisonPlanReport
 
@@ -423,11 +424,11 @@ def format_planning_report_html(
             <span>{mode_badge} <span class="badge badge-muted">{_e(run_receipt.scope)}</span></span>
           </div>
           <div class="meta-row">
-            <span>铁盟币：<strong class="num">{run_receipt.coins_before:,} → {run_receipt.coins_after:,}</strong></span>
+            <span>铁盟币：<strong class="num">{format_receipt_asset(run_receipt.coins_before)} → {format_receipt_asset(run_receipt.coins_after)}</strong></span>
             <span>｜</span>
-            <span>工票：<strong class="num">{run_receipt.tickets_before:,} → {run_receipt.tickets_after:,}</strong></span>
+            <span>工票：<strong class="num">{format_receipt_asset(run_receipt.tickets_before)} → {format_receipt_asset(run_receipt.tickets_after)}</strong></span>
             <span>｜</span>
-            <span>桦石：<strong class="num">{run_receipt.huashi_before:,} → {run_receipt.huashi_after:,}</strong></span>
+            <span>桦石：<strong class="num">{format_receipt_asset(run_receipt.huashi_before)} → {format_receipt_asset(run_receipt.huashi_after)}</strong></span>
           </div>
           {outcomes_block}
         </section>

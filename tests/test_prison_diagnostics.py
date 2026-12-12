@@ -34,8 +34,16 @@ class PrisonDiagnosticsTests(unittest.TestCase):
     def test_runtime_config_presets_custom_modules_and_limits(self) -> None:
         default_cfg = resolve_prison_runtime_config({})
         self.assertEqual(default_cfg.exec_mode, "plan_only")
-        self.assertEqual(default_cfg.auto_scope, "full_safe")
-        self.assertEqual(default_cfg.enabled_modules, frozenset(ALL_PRISON_AUTO_MODULES))
+        self.assertEqual(default_cfg.auto_scope, "orders_and_prod")
+        self.assertFalse(default_cfg.is_enabled("warehouse_coin_expand"))
+        self.assertTrue(default_cfg.is_enabled("order_deliver"))
+        full = resolve_prison_runtime_config({"auto_scope": "full_safe"})
+        self.assertEqual(full.enabled_modules, frozenset(ALL_PRISON_AUTO_MODULES))
+        for invalid in ("", "broken-scope", None):
+            with self.subTest(scope=invalid):
+                cfg = resolve_prison_runtime_config({"auto_scope": invalid, "mod_pick_building_upgrade": True})
+                self.assertEqual(cfg.enabled_modules, frozenset())
+        self.assertEqual(resolve_prison_runtime_config({"auto_scope": "custom"}).enabled_modules, frozenset())
         self.assertEqual(default_cfg.reserve_coins, 15_000_000)
         self.assertEqual(default_cfg.prod_duration_pref, "8h")
         self.assertEqual(default_cfg.raw_worker_mode, "balanced")

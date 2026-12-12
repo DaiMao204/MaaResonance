@@ -17,6 +17,7 @@ from maa.custom_action import CustomAction
 from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_stopping, open_drawer, return_to_lobby
+from maa_resonance.logic.planning.prison_auto_guards import exchange_confirmation_matches, warehouse_coin_unit_price
 from agent.utils.mall_nav import CITY_LANDMARKS_ROI, LOBBY_VISIT_CITY_ROI, read_drawer_uid
 from maa_resonance.logic.daily_routine import (
     DRAWER_CLOSE_POINT,
@@ -24,7 +25,6 @@ from maa_resonance.logic.daily_routine import (
     DRAWER_SCROLL_UP_SWIPE,
     find_drawer_entry_point,
 )
-from maa_resonance.logic.manual_trade import find_account_config
 from maa_resonance.logic.paths import ROOT_PATH
 from maa_resonance.logic.planning import (
     ALL_PRISON_AUTO_MODULES,
@@ -501,6 +501,32 @@ def _unzoom_room_to_overview(
     return False
 
 
+def _known_prison_child(context: Context, prefix: str, frame: Any) -> bool:
+    entries = ocr_roi(context, frame, f"{prefix}Child", (0, 0, 1280, 720))
+    text = "".join(_clean_text(entry.get("text")) for entry in entries if isinstance(entry, dict))
+    return (
+        is_warehouse_screen_entries(entries)
+        or is_exchange_shop_entries(entries)
+        or is_orders_screen_entries(entries)
+        or is_orders_foyer_entries(entries)
+        or any(label in text for label in ("整顿宿舍", "车间导航", "生产车间", "原料车间", "财务中心", "保健室", "当前床位数"))
+    )
+
+
+def _can_return_from_prison(context: Context, prefix: str, frame: Any) -> bool:
+    if frame is None:
+        return False
+    if any(_overview_state(context, frame, prefix)) or _known_prison_child(context, prefix, frame):
+        return True
+    landmarks = ocr_roi(context, frame, f"{prefix}CityLandmarks", CITY_LANDMARKS_ROI)
+    text = "".join(_clean_text(entry.get("text")) for entry in landmarks if isinstance(entry, dict))
+    return any(label in text for label in ("交易所", "铁安局", "市政厅", "桥梁管理中心", "铁盟商会"))
+
+
+def _return_prison_to_lobby(context: Context, prefix: str) -> bool:
+    return return_to_lobby(context, prefix, back_from=_can_return_from_prison)
+
+
 def _navigate_lobby_to_prison(
     context: Context,
     prefix: str,
@@ -508,7 +534,7 @@ def _navigate_lobby_to_prison(
     diag: PrisonDiagnosticRecorder | None = None,
 ) -> tuple[bool, str, dict[str, int], str]:
     """回到大厅打开左抽屉读取 UID/资产，优先点击抽屉「整顿中心」远程直达，失败再回退进城。"""
-    if not return_to_lobby(context, f"{prefix}ToLobby"):
+    if not _return_prison_to_lobby(context, f"{prefix}ToLobby"):
         return False, "unknown", {}, "stopped" if is_stopping(context) else "not_in_lobby"
 
     uid = "unknown"
@@ -517,11 +543,13 @@ def _navigate_lobby_to_prison(
     if img is None:
         return False, uid, drawer_wallet, "stopped"
 
-    drawer_img, drawer_entries = open_drawer(context, f"{prefix}Drawer")
+    drawer_img, drawer_entries = open_drawer(context, f"{prefix}Drawer", back_from=_can_return_from_prison)
     if drawer_img is not None:
         read_uid = read_drawer_uid(context, f"{prefix}Uid", drawer_img)
-        if read_uid:
-            uid = read_uid
+        if not read_uid or not str(read_uid).isascii() or not str(read_uid).isdigit():
+            tap_point(context, f"{prefix}CloseUnverifiedDrawer", DRAWER_CLOSE_POINT)
+            return False, uid, drawer_wallet, "uid_unverified"
+        uid = str(read_uid)
         drawer_wallet = parse_drawer_wallet(drawer_entries)
 
         drawer_prison_pt = _find_drawer_prison_point_with_scroll(context, f"{prefix}DrawerPrison", drawer_entries)
@@ -533,7 +561,7 @@ def _navigate_lobby_to_prison(
                 return False, uid, drawer_wallet, "stopped"
             if entered:
                 return True, uid, drawer_wallet, "ok_drawer"
-            return_to_lobby(context, f"{prefix}DrawerPrisonTimeoutBack")
+            _return_prison_to_lobby(context, f"{prefix}DrawerPrisonTimeoutBack")
             return False, uid, drawer_wallet, "prison_enter_timeout"
 
         tap_point(context, f"{prefix}CloseDrawer", DRAWER_CLOSE_POINT)
@@ -543,9 +571,7 @@ def _navigate_lobby_to_prison(
         if img is None:
             return False, uid, drawer_wallet, "stopped"
     else:
-        _acc_path, acc_data = find_account_config()
-        if isinstance(acc_data, dict) and str(acc_data.get("uid") or "").strip():
-            uid = str(acc_data["uid"]).strip()
+        return False, uid, drawer_wallet, "uid_unverified"
 
     visit_entries = ocr_roi(context, img, f"{prefix}VisitCity", LOBBY_VISIT_CITY_ROI)
     visit_pt: tuple[int, int] | None = None
@@ -579,12 +605,12 @@ def _navigate_lobby_to_prison(
     if aborted:
         return False, uid, drawer_wallet, "stopped"
     if not city_entries:
-        return_to_lobby(context, f"{prefix}CityTimeoutBack")
+        _return_prison_to_lobby(context, f"{prefix}CityTimeoutBack")
         return False, uid, drawer_wallet, "city_load_timeout"
 
     npc_pt = find_city_prison_npc_point(city_entries)
     if npc_pt is None:
-        return_to_lobby(context, f"{prefix}NotYunxiuBack")
+        _return_prison_to_lobby(context, f"{prefix}NotYunxiuBack")
         return False, uid, drawer_wallet, "not_at_yunxiuqiao"
 
     if not tap_point(context, f"{prefix}TapPrisonNpc", npc_pt):
@@ -594,7 +620,7 @@ def _navigate_lobby_to_prison(
     if aborted:
         return False, uid, drawer_wallet, "stopped"
     if not entered:
-        return_to_lobby(context, f"{prefix}PrisonTimeoutBack")
+        _return_prison_to_lobby(context, f"{prefix}PrisonTimeoutBack")
         return False, uid, drawer_wallet, "prison_enter_timeout"
     return True, uid, drawer_wallet, "ok_city"
 
@@ -890,6 +916,16 @@ def _pick_prisoners_with_pagination(
 def _back_to_prison_overview(context: Context, prefix: str) -> bool:
     """从仓库/订单等子界面点返回按钮并等待回到整顿中心总览（兼容双跳门面页、提示弹窗与房间放大态退回）。"""
     for attempt in range(4):
+        frame = safe_screencap(context)
+        if frame is None:
+            return False
+        if not _known_prison_child(context, f"{prefix}BeforeBack{attempt}", frame):
+            overview, zoomed = _overview_state(context, frame, f"{prefix}BeforeBack{attempt}")
+            if overview:
+                return True
+            if zoomed:
+                return _unzoom_room_to_overview(context, f"{prefix}ZoomExit{attempt}", ROOM_UNZOOM_RIGHT_COL_POINT)
+            return False
         if not tap_point(context, f"{prefix}Back{attempt}", PRISON_BACK_POINT):
             return False
 
@@ -923,6 +959,8 @@ def _back_to_prison_overview(context: Context, prefix: str) -> bool:
                 return True
             if is_stopping(context):
                 return False
+        if state_kind is None and last_frame is None:
+            return False
         if state_kind is None and last_frame is not None:
             dismissed, after_dim = _dismiss_prison_tooltip_if_present(
                 context,
@@ -931,7 +969,9 @@ def _back_to_prison_overview(context: Context, prefix: str) -> bool:
             )
             if is_stopping(context):
                 return False
-            if dismissed and after_dim is not None:
+            if not dismissed:
+                return False
+            if after_dim is not None:
                 is_ov, is_zoomed = _overview_state(context, after_dim, f"{prefix}OvPopChk{attempt}")
                 if is_ov:
                     return True
@@ -950,7 +990,9 @@ def _ensure_on_prison_overview(context: Context, prefix: str) -> bool:
         return True
     if is_zoomed and _unzoom_room_to_overview(context, f"{prefix}OvUnzoom", ROOM_UNZOOM_RIGHT_COL_POINT):
         return True
-    return _back_to_prison_overview(context, f"{prefix}OvBack")
+    if _known_prison_child(context, f"{prefix}Ov", frame):
+        return _back_to_prison_overview(context, f"{prefix}OvBack")
+    return False
 
 
 def _merge_scanned_prison_and_wallet(
@@ -1240,6 +1282,12 @@ class _ExecState:
     core_upgrade_cap: int = MAX_CORE_UPGRADES_PER_RUN
     entry_source: str = "unknown"
     diag: PrisonDiagnosticRecorder | None = None
+
+    interrupted_reason: str = ""
+
+    def unverified_spend(self, target: str) -> None:
+        self.interrupted_reason = f"「{target}」确认操作后的结果未核实，已停止后续执行。"
+        self.add_guard_abort("guard", "unverified_spend", target, self.interrupted_reason)
 
     def is_enabled(self, module_key: str) -> bool:
         return str(module_key) in self.enabled_modules
@@ -1917,8 +1965,8 @@ def _exec_ensure_finance_auto_refill(
     prefix: str,
 ) -> None:
     """自动进右翼「财务中心」核对并开启「保证金低于80%自动补满」。"""
-    if snapshot.prison.deposit_auto_refill is True:
-        state.deposit_auto_refill = True
+    if state.reserve_coins > 0:
+        state.add_skipped("do", "finance_auto_refill", "财务中心", "保留额已启用，游戏后续自动补款的金额无法核对。")
         return
 
     fin_pt, _status = _pan_and_find_room(context, f"{prefix}Fin", PRISON_RIGHT_WING_PAN_SWIPE, ("财务中心",))
@@ -2242,6 +2290,11 @@ def _exec_upgrade_core_buildings(
             state.add_skipped("build", action_kind, label, f"总览未找到可升级入口（{locate_status}）。")
             return
 
+        prev_frame = safe_screencap(context)
+        if prev_frame is None:
+            return
+        prev_grid = parse_prison_grid_buildings(ocr_roi(context, prev_frame, f"{prefix}BuildLevelBefore_{bid}", PRISON_OVERVIEW_GRID_ROI))
+        current_level = prev_grid.get("buildings", {}).get(bid)
         if not tap_point(context, f"{prefix}TapRoom_{bid}", room_pt):
             return
 
@@ -2372,9 +2425,9 @@ def _exec_upgrade_core_buildings(
                 break
 
             req_coins = info["required_coins"]
-            req_tickets = int(info["required_tickets"] or 0)
-            if req_coins is None:
-                state.add_guard_abort("guard", "building_cost_guard", label, "未能从建造面板解析所需铁盟币，按 fail-closed 拦截。", frame=build_img)
+            req_tickets = info["required_tickets"]
+            if req_coins is None or req_tickets is None:
+                state.add_guard_abort("guard", "building_cost_guard", label, "未读全建筑所需铁盟币和工票，已跳过建造。", frame=build_img)
                 break
             if not state.can_afford_coins(int(req_coins)):
                 if round_idx == 0:
@@ -2403,6 +2456,9 @@ def _exec_upgrade_core_buildings(
                 break
             after_img = safe_screencap(context)
             latest_after_img = after_img
+            if after_img is None:
+                state.unverified_spend(label)
+                return
             if after_img is not None:
                 pop_entries = ocr_roi(context, after_img, f"{prefix}BuildPop_{bid}{round_suffix}", SHOP_CONFIRM_MODAL_ROI)
                 pop_text = "".join(_clean_text(e.get("text")) for e in pop_entries if isinstance(e, dict))
@@ -2426,6 +2482,16 @@ def _exec_upgrade_core_buildings(
                         state.add_skipped("build", action_kind, label, "点击建造后建造面板仍未关闭，未确认升级成功。")
                     break
 
+            build_evidence = ocr_roi(context, latest_after_img, f"{prefix}BuildResult_{bid}{round_suffix}", ROOM_BUILD_PANEL_ROI)
+            result_text = "".join(_clean_text(e.get("text")) for e in build_evidence)
+            grid = parse_prison_grid_buildings(ocr_roi(context, latest_after_img, f"{prefix}BuildResultGrid_{bid}{round_suffix}", PRISON_OVERVIEW_GRID_ROI))
+            visible_level = grid.get("buildings", {}).get(bid)
+            completed = any(t in result_text for t in ("升级成功", "升级完成", "建造成功", "建造完成"))
+            if not completed and not (current_level is not None and visible_level == current_level + 1):
+                state.unverified_spend(label)
+                return
+            if current_level is not None:
+                current_level += 1
             state.spend_coins(int(req_coins))
             state.spend_tickets(req_tickets)
             state.upgraded_buildings[bid] = state.upgraded_buildings.get(bid, 0) + 1
@@ -2449,13 +2515,13 @@ def _exec_upgrade_core_buildings(
                 _unzoom_room_to_overview(context, f"{prefix}Done_{bid}", unzoom_pt)
 
     for bid, label, aliases, unzoom_pt in core_candidates:
-        if is_stopping(context):
+        if is_stopping(context) or state.interrupted_reason:
             break
         _run_building(bid, label, aliases, unzoom_pt)
 
     research_upgraded = state.upgraded_buildings.get("research_center", 0) > 0
     for bid, label, aliases, unzoom_pt in raw_specs:
-        if is_stopping(context):
+        if is_stopping(context) or state.interrupted_reason:
             break
         if (label in raw_allowed) or (research_upgraded and label in raw_research_blocked):
             _run_building(bid, label, aliases, unzoom_pt)
@@ -2510,7 +2576,7 @@ def _exec_expand_warehouses_coins_only(
             if is_stopping(context) or done_total >= max_total_cap:
                 break
             batch_suffix = "" if batch_idx == 0 else f"_b{batch_idx}"
-            max_by_budget = max(0, (state.live_coins - state.reserve_coins) // 10_000)
+            max_by_budget = max(0, state.live_coins - state.reserve_coins)
             if max_by_budget <= 0:
                 if batch_idx == 0:
                     state.add_skipped("buy", "warehouse_coin_expand", wh_label, f"预算触及底线（{state.reserve_coins:,}），跳过。")
@@ -2555,6 +2621,13 @@ def _exec_expand_warehouses_coins_only(
                 state.add_guard_abort("guard", "warehouse_huashi_guard", wh_label, guard_msg, frame=modal_img)
                 break
 
+            unit_price = warehouse_coin_unit_price(tab_entries)
+            if unit_price is None or unit_price > max_by_budget:
+                tap_point(context, f"{prefix}WhCancelPrice{batch_suffix}", WAREHOUSE_MODAL_CANCEL_POINT)
+                state.add_skipped("buy", "warehouse_coin_expand", wh_label, "无法核实单价或单次扩容已超过可用预算。")
+                _back_to_prison_overview(context, f"{prefix}WhPriceBack")
+                return
+            max_by_budget //= unit_price
             remaining = parse_warehouse_modal_remaining(tab_entries)
             init_qty = parse_warehouse_modal_qty(
                 ocr_roi(context, modal_img, f"{prefix}WhInitQty_{wh_label}{batch_suffix}", WAREHOUSE_MODAL_QTY_ROI)
@@ -2581,10 +2654,8 @@ def _exec_expand_warehouses_coins_only(
                 sleep_with_stop(context, 0.7)
                 break
 
-            used_bulk_control = False
             if target_qty >= remaining and remaining <= remaining_budget_cap and remaining > 1:
                 if tap_point(context, f"{prefix}WhMax_{wh_label}{batch_suffix}", WAREHOUSE_MODAL_MAX_POINT):
-                    used_bulk_control = True
                     sleep_with_stop(context, 0.45)
             elif target_qty <= 3:
                 for plus_idx in range(target_qty - 1):
@@ -2594,7 +2665,6 @@ def _exec_expand_warehouses_coins_only(
                     sleep_with_stop(context, STEP_TAP_DELAY)
             else:
                 slider_x = compute_warehouse_slider_x(target_qty, remaining)
-                used_bulk_control = True
                 if swipe_points(
                     context,
                     f"{prefix}WhSlide_{wh_label}{batch_suffix}",
@@ -2647,7 +2717,7 @@ def _exec_expand_warehouses_coins_only(
                 break
             pre_tabs = ocr_roi(context, pre_ok_img, f"{prefix}WhReChk_{wh_label}{batch_suffix}", WAREHOUSE_MODAL_TABS_ROI)
             safe2, guard_msg2 = verify_warehouse_coins_tab_safe(pre_ok_img, pre_tabs)
-            if not safe2:
+            if not safe2 or warehouse_coin_unit_price(pre_tabs) != unit_price:
                 tap_point(context, f"{prefix}WhCancelGuard2{batch_suffix}", WAREHOUSE_MODAL_CANCEL_POINT)
                 sleep_with_stop(context, 0.7)
                 tap_point(context, f"{prefix}WhExitOverlayGuard2{batch_suffix}", WAREHOUSE_OVERLAY_EXIT_POINT)
@@ -2680,7 +2750,7 @@ def _exec_expand_warehouses_coins_only(
                     )
                     break
                 actual_qty = int(pre_qty[0])
-            elif used_bulk_control and remaining > remaining_budget_cap:
+            else:
                 tap_point(context, f"{prefix}WhCancelUncalibrated{batch_suffix}", WAREHOUSE_MODAL_CANCEL_POINT)
                 sleep_with_stop(context, 0.7)
                 tap_point(context, f"{prefix}WhExitUncalibrated{batch_suffix}", WAREHOUSE_OVERLAY_EXIT_POINT)
@@ -2689,11 +2759,9 @@ def _exec_expand_warehouses_coins_only(
                     "buy",
                     "warehouse_coin_expand",
                     wh_label,
-                    "批量滑块校准未能读取当前次数且预算低于剩余上限，为保底线安全已取消。",
+                    "未读到最终选中数量，无法核对本次扣款，已取消。",
                 )
                 break
-            else:
-                actual_qty = target_qty
 
             if not tap_point(context, f"{prefix}WhConfirm_{wh_label}{batch_suffix}", WAREHOUSE_MODAL_CONFIRM_POINT):
                 break
@@ -2713,11 +2781,17 @@ def _exec_expand_warehouses_coins_only(
                 screencap_fn=safe_screencap,
                 sleep_fn=sleep_with_stop,
             )
-            if not wh_main_ok and not is_stopping(context):
-                tap_point(context, f"{prefix}WhExitOverlayRetry_{wh_label}{batch_suffix}", WAREHOUSE_OVERLAY_EXIT_POINT)
-                sleep_with_stop(context, 0.8)
-            spent = actual_qty * 10_000
-            state.spend_coins(spent)
+            spent = actual_qty * unit_price
+            post_coins = None
+            if wh_main_ok and _wh_back_img is not None:
+                entries = ocr_roi(context, _wh_back_img, f"{prefix}WhPostBalance_{wh_label}{batch_suffix}", WAREHOUSE_TOP_BAR_ROI)
+                post_coins = parse_warehouse_screen(entries, []).get("coins")
+            if post_coins != state.live_coins - spent:
+                if post_coins is not None:
+                    state.live_coins = post_coins
+                state.unverified_spend(wh_label)
+                return
+            state.live_coins = post_coins
             done_total += actual_qty
             state.add_executed(
                 "buy",
@@ -2792,6 +2866,10 @@ def _exec_exchange_rush_recipes(
 
     prev_tickets: int | None = top_vals.get("work_tickets")
     prev_coins: int | None = top_vals.get("coins")
+    if prev_tickets is None or prev_coins is None:
+        state.add_skipped("buy", "exchange_ticket_buy", "兑换商店", "商店当前余额未读全，跳过兑换。")
+        _back_to_prison_overview(context, f"{prefix}UnverifiedShopBalance")
+        return
     attempted_recipes: set[str] = set()
     bought = 0
     failed_modal = False
@@ -2840,14 +2918,20 @@ def _exec_exchange_rush_recipes(
             return False, None
 
         confirm_pt = find_modal_confirm_button_point(pop_entries)
-        if confirm_pt is None:
-            tap_point(context, f"{prefix}ShopCancelNoConfirm_{row_idx}", SHOP_MODAL_CANCEL_POINT)
+        if (
+            confirm_pt is None
+            or not exchange_confirmation_matches(pop_entries, item_label, c_cost, t_cost)
+            or not state.can_afford_coins(c_cost)
+            or state.live_tickets < t_cost
+        ):
+            if "取消" in pop_text:
+                tap_point(context, f"{prefix}ShopCancelNoConfirm_{row_idx}", SHOP_MODAL_CANCEL_POINT)
             sleep_with_stop(context, 0.8)
             state.add_skipped(
                 "buy",
                 "exchange_ticket_buy",
                 item_label,
-                "兑换确认弹窗未识别到底部「确定」按钮，已取消保护。",
+                "未能核实确认按钮、单件商品报价或剩余预算，已跳过兑换。",
             )
             return False, None
 
@@ -2859,6 +2943,7 @@ def _exec_exchange_rush_recipes(
 
         after_pop_img = safe_screencap(context)
         if after_pop_img is None:
+            state.unverified_spend(item_label)
             return False, None
 
         reward_entries = ocr_roi(
@@ -2883,68 +2968,17 @@ def _exec_exchange_rush_recipes(
         )
         post_tix = post_vals.get("work_tickets")
         post_coins = post_vals.get("coins")
-        has_post_reading = (post_tix is not None) or (post_coins is not None)
-
-        confirmed_purchase = False
-        if has_post_reading:
-            tix_dropped = (post_tix is not None) and (prev_tickets is not None) and (post_tix < prev_tickets)
-            coins_dropped = (post_coins is not None) and (prev_coins is not None) and (post_coins < prev_coins)
-            if tix_dropped or coins_dropped:
-                confirmed_purchase = True
-            else:
-                still_pop = ocr_roi(
-                    context,
-                    after_pop_img,
-                    f"{prefix}ShopStuckChk_{row_idx}",
-                    SHOP_CONFIRM_MODAL_ROI,
-                )
-                still_txt = "".join(_clean_text(e.get("text")) for e in still_pop if isinstance(e, dict))
-                if find_modal_confirm_button_point(still_pop) is not None or any(kw in still_txt for kw in ("确认消耗", "取消")):
-                    tap_point(context, f"{prefix}ShopCancelStuck_{row_idx}", SHOP_MODAL_CANCEL_POINT)
-                    sleep_with_stop(context, 0.8)
-                state.add_skipped(
-                    "buy",
-                    "exchange_ticket_buy",
-                    item_label,
-                    "点击确定后余额与工票未变化，未确认兑换成功。",
-                )
-                return False, None
-        else:
-            stuck_entries = ocr_roi(
-                context,
-                after_pop_img,
-                f"{prefix}ShopStuckChk_{row_idx}",
-                SHOP_CONFIRM_MODAL_ROI,
-            )
-            if find_modal_confirm_button_point(stuck_entries) is not None:
-                tap_point(context, f"{prefix}ShopCancelNoTop_{row_idx}", SHOP_MODAL_CANCEL_POINT)
-                sleep_with_stop(context, 0.8)
-                state.add_skipped(
-                    "buy",
-                    "exchange_ticket_buy",
-                    item_label,
-                    "点击确定后弹窗仍未关闭，未确认兑换成功。",
-                )
-                return False, None
-            confirmed_purchase = True
-
-        if not confirmed_purchase:
-            return False, after_pop_img
-
+        coins_match = post_coins is not None and prev_coins is not None and prev_coins - post_coins == c_cost
+        tickets_match = post_tix is not None and prev_tickets is not None and prev_tickets - post_tix == t_cost
         if post_coins is not None:
-            state.live_coins = int(post_coins)
-            prev_coins = int(post_coins)
-        else:
-            state.spend_coins(c_cost)
-            if prev_coins is not None:
-                prev_coins = max(0, prev_coins - c_cost)
+            state.live_coins = prev_coins = int(post_coins)
         if post_tix is not None:
-            state.live_tickets = int(post_tix)
-            prev_tickets = int(post_tix)
-        else:
-            state.spend_tickets(t_cost)
-            if prev_tickets is not None:
-                prev_tickets = max(0, prev_tickets - t_cost)
+            state.live_tickets = prev_tickets = int(post_tix)
+        if not (coins_match and tickets_match):
+            state.unverified_spend(item_label)
+            state.add_skipped("buy", "exchange_ticket_buy", item_label, "点击确定后余额变化未与标价逐项吻合，停止兑换。")
+            return False, None
+
         detail = (
             f"兑换商店道具「{item_label}」（-{t_cost:,}工票）"
             if is_item
@@ -3508,10 +3542,10 @@ def _exec_predeposit_raw_workshops(
                                     if post_img is not None
                                     else None
                                 )
-                                if post_img is not None and (new_bal is None or new_bal > cur_bal):
+                                if new_bal == cur_bal + deposit_coins:
                                     panel_img = post_img
                                     predeposit_mutated = True
-                                    effective_bal = new_bal if new_bal is not None else (cur_bal + deposit_coins)
+                                    effective_bal = new_bal
                                     state.spend_coins(deposit_coins)
                                     state.add_executed(
                                         "do",
@@ -3521,7 +3555,8 @@ def _exec_predeposit_raw_workshops(
                                         coins_delta=-deposit_coins,
                                     )
                                 else:
-                                    state.add_skipped("do", "raw_predeposit", label, "点击确定后存量未增加，未确认预存成功。")
+                                    state.unverified_spend(label)
+                                    return
 
         # 自动配员并启动原料车间采集（若已经在生产中，绝不打断）
         if allow_raw_start and panel_img is not None and not is_stopping(context):
@@ -3674,7 +3709,7 @@ def _exec_predeposit_raw_workshops(
                     if post_status["can_start"] and tap_point(context, f"{prefix}RawStart_{bid}", RAW_PROD_START_POINT):
                         sleep_with_stop(context, POST_CONFIRM_DELAY)
                         started_img = safe_screencap(context)
-                        verified_run = True
+                        verified_run = False
                         if started_img is not None:
                             chk_status = parse_raw_workshop_prod_status(
                                 ocr_roi(context, started_img, f"{prefix}RawAfterAct_{bid}", RAW_PROD_ACTION_ROI),
@@ -3685,8 +3720,7 @@ def _exec_predeposit_raw_workshops(
                                 for e in ocr_roi(context, started_img, f"{prefix}RawBanner_{bid}", (420, 310, 440, 100))
                                 if isinstance(e, dict)
                             )
-                            if not chk_status["running"] and "生产开始" not in banner_txt and chk_status["can_start"]:
-                                verified_run = False
+                            verified_run = chk_status["running"] or "生产开始" in banner_txt
                         if verified_run:
                             state.add_executed(
                                 "do",
@@ -4182,8 +4216,9 @@ def _exec_start_workshop_production(
                             if not m_info["can_upgrade"]:
                                 continue
                             req_c = m_info["required_coins"]
-                            req_t = int(m_info["required_tickets"] or 0)
-                            if req_c is None:
+                            req_t = m_info["required_tickets"]
+                            if req_c is None or req_t is None:
+                                state.add_guard_abort("guard", "ws_machine_cost_guard", f"{ws_label}#槽{slot_idx + 1}", "未读全机台升级所需铁盟币和工票，已跳过升级。", frame=slot_img)
                                 continue
                             if not state.can_afford_coins(int(req_c)) or state.live_tickets < req_t:
                                 break
@@ -4202,13 +4237,19 @@ def _exec_start_workshop_production(
                                     break
                                 c_pt = find_modal_confirm_button_point(pop_entries)
                                 if c_pt is not None:
-                                    tap_point(context, f"{prefix}MachPopOk_{ws_label}_{slot_idx}", c_pt)
-                                    sleep_with_stop(context, POST_CONFIRM_DELAY)
-                                else:
-                                    after_btn = ocr_roi(context, after_m, f"{prefix}MachAfterBtn_{ws_label}_{slot_idx}", WS_EDIT_MACHINE_UPGRADE_ROI)
-                                    re_info = parse_workshop_machine_upgrade_cost([], after_btn)
-                                    if not re_info["can_upgrade"]:
-                                        continue
+                                    if not any(t in pop_txt for t in ("机台升级", "机器升级", "升级机器", "升级缝纫机")):
+                                        state.unverified_spend(ws_label)
+                                        return
+                                    if not tap_point(context, f"{prefix}MachPopOk_{ws_label}_{slot_idx}", c_pt) or not sleep_with_stop(context, POST_CONFIRM_DELAY):
+                                        return
+                                    after_m = safe_screencap(context)
+                            after_entries = [] if after_m is None else ocr_roi(context, after_m, f"{prefix}MachResult_{ws_label}_{slot_idx}", WS_EDIT_MACHINE_COST_ROI)
+                            result_text = "".join(_clean_text(e.get("text")) for e in after_entries)
+                            next_info = parse_workshop_machine_upgrade_cost(after_entries, [])
+                            if not (any(k in result_text for k in ("升级成功", "已满级", "升级完成")) or
+                                    (next_info["required_coins"] is not None and next_info["required_coins"] > req_c)):
+                                state.unverified_spend(ws_label)
+                                return
                             state.spend_coins(int(req_c))
                             state.spend_tickets(req_t)
                             machine_ups += 1
@@ -4915,6 +4956,7 @@ def _execute_safe_auto_actions(
         (state.is_enabled("ws_edit_team") or state.is_enabled("ws_machine_upgrade") or state.is_enabled("ws_start_prod"), "do", "workshop_production", "生产车间编队与排产", lambda: _exec_start_workshop_production(context, state, snapshot, execution_plan, prefix, auto_scope)),
         (state.is_enabled("order_deliver") or state.is_enabled("order_delete_free"), "do", "order_deliver", "黑月订单", _run_orders_stage),
     ]
+    interrupted_reason = ""
     for enabled, category, action_type, target, runner in stages:
         if not enabled:
             if diag is not None:
@@ -4937,8 +4979,14 @@ def _execute_safe_auto_actions(
                 data={"coins": state.live_coins, "tickets": state.live_tickets},
             )
         try:
-            _ensure_on_prison_overview(context, f"{prefix}PreStage_{action_type}")
+            if not _ensure_on_prison_overview(context, f"{prefix}PreStage_{action_type}"):
+                interrupted_reason = f"执行「{target}」前无法确认整顿中心总览，已停止后续操作。"
+                state.add_guard_abort("guard", "overview_lost", target, interrupted_reason)
+                break
             runner()
+            if state.interrupted_reason:
+                interrupted_reason = state.interrupted_reason
+                break
             if diag is not None:
                 elapsed = max(0, int(round((time.monotonic() - stage_t0) * 1000)))
                 diag.record(
@@ -4958,8 +5006,9 @@ def _execute_safe_auto_actions(
                 f"{target}执行异常：{type(exc).__name__}: {exc}",
                 frame=err_frame,
             )
-            if not is_stopping(context):
-                _ensure_on_prison_overview(context, f"{prefix}ErrBack_{action_type}")
+            if is_stopping(context) or not _ensure_on_prison_overview(context, f"{prefix}ErrBack_{action_type}"):
+                interrupted_reason = f"「{target}」异常后未能确认总览。"
+                break
 
     return PrisonRunReceipt(
         mode="execute_safe_auto",
@@ -4969,7 +5018,8 @@ def _execute_safe_auto_actions(
         tickets_before=int(snapshot.prison.work_tickets),
         tickets_after=state.live_tickets,
         huashi_before=int(snapshot.wallet.huashi),
-        huashi_after=state.huashi_baseline,
+        huashi_after=None,
+        interrupted_reason=interrupted_reason,
         executed=state.executed,
         skipped=state.skipped,
         guard_aborts=state.guard_aborts,
@@ -5149,41 +5199,21 @@ class PrisonPlanScanAction(CustomAction):
                     if entered_after:
                         in_prison = True
 
-        if in_prison:
-            entry_source = "already_in_prison"
-            _acc_path, acc_data = find_account_config()
-            if isinstance(acc_data, dict) and str(acc_data.get("uid") or "").strip():
-                uid = str(acc_data["uid"]).strip()
-            diag.set_uid(uid)
-            diag.record("entry", "already_in_prison", "当前画面已位于整顿中心总览")
-            print(f"[PrisonPlan] 检测到已在整顿中心界面，开始扫描（UID={uid}）...", flush=True)
-        else:
-            entered, nav_uid, drawer_wallet, reason = _navigate_lobby_to_prison(context, prefix, diag=diag)
-            if nav_uid and nav_uid != "unknown":
-                uid = nav_uid
-                diag.set_uid(uid)
-            if reason == "stopped" or is_stopping(context):
-                diag.record("entry", "stopped", f"导航过程中收到停止信号（reason={reason}）", level="WARNING")
-                try:
-                    diag.export(ROOT_PATH / "config" / "planning" / "logs")
-                except Exception:
-                    pass
-                return CustomAction.RunResult(success=False)
-            if entered:
-                in_prison = True
-                entered_from_lobby = True
-                entry_source = reason
-                entry_desc = "左侧抽屉「整顿中心」" if reason == "ok_drawer" else "云岫桥基地"
-                diag.record("entry", f"entered_{reason}", f"已从{entry_desc}进入整顿中心", data=drawer_wallet)
-                print(f"[PrisonPlan] 已从{entry_desc}进入整顿中心，开始扫描（UID={uid}）...", flush=True)
-            else:
-                reason_hint = {
-                    "not_at_city": "当前列车未停靠站点",
-                    "not_at_yunxiuqiao": "当前停靠站点不是云岫桥基地",
-                }.get(reason, f"未能进入整顿中心（{reason}）")
-                diag.record("entry", "entry_fallback", reason_hint, level="WARNING")
-                diag.capture_frame("entry_fallback", safe_screencap(context))
-                print(f"[PrisonPlan] {reason_hint}，改用本地已有账号档案生成规划报告（UID={uid}）。", flush=True)
+        started_in_prison = in_prison
+        entered, uid, drawer_wallet, reason = _navigate_lobby_to_prison(context, prefix, diag=diag)
+        if not entered or not uid or not uid.isascii() or not uid.isdigit() or is_stopping(context):
+            message = f"未能核实当前账号并进入整顿中心（{reason}），本次扫描失败。"
+            diag.record("entry", "entry_failed", message, level="WARNING")
+            print(f"[PrisonPlan] {message}", flush=True)
+            diag.capture_frame("entry_failed", safe_screencap(context))
+            diag.export(ROOT_PATH / "config" / "planning" / "logs")
+            _push_complete_focus(context, message)
+            return CustomAction.RunResult(success=False)
+        in_prison = True
+        entered_from_lobby = not started_in_prison
+        entry_source = reason
+        diag.set_uid(uid)
+        diag.record("entry", reason, "已核实当前抽屉 UID 并进入整顿中心", data=drawer_wallet)
 
         top_data: dict[str, Any] = {}
         grid_data: dict[str, Any] = {}
@@ -5198,190 +5228,183 @@ class PrisonPlanScanAction(CustomAction):
         previous_snapshot = load_merged_module_snapshot(
             prison_state_path,
             trade_account_path=account_path,
+            expected_uid=uid,
         )
 
-        if in_prison:
-            overview_img = safe_screencap(context)
-            if overview_img is None:
+        overview_img = safe_screencap(context)
+        if overview_img is None:
+            return CustomAction.RunResult(success=False)
+        diag.capture_frame("scan_overview", overview_img)
+        top_entries = ocr_roi(context, overview_img, f"{prefix}TopBar", PRISON_TOP_BAR_ROI)
+        dock_entries = ocr_roi(context, overview_img, f"{prefix}Dock", PRISON_BOTTOM_DOCK_ROI)
+        if not is_prison_overview_entries(top_entries, dock_entries):
+            diag.record("scan", "overview_lost", "扫描前未确认整顿中心总览。", level="WARNING")
+            diag.export(ROOT_PATH / "config" / "planning" / "logs")
+            return CustomAction.RunResult(success=False)
+        top_data = parse_prison_top_bar(top_entries)
+
+        grid_scans = [
+            parse_prison_grid_buildings(ocr_roi(context, overview_img, f"{prefix}GridCenter", PRISON_OVERVIEW_GRID_ROI))
+        ]
+        for pan_name, start_pt, end_pt in PRISON_PAN_SWIPES:
+            if is_stopping(context):
                 return CustomAction.RunResult(success=False)
-            top_entries = ocr_roi(context, overview_img, f"{prefix}TopBar", PRISON_TOP_BAR_ROI)
-            dock_entries = ocr_roi(context, overview_img, f"{prefix}Dock", PRISON_BOTTOM_DOCK_ROI)
-            top_data = parse_prison_top_bar(top_entries)
+            if not swipe_points(
+                context,
+                f"{prefix}Pan{pan_name}",
+                start_pt,
+                end_pt,
+                duration=420,
+                end_hold=120,
+            ):
+                return CustomAction.RunResult(success=False)
+            if not sleep_with_stop(context, 0.55):
+                return CustomAction.RunResult(success=False)
+            pan_img = safe_screencap(context)
+            if pan_img is None:
+                return CustomAction.RunResult(success=False)
+            pan_entries = ocr_roi(context, pan_img, f"{prefix}Grid{pan_name}", PRISON_OVERVIEW_GRID_ROI)
+            grid_scans.append(parse_prison_grid_buildings(pan_entries))
+        grid_data = merge_prison_grid_scans(grid_scans)
+        diag.record(
+            "scan",
+            "overview_grid",
+            "完成总览四向扫描",
+            data={
+                "top_level": top_data.get("level"),
+                "buildings": grid_data.get("buildings"),
+                "locked_buildings": grid_data.get("locked_buildings"),
+            },
+        )
 
-            grid_scans = [
-                parse_prison_grid_buildings(ocr_roi(context, overview_img, f"{prefix}GridCenter", PRISON_OVERVIEW_GRID_ROI))
-            ]
-            for pan_name, start_pt, end_pt in PRISON_PAN_SWIPES:
-                if is_stopping(context):
-                    return CustomAction.RunResult(success=False)
-                if not swipe_points(
+        if scan_subpages and not is_stopping(context):
+            # 1. 只读进「仓库」查看铁盟币/桦石/工票与双仓容量
+            wh_pt = find_dock_button_point(dock_entries, ("仓库",), PRISON_DOCK_WAREHOUSE_FALLBACK)
+            if tap_point(context, f"{prefix}TapWarehouse", wh_pt):
+                def _check_wh(frame: Any, idx: int) -> bool | None:
+                    entries = ocr_roi(context, frame, f"{prefix}WhChk{idx}", WAREHOUSE_BODY_ROI)
+                    return True if is_warehouse_screen_entries(entries) else None
+
+                wh_img, wh_ok, aborted = poll_screen(
                     context,
-                    f"{prefix}Pan{pan_name}",
-                    start_pt,
-                    end_pt,
-                    duration=420,
-                    end_hold=120,
-                ):
+                    _check_wh,
+                    initial_delay=0.9,
+                    interval=0.45,
+                    max_checks=4,
+                    screencap_fn=safe_screencap,
+                    sleep_fn=sleep_with_stop,
+                )
+                if aborted:
                     return CustomAction.RunResult(success=False)
-                if not sleep_with_stop(context, 0.55):
-                    return CustomAction.RunResult(success=False)
-                pan_img = safe_screencap(context)
-                if pan_img is None:
-                    return CustomAction.RunResult(success=False)
-                pan_entries = ocr_roi(context, pan_img, f"{prefix}Grid{pan_name}", PRISON_OVERVIEW_GRID_ROI)
-                grid_scans.append(parse_prison_grid_buildings(pan_entries))
-            grid_data = merge_prison_grid_scans(grid_scans)
-            diag.record(
-                "scan",
-                "overview_grid",
-                "完成总览四向扫描",
-                data={
-                    "top_level": top_data.get("level"),
-                    "buildings": grid_data.get("buildings"),
-                    "locked_buildings": grid_data.get("locked_buildings"),
-                },
-            )
-
-            if scan_subpages and not is_stopping(context):
-                # 1. 只读进「仓库」查看铁盟币/桦石/工票与双仓容量
-                wh_pt = find_dock_button_point(dock_entries, ("仓库",), PRISON_DOCK_WAREHOUSE_FALLBACK)
-                if tap_point(context, f"{prefix}TapWarehouse", wh_pt):
-                    def _check_wh(frame: Any, idx: int) -> bool | None:
-                        entries = ocr_roi(context, frame, f"{prefix}WhChk{idx}", WAREHOUSE_BODY_ROI)
-                        return True if is_warehouse_screen_entries(entries) else None
-
-                    wh_img, wh_ok, aborted = poll_screen(
-                        context,
-                        _check_wh,
-                        initial_delay=0.9,
-                        interval=0.45,
-                        max_checks=4,
-                        screencap_fn=safe_screencap,
-                        sleep_fn=sleep_with_stop,
-                    )
-                    if aborted:
-                        return CustomAction.RunResult(success=False)
-                    if wh_ok and wh_img is not None:
-                        wh_top = ocr_roi(context, wh_img, f"{prefix}WhTop", WAREHOUSE_TOP_BAR_ROI)
-                        wh_body = ocr_roi(context, wh_img, f"{prefix}WhBody", WAREHOUSE_BODY_ROI)
-                        warehouse_data = parse_warehouse_screen(wh_top, wh_body)
-                        if not _back_to_prison_overview(context, f"{prefix}WhBack"):
-                            if is_stopping(context):
-                                return CustomAction.RunResult(success=False)
-                    elif wh_img is not None and not _is_on_prison_overview(context, wh_img, f"{prefix}WhMiss"):
-                        if not _back_to_prison_overview(context, f"{prefix}WhBack"):
-                            if is_stopping(context):
-                                return CustomAction.RunResult(success=False)
-
-                # 2. 只读进「兑换商店」采集精确工票/铁盟币与研发配方列表
-                if not is_stopping(context):
-                    shop_pre = safe_screencap(context)
-                    if shop_pre is not None and _is_on_prison_overview(context, shop_pre, f"{prefix}ShopPre"):
-                        shop_dock = ocr_roi(context, shop_pre, f"{prefix}DockBeforeShop", PRISON_BOTTOM_DOCK_ROI)
-                        shop_data, scanned_shop_rows = _scan_exchange_shop_overview(context, shop_dock, prefix)
+                if wh_ok and wh_img is not None:
+                    wh_top = ocr_roi(context, wh_img, f"{prefix}WhTop", WAREHOUSE_TOP_BAR_ROI)
+                    wh_body = ocr_roi(context, wh_img, f"{prefix}WhBody", WAREHOUSE_BODY_ROI)
+                    warehouse_data = parse_warehouse_screen(wh_top, wh_body)
+                    if not _back_to_prison_overview(context, f"{prefix}WhBack"):
+                        if is_stopping(context):
+                            return CustomAction.RunResult(success=False)
+                elif wh_img is not None and not _is_on_prison_overview(context, wh_img, f"{prefix}WhMiss"):
+                    if not _back_to_prison_overview(context, f"{prefix}WhBack"):
                         if is_stopping(context):
                             return CustomAction.RunResult(success=False)
 
-                # 3. 刷新底部 Dock 并只读扫描黑月订单（支持两跳门面页与多槽位切卡）
-                if not is_stopping(context):
-                    fresh_overview = safe_screencap(context)
-                    still_overview = (
-                        _is_on_prison_overview(context, fresh_overview, f"{prefix}OrdPre")
-                        if fresh_overview is not None
-                        else False
-                    )
-                    if fresh_overview is not None:
-                        dock_entries = ocr_roi(context, fresh_overview, f"{prefix}DockBeforeOrd", PRISON_BOTTOM_DOCK_ROI)
+            # 2. 只读进「兑换商店」采集精确工票/铁盟币与研发配方列表
+            if not is_stopping(context):
+                shop_pre = safe_screencap(context)
+                if shop_pre is not None and _is_on_prison_overview(context, shop_pre, f"{prefix}ShopPre"):
+                    shop_dock = ocr_roi(context, shop_pre, f"{prefix}DockBeforeShop", PRISON_BOTTOM_DOCK_ROI)
+                    shop_data, scanned_shop_rows = _scan_exchange_shop_overview(context, shop_dock, prefix)
+                    if is_stopping(context):
+                        return CustomAction.RunResult(success=False)
 
-                    if not still_overview:
-                        print("[PrisonPlan] 未确认处于整顿中心总览界面，跳过黑月订单只读扫描。", flush=True)
-                    else:
-                        ord_img, ord_ok, legacy_direct, aborted = _enter_daily_orders_screen(context, dock_entries, prefix)
-                        if aborted:
-                            return CustomAction.RunResult(success=False)
-                        if ord_ok and ord_img is not None:
-                            slot_cards = [] if legacy_direct else _scan_daily_orders_slots(context, ord_img, prefix)
-                            if slot_cards:
-                                for _idx, _pt, card in slot_cards:
-                                    scanned_orders.append(
-                                        PrisonOrder(
-                                            item_name=card["item_name"],
-                                            quantity=card["quantity"],
-                                            order_type="daily",
-                                            stock_owned=card["stock_owned"],
-                                        )
+            # 3. 刷新底部 Dock 并只读扫描黑月订单（支持两跳门面页与多槽位切卡）
+            if not is_stopping(context):
+                fresh_overview = safe_screencap(context)
+                still_overview = (
+                    _is_on_prison_overview(context, fresh_overview, f"{prefix}OrdPre")
+                    if fresh_overview is not None
+                    else False
+                )
+                if fresh_overview is not None:
+                    dock_entries = ocr_roi(context, fresh_overview, f"{prefix}DockBeforeOrd", PRISON_BOTTOM_DOCK_ROI)
+
+                if not still_overview:
+                    print("[PrisonPlan] 未确认处于整顿中心总览界面，跳过黑月订单只读扫描。", flush=True)
+                else:
+                    ord_img, ord_ok, legacy_direct, aborted = _enter_daily_orders_screen(context, dock_entries, prefix)
+                    if aborted:
+                        return CustomAction.RunResult(success=False)
+                    if ord_ok and ord_img is not None:
+                        slot_cards = [] if legacy_direct else _scan_daily_orders_slots(context, ord_img, prefix)
+                        if slot_cards:
+                            for _idx, _pt, card in slot_cards:
+                                scanned_orders.append(
+                                    PrisonOrder(
+                                        item_name=card["item_name"],
+                                        quantity=card["quantity"],
+                                        order_type="daily",
+                                        stock_owned=card["stock_owned"],
                                     )
-                            else:
-                                ord_hdr = ocr_roi(context, ord_img, f"{prefix}OrdHdr", ORDERS_HEADER_ROI)
-                                ord_body = ocr_roi(context, ord_img, f"{prefix}OrdBody", ORDERS_BODY_ROI)
-                                scanned_orders.extend(parse_orders_screen(ord_hdr, ord_body, order_type="daily"))
+                                )
+                        else:
+                            ord_hdr = ocr_roi(context, ord_img, f"{prefix}OrdHdr", ORDERS_HEADER_ROI)
+                            ord_body = ocr_roi(context, ord_img, f"{prefix}OrdBody", ORDERS_BODY_ROI)
+                            scanned_orders.extend(parse_orders_screen(ord_hdr, ord_body, order_type="daily"))
 
-                                cur_level = int(top_data.get("level") or previous_snapshot.prison.level or 0)
-                                weekly_pt = find_weekly_orders_tab_point(ord_hdr) if cur_level >= 20 else None
-                                if weekly_pt is not None and tap_point(context, f"{prefix}TapWeeklyTab", weekly_pt):
-                                    if sleep_with_stop(context, 0.7):
-                                        w_img = safe_screencap(context)
-                                        if w_img is not None:
-                                            w_hdr = ocr_roi(context, w_img, f"{prefix}OrdWkHdr", ORDERS_HEADER_ROI)
-                                            w_body = ocr_roi(context, w_img, f"{prefix}OrdWkBody", ORDERS_BODY_ROI)
-                                            scanned_orders.extend(
-                                                parse_orders_screen(w_hdr, w_body, order_type="weekly")
-                                            )
-                            orders_scanned = True
-                            _back_to_prison_overview(context, f"{prefix}OrdBack")
-                        elif ord_img is not None and not _is_on_prison_overview(context, ord_img, f"{prefix}OrdMiss"):
-                            _back_to_prison_overview(context, f"{prefix}OrdBack")
+                            cur_level = int(top_data.get("level") or previous_snapshot.prison.level or 0)
+                            weekly_pt = find_weekly_orders_tab_point(ord_hdr) if cur_level >= 20 else None
+                            if weekly_pt is not None and tap_point(context, f"{prefix}TapWeeklyTab", weekly_pt):
+                                if sleep_with_stop(context, 0.7):
+                                    w_img = safe_screencap(context)
+                                    if w_img is not None:
+                                        w_hdr = ocr_roi(context, w_img, f"{prefix}OrdWkHdr", ORDERS_HEADER_ROI)
+                                        w_body = ocr_roi(context, w_img, f"{prefix}OrdWkBody", ORDERS_BODY_ROI)
+                                        scanned_orders.extend(
+                                            parse_orders_screen(w_hdr, w_body, order_type="weekly")
+                                        )
+                        orders_scanned = True
+                        _back_to_prison_overview(context, f"{prefix}OrdBack")
+                    elif ord_img is not None and not _is_on_prison_overview(context, ord_img, f"{prefix}OrdMiss"):
+                        _back_to_prison_overview(context, f"{prefix}OrdBack")
 
-                diag.record(
-                    "scan",
-                    "subpages_done",
-                    "完成子页面只读扫描",
-                    data={
-                        "warehouse_raw_used": warehouse_data.get("raw_warehouse_used"),
-                        "warehouse_fin_used": warehouse_data.get("finished_warehouse_used"),
-                        "shop_tickets": shop_data.get("work_tickets"),
-                        "shop_row_count": len(scanned_shop_rows),
-                        "orders_scanned": orders_scanned,
-                        "order_count": len(scanned_orders),
-                    },
-                )
-
-        if in_prison:
-            merged_wallet, merged_prison = _merge_scanned_prison_and_wallet(
-                previous_snapshot,
-                uid=uid,
-                top_data=top_data,
-                grid_data=grid_data,
-                warehouse_data=warehouse_data,
-                orders_scanned=orders_scanned,
-                scanned_orders=scanned_orders,
-                drawer_wallet=drawer_wallet,
-                shop_data=shop_data,
+            diag.record(
+                "scan",
+                "subpages_done",
+                "完成子页面只读扫描",
+                data={
+                    "warehouse_raw_used": warehouse_data.get("raw_warehouse_used"),
+                    "warehouse_fin_used": warehouse_data.get("finished_warehouse_used"),
+                    "shop_tickets": shop_data.get("work_tickets"),
+                    "shop_row_count": len(scanned_shop_rows),
+                    "orders_scanned": orders_scanned,
+                    "order_count": len(scanned_orders),
+                },
             )
-            save_account_snapshot_sections(
-                prison_state_path,
-                uid=uid,
-                wallet=merged_wallet,
-                prison=merged_prison,
-            )
-            snapshot = load_merged_module_snapshot(
-                prison_state_path,
-                trade_account_path=account_path,
-            )
-        else:
-            snapshot = previous_snapshot
-            if uid != "unknown" and snapshot.uid == "unknown":
-                snapshot = snapshot.model_copy(update={"uid": uid})
-            wallet_updates = {
-                key: int(drawer_wallet[key])
-                for key in ("coins", "huashi", "clarity_estimate")
-                if drawer_wallet.get(key) is not None
-            }
-            if wallet_updates:
-                snapshot = snapshot.model_copy(
-                    update={"wallet": snapshot.wallet.model_copy(update=wallet_updates)}
-                )
 
+        if is_stopping(context):
+            return CustomAction.RunResult(success=False)
+        merged_wallet, merged_prison = _merge_scanned_prison_and_wallet(
+            previous_snapshot,
+            uid=uid,
+            top_data=top_data,
+            grid_data=grid_data,
+            warehouse_data=warehouse_data,
+            orders_scanned=orders_scanned,
+            scanned_orders=scanned_orders,
+            drawer_wallet=drawer_wallet,
+            shop_data=shop_data,
+        )
+        save_account_snapshot_sections(
+            prison_state_path,
+            uid=uid,
+            wallet=merged_wallet,
+            prison=merged_prison,
+        )
+        snapshot = load_merged_module_snapshot(
+            prison_state_path,
+            trade_account_path=account_path,
+            expected_uid=uid,
+        )
         diag.set_uid(snapshot.uid)
         prison_options = PrisonPlanOptions(
             reserve_coins=reserve_coins,
@@ -5403,20 +5426,26 @@ class PrisonPlanScanAction(CustomAction):
             },
         )
 
+        fresh_assets = {}
+        for source in (drawer_wallet, top_data, warehouse_data, shop_data):
+            for key in ("coins", "huashi", "work_tickets"):
+                if source.get(key) is not None:
+                    fresh_assets[key] = int(source[key])
         run_receipt = PrisonRunReceipt(
-            mode="plan_only",
-            scope=auto_scope,
-            coins_before=int(snapshot.wallet.coins),
-            coins_after=int(snapshot.wallet.coins),
-            tickets_before=int(snapshot.prison.work_tickets),
-            tickets_after=int(snapshot.prison.work_tickets),
-            huashi_before=int(snapshot.wallet.huashi),
-            huashi_after=int(snapshot.wallet.huashi),
+            mode="plan_only", scope=auto_scope,
+            coins_before=fresh_assets.get("coins"), coins_after=fresh_assets.get("coins"),
+            tickets_before=fresh_assets.get("work_tickets"), tickets_after=fresh_assets.get("work_tickets"),
+            huashi_before=fresh_assets.get("huashi"), huashi_after=fresh_assets.get("huashi"),
         )
-        if exec_mode == "execute_safe_auto" and in_prison and not is_stopping(context):
+        if exec_mode == "execute_safe_auto" and not is_stopping(context):
+            # Historical data remains available to the planner. Spending uses this scan only.
+            live_snapshot = snapshot.model_copy(update={
+                "wallet": snapshot.wallet.model_copy(update={"coins": fresh_assets.get("coins", 0), "huashi": fresh_assets.get("huashi", 0)}),
+                "prison": snapshot.prison.model_copy(update={"work_tickets": fresh_assets.get("work_tickets", 0)}),
+            })
             run_receipt = _execute_safe_auto_actions(
                 context,
-                snapshot=snapshot,
+                snapshot=live_snapshot,
                 prison_report=prison_report,
                 execution_plan=execution_plan,
                 auto_scope=auto_scope,
@@ -5428,6 +5457,14 @@ class PrisonPlanScanAction(CustomAction):
                 entry_source=entry_source,
                 diag=diag,
             )
+            receipt_updates = {}
+            for key, asset in (("coins", "coins"), ("tickets", "work_tickets"), ("huashi", "huashi")):
+                if asset not in fresh_assets:
+                    receipt_updates[f"{key}_before"] = None
+                    receipt_updates[f"{key}_after"] = None
+            if any(outcome.action_type == "unverified_spend" for outcome in run_receipt.guard_aborts):
+                receipt_updates.update(coins_after=None, tickets_after=None)
+            run_receipt = run_receipt.model_copy(update=receipt_updates)
             diag.record(
                 "exec",
                 "exec_complete",
@@ -5448,9 +5485,11 @@ class PrisonPlanScanAction(CustomAction):
                 or run_receipt.deposit_auto_refill_verified is True
             ):
                 post_wallet = snapshot.wallet.model_dump(mode="python")
-                post_wallet["coins"] = int(run_receipt.coins_after)
+                if run_receipt.coins_after is not None and run_receipt.coins_after != run_receipt.coins_before:
+                    post_wallet["coins"] = int(run_receipt.coins_after)
                 post_prison = snapshot.prison.model_dump(mode="python")
-                post_prison["work_tickets"] = int(run_receipt.tickets_after)
+                if run_receipt.tickets_after is not None and run_receipt.tickets_after != run_receipt.tickets_before:
+                    post_prison["work_tickets"] = int(run_receipt.tickets_after)
                 if run_receipt.deposit_auto_refill_verified is True:
                     post_prison["deposit_auto_refill"] = True
                 if run_receipt.upgraded_buildings:
@@ -5467,6 +5506,7 @@ class PrisonPlanScanAction(CustomAction):
                 snapshot = load_merged_module_snapshot(
                     prison_state_path,
                     trade_account_path=account_path,
+                    expected_uid=uid,
                 )
                 prison_report = plan_prison(snapshot, prison_options)
                 execution_plan = build_prison_execution_plan(snapshot, prison_report, prison_options)
@@ -5542,12 +5582,14 @@ class PrisonPlanScanAction(CustomAction):
         )
         for line in summary_lines:
             print(line, flush=True)
+        if run_receipt.interrupted_reason:
+            summary_lines.append(run_receipt.interrupted_reason)
         _push_complete_focus(context, "\n".join(summary_lines))
 
         if entered_from_lobby and not is_stopping(context):
-            return_to_lobby(context, f"{prefix}FinishLobby")
+            _return_prison_to_lobby(context, f"{prefix}FinishLobby")
 
         if auto_open_report and not is_stopping(context):
             _open_report_in_browser(html_path)
 
-        return CustomAction.RunResult(success=not is_stopping(context))
+        return CustomAction.RunResult(success=not is_stopping(context) and not run_receipt.interrupted_reason)

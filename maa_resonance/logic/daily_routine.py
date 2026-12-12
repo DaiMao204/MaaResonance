@@ -1035,31 +1035,97 @@ def find_generic_checkin_claim_point(entries: list[dict[str, Any]]) -> tuple[int
     return None
 
 
-def parse_drawer_uid(entries: list[dict[str, Any]]) -> str:
-    """Extract 6-14 digit account UID from the open drawer's top-left UID OCR entries."""
-    cleaned_items: list[tuple[int, int, str]] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        cleaned = _clean(entry.get("text")).translate(_DIGIT_CONFUSIONS).upper()
-        if not cleaned:
-            continue
-        m = re.search(r"UID[:：]?(\d{6,14})", cleaned)
-        if m:
-            return m.group(1)
-        if re.fullmatch(r"\d{6,14}", cleaned):
-            return cleaned
-        center = _entry_center(entry)
-        cx, cy = center if center is not None else (0, 0)
-        cleaned_items.append((cy, cx, cleaned))
+def _drawer_boxes_touch(left, right) -> bool:
+    if left is None or right is None:
+        return False
+    x, y, w, h = left
+    rx, ry, rw, rh = right
+    overlap = min(y + h, ry + rh) - max(y, ry)
+    return (rx > x and -min(w, h) < rx - (x + w) <= h
+            and overlap > 0 and 2 * overlap >= min(h, rh))
 
-    cleaned_items.sort(key=lambda item: (item[0] // 20, item[1]))
-    joined = "".join(item[2] for item in cleaned_items)
-    m = re.search(r"UID[:：]?(\d{6,14})", joined)
-    if m:
-        return m.group(1)
-    digits_m = re.search(r"(\d{6,14})", joined)
-    return digits_m.group(1) if digits_m else ""
+
+def _drawer_label_prefix_present(tokens, box, suffix: str) -> bool:
+    # If the suffix already includes the I, only a U is missing. For D:
+    # accept a whole UI prefix or separate U and I boxes on the same line.
+    direct = {"U"} if len(suffix) == 2 else {"U", "UI", "U1", "UL", "U|"}
+    for word, left in tokens:
+        if not _drawer_boxes_touch(left, box):
+            continue
+        if word.upper() in direct:
+            return True
+        if len(suffix) == 1 and word.upper() in {"I", "1", "L", "|"}:
+            if any(p.upper() == "U" and _drawer_boxes_touch(b, left) for p, b in tokens):
+                return True
+    return False
+
+
+def parse_drawer_uid(entries: list[dict[str, Any]]) -> str:
+    """Prefer one explicitly labeled UID, or a single unambiguous numeric box."""
+    labeled = set()
+    label_boxes = []
+    colon_values = []
+    numbers = []
+    tokens = {(str(entry.get("text") or "").strip(), _entry_box(entry))
+              for entry in entries if isinstance(entry, dict)}
+    for text, box in tokens:
+        if re.match(r"^[0０O]\s*[:：]", text, re.I):
+            return ""
+        # Normalize OCR digit confusions only after separating the label.
+        label = re.search(r"(?<![A-Z0-9])U[I1l|]?D\s*[:：]?\s*", text, re.I)
+        if not label:
+            # The label can itself span several OCR boxes (UI + D: or U + ID:).
+            suffix = re.match(r"([I1l|]?D)\s*[:：]?\s*(?=[0-9OIl|]|$)", text, re.I)
+            if suffix:
+                if not _drawer_label_prefix_present(tokens, box, suffix.group(1)):
+                    return ""
+                label = suffix
+        value = text[label.end():] if label else text
+        colon_prefix = not label and text.startswith((":", "：")) and len(text) > 1
+        if colon_prefix:
+            value = text[1:].strip()
+        if label and not value:
+            label_boxes.append(box)
+            continue
+        digits = value.translate(_DIGIT_CONFUSIONS)
+        if not re.fullmatch(r"[0-9]+", digits) or not re.search(r"[0-9]", value):
+            if label or colon_prefix:
+                return ""
+            continue
+        if label or colon_prefix:
+            if not 6 <= len(digits) <= 14:
+                return ""
+            if colon_prefix:
+                colon_values.append((digits, box))
+            else:
+                labeled.add((digits, box))
+        else:
+            numbers.append((digits, box))
+
+    bare = {(digits, box) for digits, box in numbers if 6 <= len(digits) <= 14}
+    for digits, box in colon_values:
+        if not any(b is None or box is None or _drawer_boxes_touch(b, box) for b in label_boxes):
+            return ""
+        labeled.add((digits, box))
+    for label_box in label_boxes:
+        if label_box is None:
+            labeled.update(bare)
+            continue
+        labeled.update((digits, box) for digits, box in bare if _drawer_boxes_touch(label_box, box))
+    selected = labeled if labeled or label_boxes else bare
+    # A second touching digit fragment may continue an otherwise valid-looking
+    # UID. Never return just its first or last 6-14 digits.
+    for digits, box in selected:
+        for other, other_box in numbers:
+            if (digits, box) == (other, other_box):
+                continue
+            if len(other) >= 6 and (len(digits) + len(other) > 14 or box is None or other_box is None):
+                continue
+            if (box is None or other_box is None or _drawer_boxes_touch(box, other_box)
+                    or _drawer_boxes_touch(other_box, box)):
+                return ""
+    candidates = {digits for digits, _ in selected}
+    return next(iter(candidates)) if len(candidates) == 1 else ""
 
 
 def is_mall_top_bar_entries(entries: list[dict[str, Any]]) -> bool:

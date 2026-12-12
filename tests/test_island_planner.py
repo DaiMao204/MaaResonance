@@ -54,6 +54,7 @@ class IslandPlannerTest(unittest.TestCase):
             island=IslandSnapshot(
                 level=14,
                 unlocked_islands=1,
+                unlocked_islands_verified=True,
                 cabin_level=3,
                 trash_station_level=4,
                 stability_current=35,
@@ -80,6 +81,7 @@ class IslandPlannerTest(unittest.TestCase):
             island=IslandSnapshot(
                 level=35,
                 unlocked_islands=6,
+                unlocked_islands_verified=True,
                 cabin_level=6,
                 stability_current=200,
                 stability_max=200,

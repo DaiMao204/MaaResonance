@@ -11,6 +11,7 @@ import time
 from typing import Any, Mapping, Sequence
 import zipfile
 
+from maa_resonance.logic.planning.prison_executor import format_receipt_asset
 from maa_resonance.logic.planning.diagnostics_common import (
     DEFAULT_MAX_DIAG_FILES,
     MAX_DIAG_SCREENSHOTS,
@@ -96,8 +97,8 @@ class PrisonRuntimeConfig:
     """整顿中心任务的解析后运行时配置（支持预设范围与 14 项细粒度模块开关）。"""
 
     exec_mode: str = "plan_only"
-    auto_scope: str = "full_safe"
-    enabled_modules: frozenset[str] = field(default_factory=lambda: frozenset(ALL_PRISON_AUTO_MODULES))
+    auto_scope: str = "orders_and_prod"
+    enabled_modules: frozenset[str] = field(default_factory=lambda: PRISON_SCOPE_PRESETS["orders_and_prod"])
     reserve_coins: int = 15_000_000
     scan_subpages: bool = True
     allow_huashi_motors: bool = False
@@ -139,12 +140,12 @@ def resolve_prison_runtime_config(params: Mapping[str, Any] | None) -> PrisonRun
     raw_mode = str(raw.get("exec_mode") or "plan_only").strip()
     exec_mode = "execute_safe_auto" if raw_mode == "execute_safe_auto" else "plan_only"
 
-    raw_scope = str(raw.get("auto_scope") or "full_safe").strip()
-    auto_scope = raw_scope if raw_scope in (*PRISON_SCOPE_PRESETS.keys(), "custom") else "full_safe"
+    raw_scope = str(raw.get("auto_scope", "orders_and_prod")).strip()
+    auto_scope = raw_scope if raw_scope in PRISON_SCOPE_PRESETS else "custom"
 
     if auto_scope in PRISON_SCOPE_PRESETS:
         enabled_modules = PRISON_SCOPE_PRESETS[auto_scope]
-    else:
+    elif raw_scope == "custom":
         picked = frozenset(
             key
             for key in ALL_PRISON_AUTO_MODULES
@@ -162,7 +163,9 @@ def resolve_prison_runtime_config(params: Mapping[str, Any] | None) -> PrisonRun
                 if str(item).strip() in ALL_PRISON_AUTO_MODULES
             )
         else:
-            enabled_modules = PRISON_SCOPE_PRESETS["full_safe"]
+            enabled_modules = frozenset()
+    else:
+        enabled_modules = frozenset()
 
     base_reserve = _safe_int(raw.get("reserve_coins"), 15_000_000, minimum=0)
     if _safe_bool(raw.get("use_custom_reserve_coins"), False):
@@ -355,9 +358,9 @@ class PrisonDiagnosticRecorder:
                 f"- 执行统计：完成 `{len(executed)}` 项 / 跳过 `{len(skipped)}` 项 / 护栏拦截 `{len(aborts)}` 项"
             )
             receipt_lines.append(
-                f"- 资产变化：铁盟币 `{getattr(run_receipt, 'coins_before', 0):,}` -> `{getattr(run_receipt, 'coins_after', 0):,}` | "
-                f"工票 `{getattr(run_receipt, 'tickets_before', 0):,}` -> `{getattr(run_receipt, 'tickets_after', 0):,}` | "
-                f"桦石 `{getattr(run_receipt, 'huashi_before', 0):,}` -> `{getattr(run_receipt, 'huashi_after', 0):,}`"
+                f"- 资产变化：铁盟币 `{format_receipt_asset(run_receipt.coins_before)}` -> `{format_receipt_asset(run_receipt.coins_after)}` | "
+                f"工票 `{format_receipt_asset(run_receipt.tickets_before)}` -> `{format_receipt_asset(run_receipt.tickets_after)}` | "
+                f"桦石 `{format_receipt_asset(run_receipt.huashi_before)}` -> `{format_receipt_asset(run_receipt.huashi_after)}`"
             )
             for item in aborts:
                 detail = sanitize_text_for_export(getattr(item, "detail", ""), root_path=self.root_path, raw_uid=self.raw_uid)

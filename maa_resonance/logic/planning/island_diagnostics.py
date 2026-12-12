@@ -115,19 +115,19 @@ def resolve_island_runtime_config(params: Mapping[str, Any] | None) -> IslandRun
     raw_mode = str(raw.get("exec_mode") or "plan_only").strip()
     exec_mode = "execute_safe_auto" if raw_mode == "execute_safe_auto" else "plan_only"
 
-    raw_scope = str(raw.get("auto_scope") or "daily_fast").strip()
-    auto_scope = raw_scope if raw_scope in (*ISLAND_SCOPE_PRESETS.keys(), "custom") else "daily_fast"
+    auto_scope = str(raw.get("auto_scope", "daily_fast")).strip()
 
     if auto_scope in ISLAND_SCOPE_PRESETS:
         enabled_modules = ISLAND_SCOPE_PRESETS[auto_scope]
-    else:
+    elif auto_scope == "custom":
         picked = frozenset(
             key
             for key in ALL_ISLAND_AUTO_MODULES
             if _safe_bool(raw.get(f"mod_pick_{key}"), False)
         )
         ui_configured = _safe_bool(raw.get("modules_ui_configured"), False)
-        if ui_configured or picked:
+        has_switches = any(f"mod_pick_{key}" in raw for key in ALL_ISLAND_AUTO_MODULES)
+        if ui_configured or has_switches:
             enabled_modules = picked
         elif isinstance(raw.get("enabled_modules"), (list, tuple, set, frozenset)):
             enabled_modules = frozenset(
@@ -136,7 +136,10 @@ def resolve_island_runtime_config(params: Mapping[str, Any] | None) -> IslandRun
                 if str(item).strip() in ALL_ISLAND_AUTO_MODULES
             )
         else:
-            enabled_modules = ISLAND_SCOPE_PRESETS["daily_fast"]
+            enabled_modules = frozenset()
+    else:
+        auto_scope = "unknown"
+        enabled_modules = frozenset()
 
     base_reserve = _safe_int(raw.get("reserve_coins"), 15_000_000, minimum=0)
     if _safe_bool(raw.get("use_custom_reserve_coins"), False):

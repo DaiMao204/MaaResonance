@@ -2,9 +2,9 @@
     "task": [
         {
             "name": "PrisonPlanScan",
-            "label": "整顿中心（监狱）自动（实验型）",
+            "label": "整顿中心经营（实验性）",
             "entry": "PrisonPlanStart",
-            "description": "整顿中心（监狱）专属自动管家（支持在任意城市通过左侧抽屉远程进入，也可接入一键自动日常）：先扫描整顿等级、建筑、双仓、商店工票与黑月订单，再按执行模式与 14 项细粒度模块开关安全处理「做什么 / 买什么 / 造什么」。全程受零桦石像素+OCR双护栏、可自定义铁盟币底线与 1/6/16/26/36/46 阶梯锁保护，并自动导出脱敏排错压缩包至 config/planning/logs/ 方便提交 Issue。",
+            "description": "默认读取当前账号的整顿等级、建筑、双仓、兑换商店与黑月订单，生成规划报告。可从大厅抽屉远程进入，也可接入一键日常。启用自动执行后可选择经营模块并设置铁盟币保留额，报告会标明未能核实的资产变化。",
             "group": [
                 "daily",
                 "account"
@@ -33,12 +33,12 @@
         "PrisonPlanExecMode": {
             "type": "select",
             "label": "执行模式",
-            "description": "默认在像素与金额双护栏下自动执行安全的黑月交单、研发/电力升级、左侧铁盟币扩仓、工票配方、原料预存与车间排产；可随时切回「仅只读扫描与规划」（切换后自动折叠下方执行细节项）。自动执行全程绝对不花桦石。",
-            "default_case": "ExecuteSafeAuto",
+            "description": "默认只读扫描并生成规划报告。选择自动执行后，将按所选范围交单、升级、扩仓、兑换配方或排产。",
+            "default_case": "PlanOnly",
             "cases": [
                 {
                     "name": "ExecuteSafeAuto",
-                    "label": "自动执行安全项（零桦石/保底线/阶梯护栏，推荐）",
+                    "label": "自动执行所选经营项目",
                     "option": [
                         "PrisonPlanAutoScope",
                         "PrisonPlanProdDuration",
@@ -71,7 +71,7 @@
             "type": "select",
             "label": "自动执行范围",
             "description": "当执行模式为「自动执行安全项」时生效；选择「自定义勾选子模块」可单独开关 14 项具体自动化动作。",
-            "default_case": "FullSafe",
+            "default_case": "OrdersAndProdOnly",
             "cases": [
                 {
                     "name": "FullSafe",

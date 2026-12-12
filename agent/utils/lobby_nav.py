@@ -1,6 +1,7 @@
 """Shared Lobby, Drawer, and Reward Popup navigation helpers."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from maa.context import Context
@@ -79,14 +80,20 @@ def is_drawer(context: Context, prefix: str, image: Any) -> tuple[bool, list[dic
     return is_drawer_entries(combined), combined
 
 
+def can_tap_lobby(context: Context, prefix: str) -> bool:
+    frame = safe_screencap(context)
+    return frame is not None and not is_drawer(context, prefix, frame)[0] and is_lobby(context, prefix, frame)
+
+
 def return_to_lobby(
     context: Context,
     prefix: str,
     max_steps: int = 6,
     *,
     dismiss_point: tuple[int, int] = REWARD_POPUP_DISMISS_POINT,
+    back_from: Callable[[Context, str, Any], bool] | None = None,
 ) -> bool:
-    """Navigate back to the train lobby from any subpage/drawer/modal."""
+    """Return to the lobby, optionally requiring a recognized page for Home or Back."""
     last_action: str | None = None
     for step in range(max_steps):
         img = safe_screencap(context)
@@ -127,6 +134,8 @@ def return_to_lobby(
                 return False
             continue
 
+        if back_from is not None and not back_from(context, f"{prefix}BackCheck{step}", img):
+            return False
         use_home = is_top_home_button_visible(img) and last_action != "home"
         tap_pt = TOP_HOME_POINT if use_home else TOP_BACK_POINT
         last_action = "home" if use_home else "back"
@@ -157,7 +166,7 @@ def _settle_drawer(
             return None, []
         next_img = safe_screencap(context)
         if next_img is None:
-            return img, entries
+            return None, []
         moved = images_differ_in_roi(img, next_img, DRAWER_GRID_ROI, threshold=4.0)
         ever_moved = ever_moved or moved
         img = next_img
@@ -167,10 +176,13 @@ def _settle_drawer(
         drawer_open, fresh_entries = is_drawer(context, f"{prefix}Settled", img)
         if drawer_open:
             return img, fresh_entries
+        return None, []
     return img, entries
 
 
-def open_drawer(context: Context, prefix: str) -> tuple[Any | None, list[dict[str, Any]]]:
+def open_drawer(
+    context: Context, prefix: str, *, back_from: Callable[[Context, str, Any], bool] | None = None,
+) -> tuple[Any | None, list[dict[str, Any]]]:
     """Ensure the left navigation drawer is open and return ``(image, entries)``."""
     img = safe_screencap(context)
     if img is None:
@@ -180,11 +192,13 @@ def open_drawer(context: Context, prefix: str) -> tuple[Any | None, list[dict[st
     if drawer_open:
         return _settle_drawer(context, f"{prefix}Init", img, entries)
 
-    if not return_to_lobby(context, f"{prefix}ToLobby"):
-        if is_stopping(context):
+    if not return_to_lobby(context, f"{prefix}ToLobby", back_from=back_from):
+        if back_from is not None or is_stopping(context):
             return None, []
 
     for attempt in range(2):
+        if back_from is not None and not can_tap_lobby(context, f"{prefix}BeforeAvatar{attempt}"):
+            return None, []
         if not tap_point(context, f"{prefix}OpenDrawer{attempt}", LOBBY_AVATAR_POINT):
             return None, []
 

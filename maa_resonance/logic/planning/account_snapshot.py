@@ -117,6 +117,7 @@ class IslandSnapshot(BaseModel):
     exp: int = 0
     exp_next: int = 0
     unlocked_islands: int = 1
+    unlocked_islands_verified: bool = False
     cabin_level: int = 0
     trash_station_level: int = 1
     stability_current: int = 0
@@ -279,30 +280,39 @@ def load_account_snapshot(path: str | Path) -> AccountSnapshot:
     return snapshot_from_account_payload(payload if isinstance(payload, dict) else {})
 
 
+def _read_account_sections(path: str | Path, expected_uid: str | None) -> dict[str, Any]:
+    try:
+        with Path(path).open(encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("账号快照格式错误，已停止本次读写。")
+    stored_uid = str(data.get("uid") or "").strip()
+    if expected_uid and stored_uid and stored_uid != str(expected_uid).strip():
+        raise ValueError("账号快照 UID 与本轮识别结果不同，已停止本次读写。")
+    return data
+
+
 def load_merged_module_snapshot(
     module_path: str | Path,
     *,
     trade_account_path: str | Path | None = None,
+    expected_uid: str | None = None,
 ) -> AccountSnapshot:
     """只读合并跑商账号档案（available_cities / role_resonance）与模块独立状态文件。
 
     绝不修改 ``trade_account_path``；当独立状态文件尚不存在时，兼容沿用账号档案中的历史同段数据。
     """
-    merged: dict[str, Any] = {}
-    if trade_account_path is not None:
-        trade_raw = read_json(trade_account_path, {})
-        if isinstance(trade_raw, dict):
-            merged.update(trade_raw)
-
-    module_raw = read_json(module_path, {})
-    if isinstance(module_raw, dict):
-        for key, value in module_raw.items():
-            if key == "trade" and isinstance(merged.get("trade"), dict) and isinstance(value, dict):
-                combined_trade = dict(merged["trade"])
-                combined_trade.update(value)
-                merged["trade"] = combined_trade
-            else:
-                merged[key] = value
+    merged = _read_account_sections(trade_account_path, expected_uid) if trade_account_path is not None else {}
+    module_raw = _read_account_sections(module_path, expected_uid)
+    for key, value in module_raw.items():
+        if key == "trade" and isinstance(merged.get("trade"), dict) and isinstance(value, dict):
+            merged["trade"] = {**merged["trade"], **value}
+        else:
+            merged[key] = value
+    if expected_uid:
+        merged["uid"] = expected_uid
 
     return snapshot_from_account_payload(merged)
 
@@ -337,8 +347,7 @@ def save_account_snapshot_sections(
 ) -> Path:
     """非破坏式写入账号扩展段（wallet / crew_progression / materials_inventory / prison / island），完整保留原有 trade/planner 等键。"""
     target = Path(path)
-    existing = read_json(target, {})
-    payload: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
+    payload = _read_account_sections(target, uid)
     if "version" not in payload:
         payload["version"] = 1
 

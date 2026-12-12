@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from maa_resonance.logic.planning.account_snapshot import AccountSnapshot, IslandSnapshot
 from maa_resonance.logic.planning.catalogs import load_island_strategy_catalog
 
-IslandStage = Literal["construction", "transition", "graduated_daily"]
+IslandStage = Literal["unverified", "construction", "transition", "graduated_daily"]
 
 
 class IslandPlanOptions(BaseModel):
@@ -70,12 +70,12 @@ class IslandRunReceipt(BaseModel):
 
     exec_mode: str = "plan_only"
     auto_scope: str = "daily_fast"
-    coins_before: int = 0
-    coins_after: int = 0
-    tickets_before: int = 0
-    tickets_after: int = 0
-    shells_before: int = 0
-    shells_after: int = 0
+    coins_before: int | None = None
+    coins_after: int | None = None
+    tickets_before: int | None = None
+    tickets_after: int | None = None
+    shells_before: int | None = None
+    shells_after: int | None = None
     revenue_claimed_coins: int = 0
     trash_blocks_collected: int = 0
     own_monsters_cleared: int = 0
@@ -94,6 +94,12 @@ class IslandRunReceipt(BaseModel):
     guard_aborts: list[IslandActionOutcome] = Field(default_factory=list)
 
 
+    def token_balance_summary(self) -> str:
+        tickets = "未读" if self.tickets_after is None else f"{self.tickets_after:,}"
+        shells = "未读" if self.shells_after is None else f"{self.shells_after:,}"
+        return f"资材券 {tickets} · 贝币 {shells}"
+
+
 class IslandPlanReport(BaseModel):
     """海岛体检、阶段判断与后续规划全量输出对象。"""
 
@@ -101,7 +107,7 @@ class IslandPlanReport(BaseModel):
     stage: IslandStage = "construction"
     stage_label: str = "开荒建设期"
     island_level: int = 0
-    unlocked_islands: int = 1
+    unlocked_islands: int | None = None
     cabin_level: int = 0
     trash_station_level: int = 1
     stability_current: int = 0
@@ -132,6 +138,13 @@ class IslandPlanReport(BaseModel):
     construction_milestones: list[IslandRecommendation] = Field(default_factory=list)
     graduated_checklist: list[IslandRecommendation] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+    @property
+    def island_count_label(self) -> str:
+        if self.unlocked_islands is None:
+            return "岛数待核实"
+        return f"已解锁 {self.unlocked_islands}/6 岛"
 
 
 _DEFAULT_DIMENSIONS: tuple[dict[str, Any], ...] = (
@@ -235,6 +248,8 @@ def classify_island_stage(
 
     stay_ok = max(float(island.avg_stay_days), float(stay_breakdown.estimated_stay_days)) >= target_stay - 0.05
     invest_ok = _is_investment_maxed(island, targets)
+    if not island.unlocked_islands_verified and not island.graduated:
+        return "unverified", "阶段待核实（尚未读到已解锁岛数）"
     if (
         island.graduated
         or (
@@ -337,7 +352,7 @@ def plan_island(
     )
 
     # 2. 一次性建设里程碑（未毕业前提示）
-    if island.unlocked_islands < int(targets.get("unlocked_islands", 6) or 6):
+    if island.unlocked_islands_verified and island.unlocked_islands < int(targets.get("unlocked_islands", 6) or 6):
         next_island = island.unlocked_islands + 1
         construction_milestones.append(
             IslandRecommendation(
@@ -398,7 +413,7 @@ def plan_island(
             )
         )
 
-    if opts.prefer_fish_farming or island.unlocked_islands >= 4:
+    if opts.prefer_fish_farming or (island.unlocked_islands_verified and island.unlocked_islands >= 4):
         construction_milestones.append(
             IslandRecommendation(
                 category="construction",
@@ -471,7 +486,7 @@ def plan_island(
         stage=stage,
         stage_label=stage_label,
         island_level=island.level,
-        unlocked_islands=island.unlocked_islands,
+        unlocked_islands=island.unlocked_islands if island.unlocked_islands_verified else None,
         cabin_level=island.cabin_level,
         trash_station_level=island.trash_station_level,
         stability_current=island.stability_current,
@@ -514,12 +529,12 @@ def format_island_plan_markdown(
         f"# 海岛（蜃息岛）自动化体检与规划报告（UID {report.uid}）",
         "",
         f"- **当前阶段**：{report.stage_label}",
-        f"- **海岛等级 / 岛屿**：LV{report.island_level} · 已解锁 {report.unlocked_islands}/6 岛 · 木屋 LV{report.cabin_level}/6",
+        f"- **海岛等级 / 岛屿**：LV{report.island_level} · {report.island_count_label} · 木屋 LV{report.cabin_level}/6",
         f"- **稳定与垃圾**：稳定 {report.stability_current}/{report.stability_max}（活跃怪 ×{report.active_monsters}） · "
         f"垃圾站 LV{report.trash_station_level}（{report.trash_rate_per_hour}/h · 暂存 {report.trash_blocks_stored}/{report.trash_blocks_cap}）",
         f"- **营运与币**：分成 {report.share_ratio_pct:.1f}% / 票价 {report.ticket_price} / 税率 {report.tax_rate_pct:.1f}% "
         f"· 估算游玩 {report.stay_breakdown.estimated_stay_days:.1f} 天（实显 {report.reported_stay_days:.1f} 天）",
-        f"- **海岛代币**：资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,} · 排球奖币 {report.volleyball_coins:,}",
+        f"- **最近记录的海岛代币**：资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,} · 排球奖币 {report.volleyball_coins:,}",
     ]
     if receipt is not None:
         lines.extend(
@@ -527,6 +542,7 @@ def format_island_plan_markdown(
                 "",
                 "## 本次执行回执",
                 f"- 模式：`{receipt.exec_mode}`（范围 `{receipt.auto_scope}`）",
+                f"- 本次余额：{receipt.token_balance_summary()}",
                 f"- 收钱 `{receipt.revenue_claimed_coins:,}` 币 · 收垃圾 `{receipt.trash_blocks_collected}` 块 · "
                 f"清自家怪 `{receipt.own_monsters_cleared}` 场 · 领任务 `{receipt.todo_rewards_claimed}` 次 · "
                 f"好友清扫 `{receipt.friend_trash_cleaned}` / 点赞 `{receipt.friend_likes_sent}` / 助战 `{receipt.friend_monsters_helped}`",
@@ -562,10 +578,11 @@ def format_island_mxu_summary(
     issue_bundle_path: Optional[Any] = None,
 ) -> str:
     """生成适配 MXU 右侧窄日志栏的 6~7 行精简短句。"""
+    tokens = receipt.token_balance_summary() if receipt is not None else f"资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,}"
     lines = [
-        f"海岛 LV{report.island_level} · {report.stage_label} · {report.unlocked_islands}/6岛 · 木屋LV{report.cabin_level}",
+        f"海岛 LV{report.island_level} · {report.stage_label} · {report.island_count_label} · 木屋LV{report.cabin_level}",
         f"稳定 {report.stability_current}/{report.stability_max}（怪×{report.active_monsters}）· 垃圾 {report.trash_blocks_stored}/{report.trash_blocks_cap} · 游玩{report.stay_breakdown.estimated_stay_days:.1f}天",
-        f"资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,} · 待领 {report.pending_revenue_coins:,}币",
+        f"{tokens} · 待领 {report.pending_revenue_coins:,}币",
     ]
     if receipt is not None and receipt.exec_mode == "execute_safe_auto":
         receipt_line = (

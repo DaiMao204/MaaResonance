@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.planning import (
     AccountSnapshot,
@@ -60,7 +61,8 @@ def _real_maa_agent_env():
             if not hasattr(ca_mod.CustomAction, "RunResult"):
                 yield False
                 return
-            yield True
+            with offline_agent_import():
+                yield True
         except ImportError:
             yield False
     finally:
@@ -234,6 +236,11 @@ class PrisonAutoParsersTests(unittest.TestCase):
         self.assertTrue(parsed_ok["can_build"])
         self.assertEqual(parsed_ok["required_coins"], 40_000)
         self.assertEqual(parsed_ok["required_tickets"], 400)
+        button = [{"text": "建造", "box": [980, 595, 80, 30]}]
+        self.assertIsNone(parse_room_build_panel(panel_ok[:1], button)["required_tickets"])
+        self.assertEqual(parse_room_build_panel(
+            [panel_ok[0], {"text": "0 / 7.7k", "box": [895, 520, 90, 24]}], button,
+        )["required_tickets"], 0)
 
         parsed_merged = parse_room_build_panel(
             [
@@ -546,7 +553,7 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
 
             self.assertEqual(receipt.coins_before, 31_771_061)
             self.assertEqual(receipt.coins_after, 31_771_061)
-            self.assertEqual(receipt.huashi_after, 14_880)
+            self.assertIsNone(receipt.huashi_after)
             self.assertEqual(len(receipt.executed), 0)
             abort_types = {o.action_type for o in receipt.guard_aborts}
             self.assertIn("power_center_guard", abort_types)
@@ -612,7 +619,11 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
                 if "WhChk" in node_name:
                     return [{"text": "原料仓库 0/250", "box": [220, 130, 160, 28]}, {"text": "成品仓库 0/250", "box": [640, 130, 160, 28]}]
                 if "WhModalTabs" in node_name or "WhReChk" in node_name:
-                    return [{"text": "铁盟币 剩余100次", "box": [410, 430, 140, 24]}]
+                    return [{"text": "铁盟币 10000", "box": [410, 430, 140, 24]}, {"text":"剩余100次", "box":[410,495,100,24]}]
+                if "WhPreQty" in node_name:
+                    return [{"text": "2/100"}]
+                if "WhPostBalance" in node_name:
+                    return [{"text":"铁盟币15000000", "box":[1070,20,150,25]}]
                 if "Top" in node_name:
                     return [{"text": "整顿中心 LV7", "box": [370, 20, 120, 28]}]
                 if "Dock" in node_name:
@@ -1214,20 +1225,40 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     if "ExecShopTix" in name:
                         return [{"text": "6800", "box": [999, 25, 51, 21]}]
                     if "ExecShopCoins" in name:
+                        if mode == "missing_balance":
+                            return []
+                        if mode == "modal_over_floor":
+                            return [{"text": "30200000", "box": [1165, 23, 95, 23]}]
+                        if mode == "reserve_floor":
+                            return [{"text": "30010000", "box": [1165, 23, 95, 23]}]
                         return [{"text": "33733271", "box": [1165, 23, 95, 23]}]
                     if "ExecShopBody_0" in name:
+                        if mode == "missing_coin_price":
+                            return [row for row in shop_row_entries if "/180k" not in row["text"]]
+                        if mode == "missing_ticket_price":
+                            return [row for row in shop_row_entries if "/1.8k" not in row["text"]]
                         return shop_row_entries
                     if "ExecShopBody_1" in name:
                         return []
                     if "ShopPop_0" in name:
                         entries = [{"text": "确认消耗以上素材兑换牛仔裤缝制法×1吗？", "box": [442, 432, 383, 23]}]
+                        if mode == "other_item":
+                            entries[0]["text"] = "确认兑换无纺布粘制法吗？"
+                        prompts = {
+                            "modal_over_floor": "确认消耗300000铁盟币和1800工票兑换牛仔裤缝制法×1吗？",
+                            "other_ticket_price": "确认消耗180000铁盟币和2000工票兑换牛仔裤缝制法×1吗？",
+                            "unlabeled_price": "确认消耗300000和1800兑换牛仔裤缝制法×1吗？",
+                            "explicit_ok": "确认消耗180,000铁盟币和1.8k工票兑换牛仔裤缝制法×1吗？",
+                        }
+                        if mode in prompts:
+                            entries[0]["text"] = prompts[mode]
                         if mode != "missing_confirm":
                             entries.append({"text": "确定", "box": [930, 522, 54, 28]})
                         return entries
                     if "ShopPostTix_0" in name:
-                        return [{"text": "5000" if mode == "ok" else "6800", "box": [999, 25, 51, 21]}]
+                        return [{"text": "5000" if mode in ("ok", "explicit_ok") else "6800", "box": [999, 25, 51, 21]}]
                     if "ShopPostCoins_0" in name:
-                        return [{"text": "33553271" if mode == "ok" else "33733271", "box": [1165, 23, 95, 23]}]
+                        return [{"text": "33553271" if mode in ("ok", "explicit_ok") else "33733271", "box": [1165, 23, 95, 23]}]
                     if "ShopStuckChk" in name and mode == "unchanged":
                         return [{"text": "确认消耗以上素材", "box": [442, 432, 200, 23]}]
                     if "BackTop" in name:
@@ -1248,18 +1279,27 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
 
             st_a, taps_a = _run_case("missing_confirm")
             self.assertEqual(len(st_a.executed), 0)
-            self.assertTrue(any(pt == SHOP_MODAL_CANCEL_POINT for _, pt in taps_a))
+            self.assertFalse(any("PopOk" in name for name, _ in taps_a))
             self.assertEqual(len(st_a.skipped), 1)
 
             st_b, taps_b = _run_case("unchanged")
             self.assertEqual(len(st_b.executed), 0)
-            self.assertTrue(any(pt == SHOP_MODAL_CANCEL_POINT for _, pt in taps_b))
-            self.assertTrue(any("未变化" in s.detail for s in st_b.skipped))
+            self.assertTrue(st_b.interrupted_reason)
+            self.assertTrue(any("未与标价" in s.detail for s in st_b.skipped))
 
             st_c, _taps_c = _run_case("ok")
             self.assertEqual(len(st_c.executed), 1)
             self.assertEqual(st_c.live_tickets, 5000)
             self.assertEqual(st_c.live_coins, 33_553_271)
+            explicit, taps = _run_case("explicit_ok")
+            self.assertEqual(len(explicit.executed), 1)
+            self.assertTrue(any("PopOk" in name for name, _ in taps))
+            for mode in ("missing_balance", "missing_coin_price", "missing_ticket_price", "reserve_floor", "other_item",
+                         "modal_over_floor", "other_ticket_price", "unlabeled_price"):
+                with self.subTest(mode=mode):
+                    state, taps = _run_case(mode)
+                    self.assertEqual(state.executed, [])
+                    self.assertFalse(any("PopOk" in name for name, _ in taps))
 
     def test_workshop_prod_button_shifts_text_label_up_to_icon_and_polls_drawer(self) -> None:
         from unittest import mock
@@ -1627,6 +1667,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 pass
 
             def fake_ocr(_ctx, _img, name, _roi):
+                if "BuildResult_" in name:
+                    return [{"text": "升级成功", "box": [440, 475, 83, 23]}]
                 if "Bld_research_centerGridCur" in name:
                     return [{"text": "研发中心LV3", "box": [840, 230, 110, 19]}]
                 if "Bubble_research_center_r2" in name:
@@ -1654,6 +1696,22 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 mock.patch.object(ppa, "swipe_points", return_value=True),
             ):
                 ppa._exec_upgrade_core_buildings(_FakeCtx(), state, plan, "Multi_")
+
+                def missing_ticket_ocr(ctx, image, name, roi):
+                    entries = fake_ocr(ctx, image, name, roi)
+                    if "BuildPanel_" in name:
+                        return entries[:1]
+                    return entries
+
+                missing_state = ppa._ExecState(32_000_000, 2600, 15130, 30_000_000)
+                with (
+                    mock.patch.object(ppa, "ocr_roi", side_effect=missing_ticket_ocr),
+                    mock.patch.object(ppa, "tap_point", return_value=True) as tap,
+                ):
+                    ppa._exec_upgrade_core_buildings(_FakeCtx(), missing_state, plan, "Multi_")
+                self.assertFalse(any("ConfirmBuild" in call.args[1] for call in tap.call_args_list))
+                self.assertEqual(missing_state.executed, [])
+                self.assertTrue(any(o.action_type == "building_cost_guard" for o in missing_state.guard_aborts))
 
             self.assertEqual(len(state.executed), 2)
             self.assertEqual(state.upgraded_buildings, {"research_center": 2})
@@ -1752,6 +1810,12 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
         self.assertTrue(mach_ok["can_upgrade"])
         self.assertEqual(mach_ok["required_coins"], 10_000)
         self.assertEqual(mach_ok["required_tickets"], 100)
+        machine_coins = {"text": "31M/10K", "box": [965, 675, 65, 20]}
+        machine_button = [{"text": "机器升级", "box": [1145, 645, 90, 28]}]
+        self.assertIsNone(parse_workshop_machine_upgrade_cost([machine_coins], machine_button)["required_tickets"])
+        self.assertEqual(parse_workshop_machine_upgrade_cost(
+            [machine_coins, {"text": "100/0", "box": [1050, 675, 65, 20]}], machine_button,
+        )["required_tickets"], 0)
         mach_hs = parse_workshop_machine_upgrade_cost(
             [{"text": "桦石", "box": [975, 675, 50, 20]}],
             [{"text": "机器升级", "box": [1145, 645, 90, 28]}],
@@ -1845,6 +1909,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     return [{"text": "整顿中心 LV7"}]
                 if "Dock" in name and "AfterOv_" not in name:
                     return [{"text": "仓库"}, {"text": "订单站"}]
+                if "BuildResult_" in name:
+                    return [{"text": "升级成功", "box": [440, 475, 83, 23]}]
                 if "Bld_research_centerGridCur" in name:
                     return [{"text": "研发中心LV6", "box": [840, 230, 110, 19]}]
                 if "Bld_raw_sewingGridCur" in name:
@@ -1862,7 +1928,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 if "BuildPanel_raw_sewing_r1" in name or "BuildPanel_raw_sewing_r2" in name:
                     return []
                 if "BuildPanel_raw_sewing" in name:
-                    return [{"text": "100k / 32.0m", "box": [798, 529, 85, 17]}]
+                    return [{"text": "100k / 32.0m", "box": [798, 529, 85, 17]},
+                            {"text": "0/2.6k", "box": [898, 529, 87, 17]}]
                 if "BuildBtn_raw_sewing" in name and "_r1" not in name and "_r2" not in name:
                     return [{"text": "建造", "box": [978, 594, 55, 31]}]
                 return []
@@ -2121,10 +2188,14 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 buf = io.StringIO()
                 with (
                     patch.object(ppa, "ROOT_PATH", tmp_root),
-                    patch.object(ppa, "find_account_config", return_value=(acc_file, {"uid": "8820083699"})),
-                    patch.object(ppa, "_navigate_lobby_to_prison", return_value=(False, "8820083699", {}, "not_at_city")),
+                    patch.object(ppa, "_navigate_lobby_to_prison", return_value=(True, "8820083699", {}, "ok_drawer")),
+                    patch.object(ppa, "return_to_lobby", return_value=True),
+                    patch.object(ppa, "tap_point", return_value=True),
+                    patch.object(ppa, "swipe_points", return_value=True),
                     patch.object(ppa, "safe_screencap", return_value=frame),
-                    patch.object(ppa, "ocr_roi", return_value=[]),
+                    patch.object(ppa, "ocr_roi", side_effect=lambda _c, _f, name, _r:
+                                 [{"text": "整顿中心 LV7"}] if "Top" in name else
+                                 [{"text": "仓库"}, {"text": "订单站"}] if "Dock" in name else []),
                     patch.object(ppa, "sleep_with_stop", return_value=True),
                     redirect_stdout(buf),
                 ):
@@ -2262,6 +2333,38 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 if "WsEditLeaderChk" in name:
                     return [{"text": "车间组长"}, {"text": "鼹鼠"}]
                 return fake_ocr_skip(_ctx, _img, name, _roi)
+
+            machine_snap = snap.model_copy(update={"prison": snap.prison.model_copy(update={
+                "buildings": {**snap.prison.buildings, "research_center": 6},
+            })})
+            for ticket_column in (False, True):
+                def machine_ocr(ctx, img, name, roi):
+                    if "MachCost_" in name and name.endswith("_0"):
+                        coins = {"text": "33M/10K", "box": [965, 675, 65, 20]}
+                        tickets = {"text": "2600/100", "box": [1050, 675, 65, 20]}
+                        return [coins, tickets] if ticket_column else [coins]
+                    if "MachBtn_" in name and name.endswith("_0"):
+                        return [{"text": "机器升级", "box": [1145, 645, 90, 28]}]
+                    if "MachResult_" in name:
+                        return [{"text": "升级成功"}]
+                    return fake_ocr_ci(ctx, img, name, roi)
+
+                machine_state = ppa._ExecState(33_000_000, 2600, 15130, 30_000_000,
+                                               enabled_modules=frozenset({"ws_machine_upgrade"}))
+                with (
+                    self.subTest(ticket_column=ticket_column),
+                    mock.patch.object(ppa, "is_stopping", return_value=False),
+                    mock.patch.object(ppa, "safe_screencap", return_value=frame),
+                    mock.patch.object(ppa, "sleep_with_stop", return_value=True),
+                    mock.patch.object(ppa, "ocr_roi", side_effect=machine_ocr),
+                    mock.patch.object(ppa, "tap_point", return_value=True) as tap,
+                ):
+                    ppa._exec_start_workshop_production(_FakeCtx(), machine_state, machine_snap, plan, "Machine_")
+                    confirmed = [c for c in tap.call_args_list if "MachUpgrade_" in c.args[1]]
+                    self.assertEqual(len(confirmed), int(ticket_column))
+                    self.assertEqual(machine_state.live_tickets, 2500 if ticket_column else 2600)
+                    if not ticket_column:
+                        self.assertTrue(any(o.action_type == "ws_machine_cost_guard" for o in machine_state.guard_aborts))
 
             with (
                 mock.patch.object(ppa, "is_stopping", return_value=False),
@@ -2443,6 +2546,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             taps_bk: list[tuple[str, tuple[int, int]]] = []
 
             def fake_ocr_bk(_ctx, _img, name, _roi):
+                if "BeforeBack0Child" in name:
+                    return [{"text": "原料仓库 成品仓库"}]
                 if name.endswith("BackTop0_0"):
                     return []
                 if name.endswith("Chk2Top"):
@@ -3085,6 +3190,9 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 return True
 
             def fake_ocr_wh_max(_ctx, _img, name, _roi):
+                if "WhPostBalance" in name:
+                    coins = 70_385_293 if "原料仓库" in name else 69_885_293
+                    return [{"text": str(coins), "box": [1165, 23, 95, 23]}]
                 if "WhExecDock" in name or "BackDock" in name:
                     return [{"text": "仓库", "box": [55, 600, 40, 24]}]
                 if "WhChk" in name or "WhExitWhChk" in name:
