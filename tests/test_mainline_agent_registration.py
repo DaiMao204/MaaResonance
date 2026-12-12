@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 class MainlineAgentRegistrationTest(unittest.TestCase):
-    def test_daily_and_mainline_share_one_clarity_action(self):
+    def test_shared_actions_are_registered_once_at_startup(self):
         # Load the real entry point in a fresh interpreter so module caches from
         # other tests cannot hide a second import under a different name.
         probe = textwrap.dedent("""
@@ -23,10 +23,19 @@ class MainlineAgentRegistrationTest(unittest.TestCase):
                     stack.enter_context(patch.object(AgentServer, name))
                 import agent.main
 
-            registered = [call.kwargs["action"] for call in actions.call_args_list
-                          if call.kwargs["name"] == "clarity_recovery_action"]
             from agent.clarity_recovery_action import ClarityRecoveryAction
-            assert [type(action) for action in registered] == [ClarityRecoveryAction], registered
+            from agent.battle_autoplay_action import BattleAutoplayLoopAction
+            from agent.island_plan_action import IslandPlanScanAction
+            from agent.prison_plan_action import PrisonPlanScanAction
+            for name, expected in (
+                ("clarity_recovery_action", ClarityRecoveryAction),
+                ("battle_autoplay_loop", BattleAutoplayLoopAction),
+                ("island_plan_scan_run", IslandPlanScanAction),
+                ("prison_plan_scan_run", PrisonPlanScanAction),
+            ):
+                registered = [type(call.kwargs["action"]) for call in actions.call_args_list
+                              if call.kwargs["name"] == name]
+                assert registered == [expected], (name, registered)
         """)
         result = subprocess.run(
             [sys.executable, "-B", "-c", probe], cwd=Path(__file__).resolve().parents[1],

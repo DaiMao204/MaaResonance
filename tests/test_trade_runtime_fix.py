@@ -9,42 +9,14 @@ from pathlib import Path
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from tests.offline_agent import offline_agent_import
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _decorator(_name):
-    return lambda cls: cls
-
-
-agent_server = types.ModuleType("maa.agent.agent_server")
-agent_server.AgentServer = type(
-    "AgentServer",
-    (),
-    {
-        "custom_action": staticmethod(_decorator),
-        "custom_recognition": staticmethod(_decorator),
-    },
-)
-custom_action = types.ModuleType("maa.custom_action")
-custom_action.CustomAction = type("CustomAction", (), {})
-custom_recognition = types.ModuleType("maa.custom_recognition")
-custom_recognition.CustomRecognition = type("CustomRecognition", (), {"AnalyzeResult": types.SimpleNamespace})
-context = types.ModuleType("maa.context")
-context.Context = type("Context", (), {})
-sys.modules.update(
-    {
-        "maa": types.ModuleType("maa"),
-        "maa.agent": types.ModuleType("maa.agent"),
-        "maa.agent.agent_server": agent_server,
-        "maa.custom_action": custom_action,
-        "maa.custom_recognition": custom_recognition,
-        "maa.context": context,
-    }
-)
-sys.path.insert(0, str(ROOT / "agent"))
-
-import profile_prestige_action as trade
+with offline_agent_import(), patch.object(sys, "path", [str(ROOT / "agent"), *sys.path]):
+    import profile_prestige_action as trade
 
 
 class TradeRuntimeFixTest(unittest.TestCase):
@@ -376,6 +348,7 @@ class TradeRuntimeFixTest(unittest.TestCase):
         reasons = iter(("duration_elapsed", "frame_limit", "click_limit"))
         def window(_controller, **kwargs):
             self.assertNotIn("find_targets", kwargs)
+            self.assertEqual(kwargs["hud_interval"], 0)
             start = kwargs["start_index"]
             starts.append(start)
             calls_before = payload.call_count
@@ -490,7 +463,9 @@ class TradeRuntimeFixTest(unittest.TestCase):
             for now in (100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 175.0):
                 clock.return_value = now
                 self.assertIsNotNone(recognition.analyze(None, None).box)
-                self.assertEqual(action.run(None, None), now == 175.0)
+                self.assertTrue(action.run(None, None))
+                pending = trade.ManualTwoCityBusinessTravelStallPendingRecognition().analyze(None, None)
+                self.assertEqual(pending.box is not None, now == 175.0)
             self.assertEqual(state["travel_stall_hit_count"], 8)
             self.assertEqual(state["travel_stall_restart_count"], 1)
             clock.return_value = 175.001
@@ -584,8 +559,10 @@ class TradeRuntimeFixTest(unittest.TestCase):
                          "manual_two_city_business_travel_stall_watchdog")
         self.assertEqual(progress_node["pre_delay"], 0)
         self.assertEqual(progress_node["post_delay"], 0)
-        self.assertEqual(progress_node["next"], "ManualTwoCityBusinessTravelStallDispatch")
-        self.assertEqual(progress_node["on_error"], "ManualTwoCityBusinessTravelPickupContinue")
+        self.assertEqual(progress_node["next"], [
+            "ManualTwoCityBusinessTravelStallDispatch", "ManualTwoCityBusinessTravelPickupContinue",
+        ])
+        self.assertEqual(progress_node["on_error"], "ManualTwoCityBusinessTravelMonitor")
         self.assertNotIn("ManualTwoCityBusinessRouteAutoPickupUsed", pipeline)
         startup_next = pipeline["ManualTwoCityBusinessStartupTravelRecover"]["next"]
         self.assertEqual(startup_next[:2], ["[JumpBack]CommonNetworkPoorGuard", "ManualTwoCityBusinessRouteAutoPickupAvailable"])

@@ -32,6 +32,7 @@
         "next": "AutoTwoCityBusinessSetPriorityCities"
     },
     "AutoTwoCityBusinessSetPriorityCities": {
+        "attach": {"priority_cities": []},
         "recognition": {
             "type": "DirectHit"
         },
@@ -40,13 +41,14 @@
             "param": {
                 "custom_action": "manual_two_city_business_config",
                 "custom_action_param": {
-                    "priority_cities": []
+                    "required_attached_trade_options": ["priority_cities"]
                 }
             }
         },
         "next": "AutoTwoCityBusinessSetExcludeCities"
     },
     "AutoTwoCityBusinessSetExcludeCities": {
+        "attach": {"exclude_cities": []},
         "recognition": {
             "type": "DirectHit"
         },
@@ -55,13 +57,14 @@
             "param": {
                 "custom_action": "manual_two_city_business_config",
                 "custom_action_param": {
-                    "exclude_cities": []
+                    "required_attached_trade_options": ["exclude_cities"]
                 }
             }
         },
         "next": "AutoTwoCityBusinessSetPlannerParams"
     },
     "AutoTwoCityBusinessSetPlannerParams": {
+        "attach": {"max_restock": 6, "wulinyuan_priority": "total"},
         "recognition": {
             "type": "DirectHit"
         },
@@ -70,8 +73,7 @@
             "param": {
                 "custom_action": "manual_two_city_business_config",
                 "custom_action_param": {
-                    "max_restock": 6,
-                    "wulinyuan_priority": "total"
+                    "required_attached_trade_options": ["max_restock", "wulinyuan_priority"]
                 }
             }
         },
@@ -180,7 +182,7 @@
             "param": {
                 "custom_action": "manual_two_city_business_config",
                 "custom_action_param": {
-                    "run_mode": "one_round"
+                    "run_mode": "until_fatigue_exhausted"
                 }
             }
         },
@@ -730,9 +732,7 @@
         "on_error": "ManualTwoCityBusinessAccountIdentityReadFailed"
     },
     "ManualTwoCityBusinessAccountIdentityRead": {
-        "recognition": "OCR",
-        "expected": "",
-        "roi": [0, 700, 360, 20],
+        "recognition": "DirectHit",
         "action": "Custom",
         "custom_action": "manual_two_city_business_account_identity_read",
         "next": "ManualTwoCityBusinessAccountProfileWarmupStartFromMainMap",
@@ -4091,15 +4091,19 @@
             }
         },
         "post_delay": 200,
-        "next": "ManualTwoCityBusinessTravelStallDispatch",
-        "on_error": [
+        "next": [
+            "ManualTwoCityBusinessTravelStallDispatch",
             "ManualTwoCityBusinessTravelInProgress",
             "ManualTwoCityBusinessTravelMonitor"
-        ]
+        ],
+        "on_error": "ManualTwoCityBusinessTravelMonitor"
     },
     "ManualTwoCityBusinessTravelStallDispatch": {
         "recognition": {
-            "type": "DirectHit"
+            "type": "Custom",
+            "param": {
+                "custom_recognition": "manual_two_city_business_travel_stall_pending"
+            }
         },
         "action": {
             "type": "Custom",
@@ -4189,12 +4193,9 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    1248,
-                    616
-                ]
+                "custom_action": "manual_two_city_business_tap_travel_continue"
             }
         },
         "pre_delay": 0,
@@ -4749,8 +4750,11 @@
         },
         "pre_delay": 0,
         "post_delay": 0,
-        "next": "ManualTwoCityBusinessTravelStallDispatch",
-        "on_error": "ManualTwoCityBusinessTravelPickupContinue"
+        "next": [
+            "ManualTwoCityBusinessTravelStallDispatch",
+            "ManualTwoCityBusinessTravelPickupContinue"
+        ],
+        "on_error": "ManualTwoCityBusinessTravelMonitor"
     },
     "ManualTwoCityBusinessRouteLossReport": {
         "recognition": {

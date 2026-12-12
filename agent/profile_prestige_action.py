@@ -18,6 +18,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
@@ -29,7 +30,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from agent.utils.action_helpers import ocr_roi
-from agent.utils.input_guard import _raw_screencap, check_pc_game_frame, run_guarded_click, sleep_with_stop
+from agent.utils.input_guard import _raw_screencap, check_pc_game_frame, run_guarded_click, sleep_with_stop, wait_mouse_button_released
 from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.profile_parser import crew_page_signature
@@ -84,7 +85,7 @@ from maa_resonance.logic.trade_parser import visible_product_unlock_status
 from maa_resonance.logic.trade_parser import visible_product_unlock_status_from_texts
 from maa_resonance.logic.network_guard import is_network_poor_popup_pixels
 from maa_resonance.logic.travel_parser import travel_status_from_texts
-from maa_resonance.logic.travel_pickup import is_travel_hud
+from maa_resonance.logic.travel_pickup import cruise_hud_state, is_travel_hud
 from maa_resonance.logic.travel_pickup_runtime import run_pickup_window
 from maa_resonance.logic.pc_launch_recovery import classify_launch_screen
 from utils.map_probe import destination_map_coordinate_probe
@@ -4366,7 +4367,7 @@ def _manual_two_city_defaults() -> dict[str, Any]:
         "manual_target_city": "7号自由港",
         "account_profile_read_mode": MANUAL_TWO_CITY_ACCOUNT_READ_SMART,
         "account_profile_smart_scan_interval": MANUAL_TWO_CITY_SMART_SCAN_DAILY,
-        "run_mode": MANUAL_TWO_CITY_RUN_MODE_ONE_ROUND,
+        "run_mode": MANUAL_TWO_CITY_RUN_MODE_UNTIL_FATIGUE_EXHAUSTED,
         "start_book": 4,
         "target_book": 0,
         "start_bargain_percent": 20,
@@ -4441,9 +4442,8 @@ def _manual_two_city_collect_city_options(params: dict[str, Any], prefix: str, f
         cities.extend(item.strip() for item in raw.replace("，", ",").split(","))
     elif isinstance(raw, (list, tuple, set)):
         cities.extend(str(item).strip() for item in raw)
-    for key, value in params.items():
-        if not str(key).startswith(prefix):
-            continue
+    for key in sorted(key for key in params if str(key).startswith(prefix)):
+        value = params[key]
         if isinstance(value, bool) and not value:
             continue
         if value in (None, "", False):
@@ -4597,6 +4597,20 @@ class PcManualBusinessCheckFrameAction(CustomAction):
 class ManualTwoCityBusinessConfigAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _argv_param(argv)
+        required_options = params.get("required_attached_trade_options")
+        if required_options:
+            try:
+                node_data = context.get_node_data(argv.node_name)
+            except Exception:
+                node_data = None
+            attached = node_data.get("attach") if isinstance(node_data, dict) else None
+            if not isinstance(attached, dict) or not all(key in attached for key in required_options):
+                _append_user_log(
+                    AUTO_TWO_CITY_TASK_ENTRY, "无法读取本次自动跑商选项，已在规划前停止。",
+                    level="error", event="auto_two_city_options_unavailable",
+                )
+                return False
+            params = attached
         state = _manual_two_city_state(reset=bool(params.get("reset")))
         for key in (
             "task_entry",
@@ -4820,9 +4834,17 @@ def _resolve_account_uid_texts_with_drawer_fallback(
     """Confirm UID via the avatar drawer when main-map tiny UID OCR fails or is low-confidence."""
     if context is None:
         return texts
+    detail = getattr(argv, "reco_detail", None)
+    if not texts:
+        # Both UID entries reach this action even when the tiny label is blank.
+        # A fresh frame keeps a prior account's cached UID out of the fast path.
+        image = _raw_screencap(context)
+        if image is not None:
+            detail = context.run_recognition("AccountProfileMainMapUidOcr", image)
+            texts = _ocr_texts_from_detail(detail)
     parsed = parse_account_uid(texts)
     has_local = bool(_load_account_config(parsed)) if parsed else False
-    min_score = _extract_uid_digit_min_score(getattr(argv, "reco_detail", None))
+    min_score = _extract_uid_digit_min_score(detail)
     if not should_confirm_uid_via_drawer(
         parsed,
         has_local_account=has_local,
@@ -5923,6 +5945,7 @@ class ManualTwoCityBusinessAutoPickupUsedAction(CustomAction):
                 should_stop=lambda: bool(context.tasker.stopping),
                 on_click=record_click,
                 start_index=_fatigue_int(state.get("auto_pickup_next_point_index"), 0),
+                hud_interval=0,  # A popup can appear between consecutive pickup taps.
             )
             if "next_point_index" in result:
                 state["auto_pickup_next_point_index"] = _fatigue_int(result.get("next_point_index"), 0)
@@ -6217,8 +6240,9 @@ def _manual_two_city_next_leg_after_current() -> tuple[int, dict[str, Any]]:
 
 
 def _manual_two_city_run_mode(value: Any) -> str:
-    text = str(value or "").strip().lower()
+    text = "" if value is None else str(value).strip().lower()
     if text in {
+        "",
         MANUAL_TWO_CITY_RUN_MODE_UNTIL_FATIGUE_EXHAUSTED,
         "until_fatigue",
         "fatigue",
@@ -6459,7 +6483,7 @@ def _manual_two_city_drink_city(state: dict[str, Any], phase: str, leg: dict[str
 
 
 def _manual_two_city_until_fatigue_exhausted(state: dict[str, Any] | None = None) -> bool:
-    current_state = state or _manual_two_city_state()
+    current_state = _manual_two_city_state() if state is None else state
     return _manual_two_city_run_mode(current_state.get("run_mode")) == MANUAL_TWO_CITY_RUN_MODE_UNTIL_FATIGUE_EXHAUSTED
 
 
@@ -17675,6 +17699,56 @@ def _manual_two_city_should_continue_travel(status: dict[str, Any]) -> bool:
     )
 
 
+def _manual_two_city_brake_selected(image: Any) -> bool:
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3) or image.dtype != np.uint8:
+        return False
+    # The selected B has a dark-red disk; the unselected D has a white disk.
+    # Sample both the background and the contrasting letter on each disk. A
+    # dimmed D must never authorize a tap, even if route OCR remains readable.
+    blue, green, red = np.median(image[633:640, 1181:1187], axis=(0, 1))
+    drive_white = np.median(image[612:620, 1253:1258], axis=(0, 1))
+    brake_letter = image[626:650, 1185:1201].min(axis=2) >= 192
+    drive_letter = image[604:626, 1239:1254].max(axis=2) < 72
+    return bool(red >= 95 and green < 45 and blue < 45 and drive_white.min() >= 230
+                and brake_letter.sum() >= 22 and drive_letter.sum() >= 20)
+
+
+def _manual_two_city_travel_continue_probe(
+    context: Context, image: Any, previous_status: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    # The previous recognition is useful for progress logging. Only observations
+    # on this image may authorize a D click.
+    status = dict(previous_status or travel_status_from_texts([]))
+    if image is None:
+        return {"ok": False, "reason": "no_image", "status": status}
+    try:
+        hud = cruise_hud_state(context, image)
+        if hud == "cruising":
+            status["cruising"] = True
+            return {"ok": False, "reason": "cruising", "status": status}
+        if hud != "absent" or not _manual_two_city_brake_selected(image):
+            return {"ok": False, "reason": "obscured" if hud == "obscured" else "brake_unconfirmed", "status": status}
+        hit, _, texts = _manual_two_city_ocr_entries_from_image(
+            context, "ManualTwoCityBusinessTravelContinueProbe", ["目的地", "剩余行程", "巡航"],
+            image, roi=[460, 16, 380, 145],
+        )
+        status = travel_status_from_texts(texts)
+        if hit and _manual_two_city_should_continue_travel(status):
+            # Encounter, loading and confirmation screens can leave route text
+            # behind them. The normal top-bar return button is outside this ROI.
+            overlay = _manual_two_city_ocr_detail_from_image(
+                context, "ManualTwoCityBusinessTravelContinueOverlay",
+                ["^正在", "确认", "确定", "取消", "护卫队迎击", "敌方等级", "应对方式", "请选择", "撞击脱离", "点击空白"],
+                image, roi=[200, 155, 1020, 555],
+            )
+            if overlay is not None and not overlay.hit:
+                return {"ok": True, "reason": "continue_available", "status": status}
+            return {"ok": False, "reason": "overlay_probe_failed" if overlay is None else "obscured", "status": status}
+        return {"ok": False, "reason": "not_stopped_on_route", "status": status}
+    except Exception as exc:
+        return {"ok": False, "reason": "hud_probe_error", "status": status, "error": str(exc)}
+
+
 @AgentServer.custom_recognition("manual_two_city_business_travel_continue_available")
 class ManualTwoCityBusinessTravelContinueAvailableRecognition(CustomRecognition):
     def analyze(
@@ -17682,30 +17756,23 @@ class ManualTwoCityBusinessTravelContinueAvailableRecognition(CustomRecognition)
         context: Context,
         argv: CustomRecognition.AnalyzeArg,
     ) -> CustomRecognition.AnalyzeResult:
-        image = getattr(argv, "image", None)
-        if image is None:
-            return CustomRecognition.AnalyzeResult(box=None, detail={"ok": False, "reason": "no_image"})
-        try:
-            hit, _entries, texts = _manual_two_city_ocr_entries_from_image(
-                context,
-                "ManualTwoCityBusinessTravelContinueProbe",
-                ["目的地", "剩余行程", "巡航"],
-                image,
-                roi=[460, 16, 380, 145],
-            )
-            status = travel_status_from_texts(texts)
-        except Exception as exc:
-            return CustomRecognition.AnalyzeResult(
-                box=None, detail={"ok": False, "reason": "hud_probe_error", "error": str(exc)},
-            )
-        ready = bool(hit and _manual_two_city_should_continue_travel(status))
-        # Revalidate the current frame immediately before the D-gear click.
-        # The ordinary stopped HUD's "立即返航" button is not a route event.
+        probe = _manual_two_city_travel_continue_probe(context, getattr(argv, "image", None))
         return CustomRecognition.AnalyzeResult(
-            box=(1248, 616, 1, 1) if ready else None,
-            detail={"ok": ready, "reason": "continue_available" if ready else "not_stopped_on_route",
-                    "status": status},
+            box=(1248, 616, 1, 1) if probe["ok"] else None, detail=probe,
         )
+
+
+@AgentServer.custom_action("manual_two_city_business_tap_travel_continue")
+class ManualTwoCityBusinessTapTravelContinueAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        # A PC user may hold the mouse while a recognized travel screen changes.
+        # Take the final frame after the release wait, just before sending input.
+        if not wait_mouse_button_released(context):
+            return False
+        probe = _manual_two_city_travel_continue_probe(context, _raw_screencap(context))
+        if not probe["ok"]:
+            return False
+        return run_guarded_click(context, f"{argv.node_name}GuardedTap", 1248, 616, wait_release=False)
 
 
 @AgentServer.custom_action("manual_two_city_business_travel_continue_if_needed")
@@ -17714,23 +17781,28 @@ class ManualTwoCityBusinessTravelContinueIfNeededAction(CustomAction):
         state = _manual_two_city_state()
         leg = _manual_two_city_active_leg()
         texts = _ocr_texts(argv)
-        status = travel_status_from_texts(texts)
+        probe = _manual_two_city_travel_continue_probe(
+            context, _manual_two_city_screencap(context), travel_status_from_texts(texts),
+        )
+        status = probe["status"]
         state["travel_last_status"] = status
         state["travel_last_status_at"] = time.monotonic()
         _manual_two_city_log_travel_progress(status, leg)
-        should_tap = _manual_two_city_should_continue_travel(status)
+        should_tap = probe["ok"]
         if should_tap:
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
-                "行车：检测到列车未在巡航，准备挂 D 挡继续前进。",
+                "行车：已确认列车停在 B 挡，准备挂 D 挡继续前进。",
                 event="manual_two_city_travel_continue_needed",
                 data={"leg": leg, "status": status, "texts": texts[:20]},
             )
         _json_payload(
             "manual_two_city_business_travel_continue_if_needed",
-            {"ok": should_tap, "should_tap": should_tap, "leg": leg, "status": status},
+            {**probe, "should_tap": should_tap, "leg": leg},
         )
-        return should_tap
+        # The next recognition checks a fresh frame before allowing D. A train
+        # already in cruise completed this check successfully.
+        return True
 
 
 @AgentServer.custom_action("manual_two_city_business_travel_stall_watchdog")
@@ -17739,9 +17811,19 @@ class ManualTwoCityBusinessTravelStallWatchdogAction(CustomAction):
         stalled, payload = _manual_two_city_travel_stall_watchdog(context)
         _json_payload(
             "manual_two_city_business_travel_stall_watchdog",
-            {"ok": stalled, **payload},
+            {"ok": True, "stalled": stalled, **payload},
         )
-        return stalled
+        return True
+
+
+@AgentServer.custom_recognition("manual_two_city_business_travel_stall_pending")
+class ManualTwoCityBusinessTravelStallPendingRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        state = _manual_two_city_state()
+        pending = bool(state.get("travel_stall_restart_pending") or state.get("travel_stall_failed_pending"))
+        return CustomRecognition.AnalyzeResult(
+            box=(0, 0, 1, 1) if pending else None, detail={"pending": pending},
+        )
 
 
 @AgentServer.custom_action("manual_two_city_business_travel_stall_dispatch")

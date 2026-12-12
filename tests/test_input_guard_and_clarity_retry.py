@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import agent.utils.input_guard as input_guard
-from agent.guarded_click_action import GuardedClickAction
+from tests.offline_agent import offline_agent_import
 from agent.utils.input_guard import (
     WIN32_BG_CLICK_DURATION_MS,
     clear_recorded_controller_info,
@@ -25,7 +25,9 @@ from agent.utils.input_guard import (
     sleep_with_stop,
     wait_mouse_button_released,
 )
-from agent import clarity_recovery_action as cr
+with offline_agent_import():
+    from agent.guarded_click_action import GuardedClickAction
+    from agent import clarity_recovery_action as cr
 
 
 def _make_reco_detail(entries: list[dict[str, object]]):

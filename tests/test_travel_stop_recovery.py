@@ -8,6 +8,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 from tests.test_trade_runtime_fix import trade
 from tests.test_travel_parser import SPLIT_605KM_TEXTS
 
@@ -28,19 +30,33 @@ class TravelStopRecoveryTest(unittest.TestCase):
             "buy_city": "栖羽站", "sell_city": "海角城",
         }))
         self.stack.enter_context(patch.object(trade, "_append_user_log"))
-        self.stack.enter_context(patch.object(trade, "_json_payload"))
+        self.payload = self.stack.enter_context(patch.object(trade, "_json_payload"))
         self.stack.enter_context(patch.object(trade, "_manual_two_city_log_travel_progress"))
         self.stack.enter_context(patch.object(trade.CustomRecognition, "AnalyzeResult", types.SimpleNamespace, create=True))
         self.clock = self.stack.enter_context(patch.object(trade.time, "monotonic", return_value=100.0))
         self.context = object()
-        self.image = object()
+        self.image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        # A red B indicator and the unselected white D on a 720p stopped HUD.
+        yy, xx = np.ogrid[:720, :1280]
+        self.image[(xx - 1193) ** 2 + (yy - 638) ** 2 < 16 ** 2] = [0, 0, 121]
+        self.image[(xx - 1248) ** 2 + (yy - 616) ** 2 < 16 ** 2] = [251, 253, 253]
+        self.image[630:647, 1190:1193] = 245
+        self.image[607:624, 1245:1248] = 25
+        self.hud = self.stack.enter_context(patch.object(trade, "cruise_hud_state", return_value="absent"))
+        self.overlay = self.stack.enter_context(patch.object(trade, "_manual_two_city_ocr_detail_from_image",
+                                                            return_value=types.SimpleNamespace(hit=False)))
         self.argv = types.SimpleNamespace(image=self.image, node_name=PREFIX + "TapTravelContinue")
         path = ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json"
         self.pipeline = json.loads(path.read_text(encoding="utf-8"))
 
     def continue_action(self, texts: list[str]) -> bool:
-        with patch.object(trade, "_ocr_texts", return_value=texts):
-            return trade.ManualTwoCityBusinessTravelContinueIfNeededAction().run(self.context, self.argv)
+        with (
+            patch.object(trade, "_ocr_texts", return_value=texts),
+            patch.object(trade, "_manual_two_city_screencap", return_value=self.image),
+            patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=(True, [], texts)),
+        ):
+            self.assertTrue(trade.ManualTwoCityBusinessTravelContinueIfNeededAction().run(self.context, self.argv))
+            return self.payload.call_args.args[1]["should_tap"]
 
     def test_startup_recognizes_only_an_unobstructed_travel_hud(self):
         for name, texts, hit, loading, expected in (
@@ -100,6 +116,11 @@ class TravelStopRecoveryTest(unittest.TestCase):
                 if any(re.search(pattern, text) for pattern in expected for text in texts):
                     return name
             elif recognition["type"] == "Custom":
+                if name == PREFIX + "TravelStallDispatch":
+                    check = trade.ManualTwoCityBusinessTravelStallPendingRecognition()
+                    if check.analyze(self.context, self.argv).box is not None:
+                        return name
+                    continue
                 self.assertEqual(name, PREFIX + "TapTravelContinue")
                 with patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=(True, [], texts)):
                     result = trade.ManualTwoCityBusinessTravelContinueAvailableRecognition().analyze(self.context, self.argv)
@@ -166,6 +187,57 @@ class TravelStopRecoveryTest(unittest.TestCase):
         )
         capture.assert_not_called()
 
+    def test_dusk_cruise_and_obscured_frames_block_both_d_checks(self) -> None:
+        # The route OCR still succeeds even if it drops the cruise text under a popup.
+        log = self.stack.enter_context(patch.object(trade, "_append_user_log"))
+        for state in ("cruising", "obscured"):
+            with self.subTest(state=state):
+                self.hud.return_value = state
+                self.assertFalse(self.continue_action(STOPPED_TEXTS))
+                guard = trade.ManualTwoCityBusinessTravelContinueAvailableRecognition()
+                with patch.object(trade, "_manual_two_city_ocr_entries_from_image") as ocr:
+                    result = guard.analyze(self.context, self.argv)
+                self.assertEqual(result.detail["reason"], state)
+                self.assertIsNone(result.box)
+                ocr.assert_not_called()
+                self.assertEqual(self.state["travel_last_status"]["cruising"], state == "cruising")
+        log.assert_not_called()
+
+    def test_actual_click_rechecks_after_mouse_release_for_trade_and_mainline(self) -> None:
+        action = trade.ManualTwoCityBusinessTapTravelContinueAction()
+        for node in (PREFIX + "TapTravelContinue", "MainlineTravelContinue"):
+            for released, hud, clicks in ((False, "absent", 0), (True, "obscured", 0),
+                                          (True, "cruising", 0), (True, "absent", 1)):
+                with self.subTest(node=node, released=released, hud=hud):
+                    events = []
+                    self.hud.return_value = hud
+                    with (
+                        patch.object(trade, "wait_mouse_button_released", side_effect=lambda _: events.append("release") or released),
+                        patch.object(trade, "_raw_screencap", side_effect=lambda _: events.append("frame") or self.image),
+                        patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=(True, [], STOPPED_TEXTS)),
+                        patch.object(trade, "run_guarded_click", return_value=True) as tap,
+                    ):
+                        self.assertEqual(action.run(self.context, types.SimpleNamespace(node_name=node)), bool(clicks))
+                    self.assertEqual(events, ["release", "frame"] if released else ["release"])
+                    self.assertEqual(tap.call_count, clicks)
+                    if clicks:
+                        tap.assert_called_once_with(self.context, node + "GuardedTap", 1248, 616, wait_release=False)
+
+    def test_missing_cruise_template_alone_never_authorizes_d(self) -> None:
+        # Both disks identify a stopped train even when OCR misses “立即返航”.
+        self.assertTrue(self.continue_action(STOPPED_TEXTS[:2]))
+        guard = trade.ManualTwoCityBusinessTravelContinueAvailableRecognition()
+        for image in (self.image // 2, np.zeros_like(self.image), self.image[:, :1100]):
+            with self.subTest(shape=image.shape, max=image.max()):
+                with patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=(True, [], STOPPED_TEXTS)):
+                    self.assertIsNone(guard.analyze(self.context, types.SimpleNamespace(image=image)).box)
+        for overlay in (None, types.SimpleNamespace(hit=True)):
+            with self.subTest(overlay=overlay):
+                self.overlay.return_value = overlay
+                self.assertFalse(self.continue_action(STOPPED_TEXTS))
+                with patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=(True, [], STOPPED_TEXTS)):
+                    self.assertIsNone(guard.analyze(self.context, self.argv).box)
+
     def test_resumed_cruising_between_initial_check_and_click_is_rejected(self) -> None:
         self.assertTrue(self.continue_action(STOPPED_TEXTS))
         with patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=(True, [], CRUISING_TEXTS)):
@@ -197,22 +269,21 @@ class TravelStopRecoveryTest(unittest.TestCase):
 
     def run_watchdog_then_continue(self, texts: list[str]) -> bool:
         with patch.object(trade, "_manual_two_city_ocr_entries", return_value=(True, [], texts)) as ocr:
-            stalled = trade.ManualTwoCityBusinessTravelStallWatchdogAction().run(self.context, self.argv)
+            self.assertTrue(trade.ManualTwoCityBusinessTravelStallWatchdogAction().run(self.context, self.argv))
         ocr.assert_called_once()
-        self.assertFalse(stalled)
-        progress_name = self.select_travel_candidate("TravelStallWatchdog", "on_error", texts)
+        progress_name = self.select_travel_candidate("TravelStallWatchdog", "next", texts)
         self.assertEqual(progress_name, PREFIX + "TravelInProgress")
         should_continue = self.continue_action(texts)
-        progress_node = self.pipeline[progress_name]
+        tap_name = self.select_travel_candidate("TravelInProgress", "next", texts)
         if should_continue:
-            tap_name = self.select_travel_candidate("TravelInProgress", "next", texts)
             self.assertEqual(tap_name, PREFIX + "TapTravelContinue")
             with patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=(True, [], texts)):
                 result = trade.ManualTwoCityBusinessTravelContinueAvailableRecognition().analyze(self.context, self.argv)
             self.assertIsNotNone(result.box)
-            self.assertEqual(self.pipeline[tap_name]["action"]["param"]["target"], [1248, 616])
+            self.assertEqual(self.pipeline[tap_name]["action"]["param"]["custom_action"],
+                             "manual_two_city_business_tap_travel_continue")
         else:
-            self.assertEqual(progress_node["on_error"], PREFIX + "TravelMonitor")
+            self.assertEqual(tap_name, PREFIX + "TravelMonitor")
         return should_continue
 
     def test_non_stalled_watchdog_falls_through_to_stopped_train_recovery(self) -> None:
@@ -242,9 +313,9 @@ class TravelStopRecoveryTest(unittest.TestCase):
         for texts in (["正在规划逃生路线"], ["00:18", "3/3"], ["访问地区"], ["确认"], []):
             with self.subTest(texts=texts):
                 with patch.object(trade, "_manual_two_city_ocr_entries", return_value=(False, [], texts)):
-                    self.assertFalse(trade.ManualTwoCityBusinessTravelStallWatchdogAction().run(self.context, self.argv))
+                    self.assertTrue(trade.ManualTwoCityBusinessTravelStallWatchdogAction().run(self.context, self.argv))
                 self.assertEqual(
-                    self.select_travel_candidate("TravelStallWatchdog", "on_error", texts),
+                    self.select_travel_candidate("TravelStallWatchdog", "next", texts),
                     PREFIX + "TravelMonitor",
                 )
                 self.assertFalse(self.state.get("travel_stall_restart_pending"))
@@ -258,12 +329,26 @@ class TravelStopRecoveryTest(unittest.TestCase):
                     PREFIX + "TravelMonitor",
                 )
 
+    def test_pending_stall_takes_precedence_once_for_normal_and_pickup_loops(self) -> None:
+        for pending in ("travel_stall_restart_pending", "travel_stall_failed_pending"):
+            for node in ("TravelStallWatchdog", "TravelPickupProgressCheck"):
+                with self.subTest(pending=pending, node=node):
+                    self.state[pending] = True
+                    self.assertEqual(self.select_travel_candidate(node, "next", CRUISING_TEXTS),
+                                     PREFIX + "TravelStallDispatch")
+                    action = trade.ManualTwoCityBusinessTravelStallDispatchAction()
+                    self.assertEqual(action.run(self.context, self.argv), pending == "travel_stall_restart_pending")
+                    fallback = "TravelInProgress" if node == "TravelStallWatchdog" else "TravelPickupContinue"
+                    self.assertEqual(self.select_travel_candidate(node, "next", CRUISING_TEXTS), PREFIX + fallback)
+
     def test_pipeline_preserves_watchdog_order_and_fresh_guard_before_d(self) -> None:
         candidates = self.pipeline[PREFIX + "TravelMonitor"]["next"]
         self.assertLess(candidates.index(PREFIX + "TravelStallWatchdog"), candidates.index(PREFIX + "TravelInProgress"))
-        self.assertEqual(self.pipeline[PREFIX + "TravelStallWatchdog"]["on_error"], [
-            PREFIX + "TravelInProgress", PREFIX + "TravelMonitor",
+        self.assertEqual(self.pipeline[PREFIX + "TravelStallWatchdog"]["next"], [
+            PREFIX + "TravelStallDispatch", PREFIX + "TravelInProgress", PREFIX + "TravelMonitor",
         ])
+        dispatch = self.pipeline[PREFIX + "TravelStallDispatch"]["recognition"]
+        self.assertEqual(dispatch["param"]["custom_recognition"], "manual_two_city_business_travel_stall_pending")
         progress = self.pipeline[PREFIX + "TravelInProgress"]
         self.assertEqual(progress["next"], [PREFIX + "TapTravelContinue", PREFIX + "TravelMonitor"])
         monitor = self.pipeline[PREFIX + "TravelMonitor"]
@@ -275,12 +360,18 @@ class TravelStopRecoveryTest(unittest.TestCase):
         tap = self.pipeline[PREFIX + "TapTravelContinue"]
         self.assertEqual(tap["recognition"]["type"], "Custom")
         self.assertEqual(tap["recognition"]["param"]["custom_recognition"], "manual_two_city_business_travel_continue_available")
-        self.assertEqual(tap["action"]["type"], "Click")
-        self.assertEqual(tap["action"]["param"]["target"], [1248, 616])
+        self.assertEqual(tap["action"]["type"], "Custom")
+        self.assertEqual(tap["action"]["param"]["custom_action"], "manual_two_city_business_tap_travel_continue")
         self.assertEqual(tap["pre_delay"], 0)
         self.assertEqual(tap["post_delay"], 900)
         self.assertEqual(tap["next"], PREFIX + "TravelMonitor")
         self.assertEqual(tap["on_error"], PREFIX + "TravelMonitor")
+        mainline = json.loads((ROOT / "assets/resource/base/pipeline/mainline/mainline_advance.json").read_text("utf-8"))
+        mainline_tap = mainline["MainlineTravelContinue"]
+        self.assertEqual(mainline_tap["custom_recognition"], tap["recognition"]["param"]["custom_recognition"])
+        self.assertEqual(mainline_tap["custom_action"], tap["action"]["param"]["custom_action"])
+        self.assertEqual(mainline_tap["pre_delay"], 0)
+        self.assertEqual(mainline_tap["on_error"], ["MainlineAdvanceLoop"])
 
 
 if __name__ == "__main__":

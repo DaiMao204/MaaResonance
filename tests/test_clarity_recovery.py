@@ -6,6 +6,7 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.clarity_recovery import (
     choose_clarity_card,
@@ -152,7 +153,8 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
         self.assertIsNone(choose_clarity_card(cards, limits=limits, used_counts={"huashi": 8}))
 
     def run_recovery(self, limits, screens, used=None, *, captures=None):
-        from agent import clarity_recovery_action as recovery
+        with offline_agent_import():
+            from agent import clarity_recovery_action as recovery
 
         counts = dict(used or {})
         argv = SimpleNamespace(node_name="TestRecovery", task_detail=SimpleNamespace(task_id=71),

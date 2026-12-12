@@ -126,7 +126,7 @@
                     "label": "7号自由港",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "7号自由港"
                             }
                         }
@@ -137,7 +137,7 @@
                     "label": "云岫桥基地",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "云岫桥基地"
                             }
                         }
@@ -148,7 +148,7 @@
                     "label": "修格里城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "修格里城"
                             }
                         }
@@ -159,7 +159,7 @@
                     "label": "塔图站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "塔图站"
                             }
                         }
@@ -170,7 +170,7 @@
                     "label": "岚心城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "岚心城"
                             }
                         }
@@ -181,7 +181,7 @@
                     "label": "曼德矿场",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "曼德矿场"
                             }
                         }
@@ -192,7 +192,7 @@
                     "label": "栖羽站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "栖羽站"
                             }
                         }
@@ -203,7 +203,7 @@
                     "label": "武林源",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "武林源"
                             }
                         }
@@ -214,7 +214,7 @@
                     "label": "汇流塔",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "汇流塔"
                             }
                         }
@@ -225,7 +225,7 @@
                     "label": "海角城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "海角城"
                             }
                         }
@@ -236,7 +236,7 @@
                     "label": "淘金乐园",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "淘金乐园"
                             }
                         }
@@ -247,7 +247,7 @@
                     "label": "澄明数据中心",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "澄明数据中心"
                             }
                         }
@@ -258,7 +258,7 @@
                     "label": "维蒂林场",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "维蒂林场"
                             }
                         }
@@ -269,7 +269,7 @@
                     "label": "荒原站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "荒原站"
                             }
                         }
@@ -280,7 +280,7 @@
                     "label": "贡露城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "贡露城"
                             }
                         }
@@ -291,7 +291,7 @@
                     "label": "远星大桥",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "远星大桥"
                             }
                         }
@@ -302,7 +302,7 @@
                     "label": "铁盟哨站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "铁盟哨站"
                             }
                         }
@@ -313,7 +313,7 @@
                     "label": "阿妮塔发射中心",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "阿妮塔发射中心"
                             }
                         }
@@ -324,7 +324,7 @@
                     "label": "阿妮塔战备工厂",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "阿妮塔战备工厂"
                             }
                         }
@@ -335,7 +335,7 @@
                     "label": "阿妮塔能源研究所",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "阿妮塔能源研究所"
                             }
                         }
@@ -346,7 +346,7 @@
                     "label": "黑月游乐城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_1": "黑月游乐城"
                             }
                         }
@@ -369,7 +369,7 @@
                     "label": "7号自由港",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "7号自由港"
                             }
                         }
@@ -380,7 +380,7 @@
                     "label": "云岫桥基地",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "云岫桥基地"
                             }
                         }
@@ -391,7 +391,7 @@
                     "label": "修格里城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "修格里城"
                             }
                         }
@@ -402,7 +402,7 @@
                     "label": "塔图站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "塔图站"
                             }
                         }
@@ -413,7 +413,7 @@
                     "label": "岚心城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "岚心城"
                             }
                         }
@@ -424,7 +424,7 @@
                     "label": "曼德矿场",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "曼德矿场"
                             }
                         }
@@ -435,7 +435,7 @@
                     "label": "栖羽站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "栖羽站"
                             }
                         }
@@ -446,7 +446,7 @@
                     "label": "武林源",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "武林源"
                             }
                         }
@@ -457,7 +457,7 @@
                     "label": "汇流塔",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "汇流塔"
                             }
                         }
@@ -468,7 +468,7 @@
                     "label": "海角城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "海角城"
                             }
                         }
@@ -479,7 +479,7 @@
                     "label": "淘金乐园",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "淘金乐园"
                             }
                         }
@@ -490,7 +490,7 @@
                     "label": "澄明数据中心",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "澄明数据中心"
                             }
                         }
@@ -501,7 +501,7 @@
                     "label": "维蒂林场",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "维蒂林场"
                             }
                         }
@@ -512,7 +512,7 @@
                     "label": "荒原站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "荒原站"
                             }
                         }
@@ -523,7 +523,7 @@
                     "label": "贡露城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "贡露城"
                             }
                         }
@@ -534,7 +534,7 @@
                     "label": "远星大桥",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "远星大桥"
                             }
                         }
@@ -545,7 +545,7 @@
                     "label": "铁盟哨站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "铁盟哨站"
                             }
                         }
@@ -556,7 +556,7 @@
                     "label": "阿妮塔发射中心",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "阿妮塔发射中心"
                             }
                         }
@@ -567,7 +567,7 @@
                     "label": "阿妮塔战备工厂",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "阿妮塔战备工厂"
                             }
                         }
@@ -578,7 +578,7 @@
                     "label": "阿妮塔能源研究所",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "阿妮塔能源研究所"
                             }
                         }
@@ -589,7 +589,7 @@
                     "label": "黑月游乐城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPriorityCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "priority_city_slot_2": "黑月游乐城"
                             }
                         }
@@ -608,7 +608,7 @@
                     "label": "7号自由港",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_001": "7号自由港"
                             }
                         }
@@ -619,7 +619,7 @@
                     "label": "云岫桥基地",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_002": "云岫桥基地"
                             }
                         }
@@ -630,7 +630,7 @@
                     "label": "修格里城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_003": "修格里城"
                             }
                         }
@@ -641,7 +641,7 @@
                     "label": "塔图站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_004": "塔图站"
                             }
                         }
@@ -652,7 +652,7 @@
                     "label": "岚心城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_005": "岚心城"
                             }
                         }
@@ -663,7 +663,7 @@
                     "label": "曼德矿场",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_006": "曼德矿场"
                             }
                         }
@@ -674,7 +674,7 @@
                     "label": "栖羽站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_007": "栖羽站"
                             }
                         }
@@ -685,7 +685,7 @@
                     "label": "汇流塔",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_009": "汇流塔"
                             }
                         }
@@ -696,7 +696,7 @@
                     "label": "海角城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_010": "海角城"
                             }
                         }
@@ -707,7 +707,7 @@
                     "label": "淘金乐园",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_011": "淘金乐园"
                             }
                         }
@@ -718,7 +718,7 @@
                     "label": "澄明数据中心",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_012": "澄明数据中心"
                             }
                         }
@@ -729,7 +729,7 @@
                     "label": "维蒂林场",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_013": "维蒂林场"
                             }
                         }
@@ -740,7 +740,7 @@
                     "label": "荒原站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_014": "荒原站"
                             }
                         }
@@ -751,7 +751,7 @@
                     "label": "贡露城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_015": "贡露城"
                             }
                         }
@@ -762,7 +762,7 @@
                     "label": "远星大桥",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_016": "远星大桥"
                             }
                         }
@@ -773,7 +773,7 @@
                     "label": "铁盟哨站",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_017": "铁盟哨站"
                             }
                         }
@@ -784,7 +784,7 @@
                     "label": "阿妮塔发射中心",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_018": "阿妮塔发射中心"
                             }
                         }
@@ -795,7 +795,7 @@
                     "label": "阿妮塔战备工厂",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_019": "阿妮塔战备工厂"
                             }
                         }
@@ -806,7 +806,7 @@
                     "label": "阿妮塔能源研究所",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_020": "阿妮塔能源研究所"
                             }
                         }
@@ -817,7 +817,7 @@
                     "label": "黑月游乐城",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetExcludeCities": {
-                            "custom_action_param": {
+                            "attach": {
                                 "exclude_city_021": "黑月游乐城"
                             }
                         }
@@ -841,7 +841,7 @@
             ],
             "pipeline_override": {
                 "AutoTwoCityBusinessSetPlannerParams": {
-                    "custom_action_param": {
+                    "attach": {
                         "max_restock": "{max_restock}"
                     }
                 }
@@ -858,7 +858,7 @@
                     "label": "综合",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPlannerParams": {
-                            "custom_action_param": {
+                            "attach": {
                                 "wulinyuan_priority": "total"
                             }
                         }
@@ -869,7 +869,7 @@
                     "label": "交子优先",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPlannerParams": {
-                            "custom_action_param": {
+                            "attach": {
                                 "wulinyuan_priority": "jiaozi"
                             }
                         }
@@ -880,7 +880,7 @@
                     "label": "铁盟币优先",
                     "pipeline_override": {
                         "AutoTwoCityBusinessSetPlannerParams": {
-                            "custom_action_param": {
+                            "attach": {
                                 "wulinyuan_priority": "tiemeng"
                             }
                         }

@@ -75,6 +75,7 @@ def run_pickup_window(
     interval between press starts. The first click also waits this long from
     window entry, so consecutive windows cannot bypass the release gap.
     Delayed HUD checks permit at most one tap when still fresh.
+    With hud_interval=0, capture after the release gap and validate every tap.
     A missed HUD pauses input and permits one immediate fresh-frame recheck;
     only two consecutive misses end the window as ``travel_hud_lost``.
     """
@@ -132,6 +133,15 @@ def run_pickup_window(
             return interrupted
         if result["click_attempts"] >= MAX_PICKUP_CLICKS:
             return finish("click_limit")
+        if hud_interval == 0:
+            # Capture immediately before the next tap. A popup may have opened
+            # since the previous click, including during its release gap.
+            delay = last_click_completed_at + tap_interval - clock()
+            if delay > 0:
+                sleep(min(delay, max(0.0, deadline - clock())))
+                interrupted = interrupt()
+                if interrupted is not None:
+                    return interrupted
         frame_started_at = clock()
         result["frames"] += 1
         try:

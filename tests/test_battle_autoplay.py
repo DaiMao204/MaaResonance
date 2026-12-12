@@ -7,7 +7,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from agent import battle_autoplay_action as baa
+from tests.offline_agent import offline_agent_import
+
+with offline_agent_import():
+    from agent import battle_autoplay_action as baa
 from maa_resonance.logic.battle_autoplay import (
     BattleState,
     CardSlot,

@@ -20,22 +20,23 @@ if str(PROJECT_ROOT) not in sys.path:
 os.chdir(PROJECT_ROOT)
 
 import auto_shop_action
-import battle_autoplay_action
+from agent import battle_autoplay_action
 from agent import clarity_recovery_action
 import coop_assault_action
 import daily_routine_action
 import event_stage_farm_action
 import event_story_daily_action
 import guarded_click_action
-import island_plan_action
+from agent import island_plan_action
 import mainline_quest_action
 import network_guard_action
-import prison_plan_action
+from agent import prison_plan_action
 import profile_prestige_action
 import security_agency_action
 import story_skip_action
 import team_formation_action
 from agent import wake_up_action
+from agent.utils.error_screenshots import maintain_error_screenshots
 from maa_resonance.logic import profile_parser
 
 
@@ -68,8 +69,11 @@ def main():
 
     print(f"Agent started: {socket_id}", flush=True)
     print_runtime_diagnostics()
-    AgentServer.join()
-    AgentServer.shut_down()
+    try:
+        with maintain_error_screenshots(Path(log_dir)):
+            AgentServer.join()
+    finally:
+        AgentServer.shut_down()
 
 
 if __name__ == "__main__":

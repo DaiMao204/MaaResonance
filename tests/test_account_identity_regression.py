@@ -202,6 +202,48 @@ class AccountIdentityRegressionTest(unittest.TestCase):
             self.assertEqual(pipeline[name]["next"], "ManualTwoCityBusinessAccountIdentityDispatch")
             self.assertEqual(pipeline[name]["on_error"][0], "ManualTwoCityBusinessAccountIdentityFailedStop")
 
+    def test_empty_main_map_ocr_dispatches_drawer_for_both_uid_actions(self) -> None:
+        from unittest.mock import Mock
+
+        argv = types.SimpleNamespace(reco_detail=None)
+        image = object()
+        for action, prefix in ((trade.ManualTwoCityBusinessAccountIdentityReadAction, "TradeUidDrawer"),
+                               (trade.ProfileUidReadAction, "ProfileUidDrawer")):
+            for uid in ("", "1234567890"):
+                self.state["account_identity_confirmed"] = False
+                ctx = types.SimpleNamespace(run_recognition=Mock(return_value=None))
+                with (self.subTest(action=action, drawer_ok=bool(uid)),
+                      patch.object(trade, "_raw_screencap", return_value=image),
+                      patch.object(trade, "_read_uid_via_avatar_drawer", return_value=uid) as drawer,
+                      patch.object(trade, "_load_account_config", return_value={})):
+                    self.assertEqual(action().run(ctx, argv), bool(uid))
+                    ctx.run_recognition.assert_called_once_with("AccountProfileMainMapUidOcr", image)
+                    drawer.assert_called_once_with(ctx, prefix)
+                    if not uid:
+                        self.save_profile.assert_not_called()
+                        if prefix == "TradeUidDrawer":
+                            self.assertTrue(self.state["account_identity_failed"])
+                    self.save_profile.reset_mock()
+
+    def test_garbled_prefix_and_cached_second_number_require_drawer_for_both_actions(self) -> None:
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        for label in ("0：", "UD:"):
+            entries = [{"text": label + "1234567890", "score": 0.99},
+                       {"text": "9876543210", "score": 0.99}]
+            argv = types.SimpleNamespace(reco_detail={"all": entries, "filtered": entries, "best": entries[0]})
+            for action in (trade.ManualTwoCityBusinessAccountIdentityReadAction, trade.ProfileUidReadAction):
+                for confirmed in ("1234567890", ""):
+                    self.state.update(account_identity_confirmed=False, account_identity_uid="")
+                    self.save_profile.reset_mock()
+                    with (self.subTest(label=label, action=action, confirmed=bool(confirmed)),
+                          patch.object(trade, "_load_account_config", side_effect=lambda uid: self.account(uid)) as load,
+                          patch.object(trade, "_read_uid_via_avatar_drawer", return_value=confirmed) as drawer):
+                        self.assertEqual(action().run(ctx, argv), bool(confirmed))
+                        drawer.assert_called_once()
+                        self.assertNotIn(("9876543210",), [call.args for call in load.call_args_list])
+                        if not confirmed:
+                            self.save_profile.assert_not_called()
+
     def test_required_drawer_failure_rejects_even_a_well_formed_uid(self) -> None:
         ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
         uid = "8020083699"

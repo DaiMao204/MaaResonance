@@ -4,6 +4,7 @@ import re
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
+from tests.offline_agent import offline_agent_import
 
 
 PIPELINE = json.loads(
@@ -39,7 +40,8 @@ class MainlineMapNavigationTest(unittest.TestCase):
         )
 
     def test_map_recognition_rejects_a_blocking_panel_on_the_target_frame(self):
-        from agent.mainline_quest_action import MainlineMapUnobstructedRecognition
+        with offline_agent_import():
+            from agent.mainline_quest_action import MainlineMapUnobstructedRecognition
 
         hit = SimpleNamespace(hit=True, box=(80, 100, 30, 20))
         miss = SimpleNamespace(hit=False, box=None)

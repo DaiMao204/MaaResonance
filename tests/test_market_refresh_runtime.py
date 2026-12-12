@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import unittest
 from contextlib import ExitStack
+from pathlib import Path
 from unittest.mock import patch
 
 from tests.test_trade_runtime_fix import trade
@@ -88,8 +90,8 @@ class MarketRefreshRuntimeTest(unittest.TestCase):
         self.auto.assert_not_called()
         self.manual.assert_not_called()
 
-    def test_continuous_round_starts_new_route_at_last_sale_city(self):
-        self.state.update(active_leg_index=1, current_city="甲", run_mode="until_fatigue_exhausted")
+    def test_default_round_starts_new_route_at_last_sale_city(self):
+        self.state.update(active_leg_index=1, current_city="甲")
         self.auto.return_value = self.plan("甲", "丙", stamp=1800)
         self.assertTrue(trade.ManualTwoCityBusinessAfterSellAction().run(None, None))
         self.assertEqual(self.auto.call_args.kwargs["departure_city"], "甲")
@@ -97,6 +99,44 @@ class MarketRefreshRuntimeTest(unittest.TestCase):
         self.assertEqual(self.state["completed_rounds"], 1)
         self.assertEqual(self.state["active_leg_index"], 0)
         self.assertEqual(trade._manual_two_city_active_leg()["sell_city"], "丙")
+
+    def test_individually_added_trade_tasks_share_the_continuous_default(self):
+        resources = Path(__file__).resolve().parents[1] / "assets" / "resource"
+        mode = "ManualTwoCityRunMode"
+        node = "ManualTwoCityBusinessSetRunMode"
+        manual = json.loads((resources / "tasks/ManualTwoCityBusiness.json").read_text(encoding="utf-8"))
+        auto = json.loads((resources / "tasks/AutoTwoCityBusiness.json").read_text(encoding="utf-8"))
+        for task in (manual["task"][0], auto["task"][0]):
+            with self.subTest(task=task["name"]):
+                self.assertIn(mode, task["option"])
+        option = manual["option"][mode]
+        self.assertEqual(option["default_case"], "until_fatigue_exhausted")
+        for case in option["cases"]:
+            self.assertEqual(case["pipeline_override"][node]["custom_action_param"]["run_mode"], case["name"])
+        self.assertIn("one_round", [case["name"] for case in option["cases"]])
+        pipeline = resources / "base/pipeline/business/trade/manual_two_city_business.json"
+        params = json.loads(pipeline.read_text(encoding="utf-8"))[node]["action"]["param"]
+        self.assertEqual(params["custom_action_param"]["run_mode"], option["default_case"])
+
+    def test_manual_default_repeats_the_planned_pair_and_stops_at_fatigue(self):
+        self.state.update(auto_route_enabled=False, active_leg_index=1, current_city="甲")
+        self.manual.return_value = self.plan("甲", "乙", stamp=1800)
+        self.assertTrue(trade.ManualTwoCityBusinessAfterSellAction().run(None, None))
+        self.manual.assert_called_once()
+        self.auto.assert_not_called()
+        self.assertEqual(self.state["completed_rounds"], 1)
+        self.assertEqual(trade._manual_two_city_active_leg()["sell_city"], "乙")
+        trade.ManualTwoCityBusinessDepartFatiguePopupAction().run(None, None)
+        self.assertEqual(self.state["trade_phase"], "done")
+        self.assertEqual(self.state["terminal_status"], trade.MANUAL_TWO_CITY_TERMINAL_FATIGUE_EXHAUSTED)
+
+    def test_missing_execution_mode_and_saved_one_round(self):
+        for missing in (None, "", "  "):
+            with self.subTest(missing=missing):
+                self.assertEqual(trade._manual_two_city_run_mode(missing), "until_fatigue_exhausted")
+        self.state["run_mode"] = "one_round"
+        self.assertTrue(trade._manual_two_city_until_fatigue_exhausted({}))
+        self.assertFalse(trade._manual_two_city_until_fatigue_exhausted(self.state))
 
     def test_invalid_route_stops_before_applying_or_retrying(self):
         previous = self.state["result"]

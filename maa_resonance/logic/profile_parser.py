@@ -151,6 +151,10 @@ def clean_text(text: str) -> str:
 def parse_account_uid(texts: list[str]) -> str | None:
     """Parse account UID from OCR texts around the main-map UID area."""
     cleaned_texts = [clean_text(text) for text in texts if str(text).strip()]
+    # When the UID label collapses to UD or 0, its digits can be wrong too.
+    # Confirm in the avatar drawer before trusting any other box on this frame.
+    if any(re.match(r"^(?:UD(?=[:\d]|$)|[0０]:)", text, re.I) for text in cleaned_texts):
+        return None
     # Low-resolution UID labels in main-map captures also read UHD/VID/WID/HID.
     label = r"(?<![A-Z0-9])(?:U[I1H]D|[VWH]ID|ID):?"
     # OCR boxes can arrive in x order: the level above the UID may follow it.

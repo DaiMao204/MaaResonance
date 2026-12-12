@@ -437,17 +437,13 @@
         "recognition": "Custom",
         "custom_recognition": "manual_two_city_business_travel_continue_available",
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "custom_action_param": {
-            "target": [
-                1248,
-                616,
-                1,
-                1
-            ]
-        },
+        "custom_action": "manual_two_city_business_tap_travel_continue",
+        "pre_delay": 0,
         "post_delay": 900,
         "next": [
+            "MainlineAdvanceLoop"
+        ],
+        "on_error": [
             "MainlineAdvanceLoop"
         ]
     },

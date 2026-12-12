@@ -125,22 +125,11 @@
             "name": "PcLaunchGame",
             "label": "打开 PC 游戏（连接前）",
             "description": "用 Windows 快捷方式打开游戏，等游戏窗口出现后再连接。游戏已经打开时直接连接现有窗口。",
-            "controller": [
-                "Win32",
-                "Win32BackgroundWindowPos",
-                "Win32BackgroundCursorPos"
-            ],
-            "resource": [
-                "official"
-            ],
+            "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
+            "resource": ["official"],
             "exec": "python",
-            "args": [
-                "-u",
-                "../agent/pc_launch_game.py"
-            ],
-            "option": [
-                "PcGameShortcut"
-            ]
+            "args": ["-u", "../agent/pc_launch_game.py"],
+            "option": ["PcGameShortcut"]
         }
     ],
     "global_option": [
@@ -374,8 +363,7 @@
                     "name": "PrisonPlanScan",
                     "enabled": false,
                     "option": {
-                        "PrisonPlanExecMode": "ExecuteSafeAuto",
-                        "PrisonPlanAutoScope": "FullSafe",
+                        "PrisonPlanExecMode": "PlanOnly",
                         "PrisonPlanReserveCoins": "Reserve15M",
                         "PrisonPlanAutoOpenReport": "No",
                         "PrisonPlanDebugExport": "LogAndBundle"
@@ -459,7 +447,7 @@
         {
             "name": "auto-business",
             "label": "自动跑商",
-            "description": "在安卓模拟器中启动游戏，自动规划并执行双城跑商。",
+            "description": "根据行情自动选择两座城市，往返跑商直到疲劳耗尽。支持安卓模拟器和国服 PC 客户端。",
             "task": [
                 {
                     "name": "LaunchGame",
@@ -493,7 +481,7 @@
         {
             "name": "manual-business",
             "label": "手动跑商",
-            "description": "在安卓模拟器中启动游戏，按指定起点和目标城市执行双城跑商。",
+            "description": "在指定的起点和目标城市之间往返跑商，直到疲劳耗尽。支持安卓模拟器和国服 PC 客户端。",
             "task": [
                 {
                     "name": "LaunchGame",
@@ -533,90 +521,10 @@
             "name": "pc-launch-game",
             "label": "PC 启动游戏",
             "description": "从快捷方式打开游戏，处理启动提示并尝试进入大厅。已在行车或战斗时保留当前画面。找不到快捷方式时，展开「打开 PC 游戏（连接前）」填写 .lnk 文件路径。",
-            "controller": [
-                "Win32",
-                "Win32BackgroundWindowPos",
-                "Win32BackgroundCursorPos"
-            ],
+            "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
             "task": [
-                {
-                    "name": "__MXU_PRETASK__PcLaunchGame",
-                    "enabled": true
-                },
-                {
-                    "name": "LaunchGame",
-                    "enabled": true
-                }
-            ]
-        },
-        {
-            "name": "pc-manual-business",
-            "label": "PC 手动跑商（一轮）",
-            "description": "从已打开的国服 PC 客户端出发，在指定的两座城市间往返一次。去程和回程都不使用进货书。",
-            "task": [
-                {
-                    "name": "ManualTwoCityBusiness",
-                    "enabled": true,
-                    "option": {
-                        "ManualTwoCityStartCity": "修格里城",
-                        "ManualTwoCityStartParams": {
-                            "start_book": "0",
-                            "start_bargain_percent": "0",
-                            "start_raise_percent": "0"
-                        },
-                        "ManualTwoCityTargetCity": "7号自由港",
-                        "ManualTwoCityTargetParams": {
-                            "target_book": "0",
-                            "target_bargain_percent": "0",
-                            "target_raise_percent": "0"
-                        },
-                        "ManualTwoCityRunMode": "one_round",
-                        "ManualTwoCityAccountProfileReadMode": "none",
-                        "ManualTwoCityUseHaggleBook": "No",
-                        "ManualTwoCityWulinyuanEnabled": "No",
-                        "ManualTwoCityAutoImpactDrill": "No",
-                        "ManualTwoCityAutoSpeedProjectile": "No",
-                        "ManualTwoCityAutoPickup": "No",
-                        "ManualTwoCityAutoDrink": "No",
-                        "ManualTwoCityAutoBento": "No",
-                        "ManualTwoCityUseMedicine": "No"
-                    }
-                }
-            ]
-        },
-        {
-            "name": "pc-auto-business",
-            "label": "PC 自动跑商（一轮）",
-            "description": "从已打开的国服 PC 客户端自动选择两座城市，完成一次往返。全程进货书上限为 0，关闭自动使用消耗品。",
-            "controller": [
-                "Win32",
-                "Win32BackgroundWindowPos",
-                "Win32BackgroundCursorPos"
-            ],
-            "task": [
-                {
-                    "name": "AutoTwoCityBusiness",
-                    "enabled": true,
-                    "option": {
-                        "AutoTwoCityPriorityCity1": "none",
-                        "AutoTwoCityPriorityCity2": "none",
-                        "AutoTwoCityExcludeCities": [],
-                        "AutoTwoCityPlannerParams": {
-                            "max_restock": "0"
-                        },
-                        "AutoTwoCityWulinyuanPriority": "total",
-                        "ManualTwoCityRunMode": "one_round",
-                        "ManualTwoCityAccountProfileReadMode": "none",
-                        "ManualTwoCityUseHaggleBook": "No",
-                        "ManualTwoCityWulinyuanEnabled": "No",
-                        "ManualTwoCityAutoImpactDrill": "No",
-                        "ManualTwoCityAutoSpeedProjectile": "No",
-                        "ManualTwoCityAutoPickup": "No",
-                        "ManualTwoCityAutoDrink": "No",
-                        "ManualTwoCityAutoBento": "No",
-                        "ManualTwoCityUseMedicine": "No"
-                    }
-                }
+                {"name": "__MXU_PRETASK__PcLaunchGame", "enabled": true},
+                {"name": "LaunchGame", "enabled": true}
             ]
         },
         {
@@ -632,8 +540,8 @@
         },
         {
             "name": "prison-plan-scan",
-            "label": "整顿中心（监狱）自动（实验型）",
-            "description": "整顿中心（监狱）专属自动管家（支持抽屉远程打开，亦可并入一键自动日常）：先扫描整顿等级、建筑、双仓、商店工票与黑月订单，再在铁盟币保留底线、零桦石像素护栏与 1/6/16/26/36/46 阶梯锁保护下安全自动执行 14 项细分动作，并自动生成 HTML 看板与 config/planning/logs/ 脱敏排错压缩包。",
+            "label": "整顿中心经营（实验性）",
+            "description": "默认扫描整顿中心并生成规划报告。需要交单、扩仓或兑换配方时，可在任务里选择自动执行。",
             "task": [
                 {
                     "name": "PrisonPlanScan",
@@ -643,8 +551,8 @@
         },
         {
             "name": "island-plan-scan",
-            "label": "海岛（蜃息岛）自动（实验型）",
-            "description": "海岛（蜃息岛）专属自动管家（支持活动中心经营活动远程直达，亦可并入一键自动日常）：先读取海岛经营报表 7 维评分、3天逗留进度、稳定指数与营运投资状况，再按执行模式与细粒度开关安全执行营运收钱、垃圾站右侧【一键收取】、0体力清理红感叹号入侵野怪、事项一览领奖（禁点追踪）与好友清扫/点赞/助战，输出离线 HTML 看板与 config/planning/logs/ 脱敏排错包。",
+            "label": "蜃息岛经营（实验性）",
+            "description": "默认执行海岛日常，可切换到只读规划。投资和扩建需另外开启。",
             "task": [
                 {
                     "name": "IslandPlanScan",

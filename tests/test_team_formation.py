@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.team_formation import (
     DEFAULT_TEAM_ROLES,
@@ -18,7 +19,8 @@ from maa_resonance.logic.team_formation import (
 
 class TeamFormationLogicTest(unittest.TestCase):
     def test_empty_only_preserves_manual_and_story_roles_in_all_callers(self):
-        import agent.team_formation_action as tfa
+        with offline_agent_import():
+            import agent.team_formation_action as tfa
 
         root = Path(__file__).resolve().parents[1] / "assets/resource/tasks"
         callers = (
@@ -243,7 +245,8 @@ class TeamFormationLogicTest(unittest.TestCase):
         )
 
     def test_empty_target_roles_never_modifies_existing_lineup(self):
-        import agent.team_formation_action as tfa
+        with offline_agent_import():
+            import agent.team_formation_action as tfa
 
         self.assertEqual(DEFAULT_TEAM_ROLES, ())
         self.assertFalse(is_main_formation_needs_update([], [{"text": "添加"}], [], strict_match=False))

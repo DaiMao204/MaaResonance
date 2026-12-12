@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
 
 from maa_resonance.logic import travel_pickup as pickup
+
+
+CRUISE_CAPTURES = Path(__file__).parent / "fixtures" / "travel_cruise_hud.npz"
 
 
 def match(box, score=0.99, hit=True):
@@ -16,7 +20,43 @@ def match(box, score=0.99, hit=True):
     )
 
 
+def cruise_frame(samples, index):
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    image[107:140, 558:720] = samples["pill"][index]
+    image[16:41, 7:41] = samples["eye"][index]
+    image[648:684, 1170:1202] = samples["gear"][index]
+    return image
+
+
 class TravelPickupDetectionTest(unittest.TestCase):
+    def test_real_dusk_night_and_loading_captures(self):
+        # Preserve only the three BGR crops used by the visibility check.
+        # The legacy glyph matched at (618,114) in all five original frames.
+        def recognize(name, *_):
+            return match([618, 114, 81, 20]) if name == "TravelPickupCruiseHudTemplate" else None
+
+        context = types.SimpleNamespace(run_recognition=recognize)
+        with np.load(CRUISE_CAPTURES, allow_pickle=False) as samples:
+            cases = ("cruising", "cruising", "cruising", "obscured", "obscured")
+            for i, expected in enumerate(cases):
+                with self.subTest(capture=samples["source"][i]):
+                    image = cruise_frame(samples, i)
+                    self.assertEqual(pickup.cruise_hud_state(context, image), expected)
+                    if expected == "cruising":
+                        for factor in (0.85, 0.65):
+                            dimmed = (image * factor).astype(np.uint8)
+                            self.assertEqual(pickup.cruise_hud_state(context, dimmed), "obscured")
+
+    def test_dusk_fallback_requires_both_controls_and_text_contrast(self):
+        with np.load(CRUISE_CAPTURES, allow_pickle=False) as samples:
+            image = cruise_frame(samples, 0)
+        context = types.SimpleNamespace(run_recognition=Mock(return_value=match([618, 114, 81, 20])))
+        for region in (np.s_[16:41, 7:41], np.s_[648:684, 1170:1202], np.s_[114:134, 645:672]):
+            with self.subTest(region=region):
+                covered = image.copy()
+                covered[region] = 165
+                self.assertEqual(pickup.cruise_hud_state(context, covered), "obscured")
+
     def test_unknown_layout_never_produces_click_targets(self):
         context = types.SimpleNamespace(run_recognition=Mock())
         for image in (None, np.zeros((1080, 1920, 3), dtype=np.uint8),
@@ -42,7 +82,7 @@ class TravelPickupDetectionTest(unittest.TestCase):
                        match([622, 112, 81, 20], score=0.879), None):
             with self.subTest(detail=detail):
                 context = types.SimpleNamespace(run_recognition=Mock(return_value=detail))
-                self.assertFalse(pickup.is_travel_hud(context, image))
+                self.assertEqual(pickup.cruise_hud_state(context, image), "absent")
 
     def test_invalid_restored_hud_bounds_or_template_size_are_rejected(self):
         image = np.full((720, 1280, 3), 240, dtype=np.uint8)

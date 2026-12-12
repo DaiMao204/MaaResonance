@@ -24,9 +24,9 @@ class PcTradeInterfaceTest(unittest.TestCase):
             "EventStoryDaily",
             "DailyClaim",
             "DailyRoutine",
-            "SecurityAgency",
             "PrisonPlanScan",
             "IslandPlanScan",
+            "SecurityAgency",
             "AutoBattle",
             "AutoTeamFormation",
             "StorySkip",
@@ -43,31 +43,14 @@ class PcTradeInterfaceTest(unittest.TestCase):
         presets = {p["name"]: [t for t in p["task"] if t["enabled"]] for p in interface["preset"]}
         self.assertIn("mainline-advance", presets)
         self.assertEqual([t["name"] for t in presets["mainline-advance"]], ["MainlineAdvance"])
-        pc = presets["pc-manual-business"]
-        self.assertEqual([t["name"] for t in pc], [manual])
-        options = pc[0]["option"]
-        self.assertEqual(options["ManualTwoCityRunMode"], "one_round")
-        self.assertEqual(int(options["ManualTwoCityStartParams"]["start_book"]), 0)
-        self.assertEqual(int(options["ManualTwoCityTargetParams"]["target_book"]), 0)
-        pc_auto = next(p for p in interface["preset"] if p["name"] == "pc-auto-business")
-        self.assertEqual(set(pc_auto["controller"]), set(pc_controllers))
-        self.assertEqual([t["name"] for t in pc_auto["task"]], [auto])
-        self.assertTrue(pc_auto["task"][0]["enabled"])
-        auto_options = pc_auto["task"][0]["option"]
-        self.assertEqual(auto_options["AutoTwoCityPriorityCity1"], "none")
-        self.assertEqual(auto_options["AutoTwoCityPriorityCity2"], "none")
-        self.assertEqual(auto_options["AutoTwoCityExcludeCities"], [])
-        self.assertEqual(auto_options["AutoTwoCityPlannerParams"], {"max_restock": "0"})
-        self.assertEqual(auto_options["ManualTwoCityRunMode"], "one_round")
-        self.assertEqual(auto_options["ManualTwoCityAccountProfileReadMode"], "none")
-        for key in (
-            "ManualTwoCityUseHaggleBook", "ManualTwoCityWulinyuanEnabled", "ManualTwoCityAutoImpactDrill",
-            "ManualTwoCityAutoSpeedProjectile", "ManualTwoCityAutoPickup", "ManualTwoCityAutoDrink",
-            "ManualTwoCityAutoBento", "ManualTwoCityUseMedicine",
-        ):
-            self.assertEqual(auto_options[key], "No", key)
+        trade_presets = {
+            preset["name"]: preset for preset in interface["preset"]
+            if any(t["enabled"] and t["name"] in {manual, auto} for t in preset["task"])
+        }
+        self.assertEqual(set(trade_presets), {"manual-business", "auto-business"})
         for preset, task in (("manual-business", manual), ("auto-business", auto)):
             enabled = presets[preset]
+            self.assertEqual(set(trade_presets[preset].get("controller", available)), set(available))
             self.assertEqual([t["name"] for t in enabled], [launch, task])
             self.assertEqual(enabled[1]["option"]["ManualTwoCityRunMode"], "until_fatigue_exhausted")
 
@@ -88,6 +71,12 @@ class PcTradeInterfaceTest(unittest.TestCase):
                 ("DailyClaim", True),
             ],
         )
+
+        for preset, task in (("prison-plan-scan", "PrisonPlanScan"), ("island-plan-scan", "IslandPlanScan")):
+            self.assertEqual([t["name"] for t in presets[preset]], [task])
+        daily_options = {t["name"]: t.get("option", {}) for t in all_in_one["task"]}
+        self.assertEqual(daily_options["PrisonPlanScan"]["PrisonPlanExecMode"], "PlanOnly")
+        self.assertEqual(daily_options["IslandPlanScan"]["IslandPlanAutoScope"], "DailyFast")
 
     def test_pc_launch_preset_runs_shortcut_before_connecting_to_the_game(self):
         interface = read_json(ASSETS / "interface.json")

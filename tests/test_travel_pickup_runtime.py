@@ -140,6 +140,18 @@ class TravelPickupRuntimeTest(unittest.TestCase):
         self.assertEqual(controller.capture_count, 3)
         self.assertEqual(result["hud_misses"], 2)
 
+    def test_popup_opening_during_release_gap_blocks_next_pickup(self):
+        clock = FakeClock()
+        controller = FakeController([FakeJob([]) for _ in range(3)], clock=clock)
+        # A tap opens a modal after its animation starts, during the release gap.
+        def hud_visible(_image):
+            return not controller.clicks or clock() - controller.click_completed_at[0] < 0.04
+
+        result = self.run_window(controller, clock=clock, hud_interval=0, is_travel_hud=hud_visible)
+        self.assertEqual(result["reason"], "travel_hud_lost")
+        self.assertEqual(controller.click_frames, [1])
+        self.assertEqual(result["hud_misses"], 2)
+
     def test_transient_hud_miss_rechecks_a_fresh_frame_without_tapping_the_missed_frame(self):
         clock = FakeClock()
         controller = FakeController([

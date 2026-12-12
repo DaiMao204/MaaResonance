@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.mainline_quest import (
     compute_city_avatar_target,
@@ -148,6 +149,9 @@ class MainlineQuestLogicTest(unittest.TestCase):
 
 
 class MainlineNavigationActionTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(offline_agent_import())
+
     def test_pc_preflight_uses_shared_frame_check(self):
         from agent import mainline_quest_action as mainline
 

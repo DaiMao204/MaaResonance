@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.auto_shop import (
     DEFAULT_CHAMBER_ITEMS,
@@ -61,7 +62,8 @@ def _real_maa_resource():
     try:
         try:
             resource_mod = importlib.import_module("maa.resource")
-            yield resource_mod.Resource
+            with offline_agent_import():
+                yield resource_mod.Resource
         except ImportError:
             yield None
     finally:

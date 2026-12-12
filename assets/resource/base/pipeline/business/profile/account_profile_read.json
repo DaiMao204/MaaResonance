@@ -30,7 +30,7 @@
             }
         }
     },
-    "AccountProfileUidRead": {
+    "AccountProfileMainMapUidOcr": {
         "recognition": {
             "type": "OCR",
             "param": {
@@ -42,7 +42,10 @@
                     20
                 ]
             }
-        },
+        }
+    },
+    "AccountProfileUidRead": {
+        "recognition": "DirectHit",
         "action": {
             "type": "Custom",
             "param": {
