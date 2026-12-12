@@ -125,11 +125,22 @@
             "name": "PcLaunchGame",
             "label": "打开 PC 游戏（连接前）",
             "description": "用 Windows 快捷方式打开游戏，等游戏窗口出现后再连接。游戏已经打开时直接连接现有窗口。",
-            "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
-            "resource": ["official"],
+            "controller": [
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "resource": [
+                "official"
+            ],
             "exec": "python",
-            "args": ["-u", "../agent/pc_launch_game.py"],
-            "option": ["PcGameShortcut"]
+            "args": [
+                "-u",
+                "../agent/pc_launch_game.py"
+            ],
+            "option": [
+                "PcGameShortcut"
+            ]
         }
     ],
     "global_option": [
@@ -371,6 +382,17 @@
                     }
                 },
                 {
+                    "name": "IslandPlanScan",
+                    "enabled": false,
+                    "option": {
+                        "IslandPlanExecMode": "ExecuteSafeAuto",
+                        "IslandPlanAutoScope": "DailyFast",
+                        "IslandPlanReserveCoins": "Reserve15M",
+                        "IslandPlanAutoOpenReport": "No",
+                        "IslandPlanDebugExport": "LogAndBundle"
+                    }
+                },
+                {
                     "name": "DailyClaim",
                     "enabled": true
                 }
@@ -511,10 +533,20 @@
             "name": "pc-launch-game",
             "label": "PC 启动游戏",
             "description": "从快捷方式打开游戏，处理启动提示并尝试进入大厅。已在行车或战斗时保留当前画面。找不到快捷方式时，展开「打开 PC 游戏（连接前）」填写 .lnk 文件路径。",
-            "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
+            "controller": [
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
             "task": [
-                {"name": "__MXU_PRETASK__PcLaunchGame", "enabled": true},
-                {"name": "LaunchGame", "enabled": true}
+                {
+                    "name": "__MXU_PRETASK__PcLaunchGame",
+                    "enabled": true
+                },
+                {
+                    "name": "LaunchGame",
+                    "enabled": true
+                }
             ]
         },
         {
@@ -608,6 +640,17 @@
                     "enabled": true
                 }
             ]
+        },
+        {
+            "name": "island-plan-scan",
+            "label": "海岛（蜃息岛）自动（实验型）",
+            "description": "海岛（蜃息岛）专属自动管家（支持活动中心经营活动远程直达，亦可并入一键自动日常）：先读取海岛经营报表 7 维评分、3天逗留进度、稳定指数与营运投资状况，再按执行模式与细粒度开关安全执行营运收钱、垃圾站右侧【一键收取】、0体力清理红感叹号入侵野怪、事项一览领奖（禁点追踪）与好友清扫/点赞/助战，输出离线 HTML 看板与 config/planning/logs/ 脱敏排错包。",
+            "task": [
+                {
+                    "name": "IslandPlanScan",
+                    "enabled": true
+                }
+            ]
         }
     ],
     "import": [
@@ -620,6 +663,7 @@
         "resource/tasks/DailyClaim.json",
         "resource/tasks/DailyRoutine.json",
         "resource/tasks/PrisonPlanScan.json",
+        "resource/tasks/IslandPlanScan.json",
         "resource/tasks/ManualTwoCityBusiness.json",
         "resource/tasks/AutoTwoCityBusiness.json",
         "resource/tasks/SecurityAgency.json",
