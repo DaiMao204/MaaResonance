@@ -46,7 +46,7 @@ class TradeBuyPriorityTest(unittest.TestCase):
         selected = []
         def click(x, y):
             selected.append({220: "珍珠", 320: "大龙虾"}[y])
-            return Mock()
+            return Mock(wait=Mock(return_value=Mock(succeeded=True)))
 
         def cargo(*_args):
             return {"used": 50 * len(selected), "capacity": 100}, []
@@ -120,7 +120,7 @@ class TradeBuyPriorityTest(unittest.TestCase):
                     name = order[(y - 150) // 100]
                     selected.append(name)
                     cargo["used"] += {"珍珠": 8, "大龙虾": 11}[name]
-                    return Mock()
+                    return Mock(wait=Mock(return_value=Mock(succeeded=True)))
 
                 context = Mock()
                 context.tasker.controller.post_click.side_effect = click

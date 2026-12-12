@@ -201,6 +201,7 @@ class InputGuardAndClarityRetryTest(unittest.TestCase):
 
     def _clarity_confirm_popup(self) -> list[dict[str, object]]:
         return [
+            {"text": "使用仙人掌能量跳糖", "box": [495, 300, 180, 29]},
             {"text": "取消", "box": [324, 567, 50, 31]},
             {"text": "最少", "box": [364, 461, 48, 31]},
             {"text": "当前澄明度", "box": [453, 406, 85, 22]},

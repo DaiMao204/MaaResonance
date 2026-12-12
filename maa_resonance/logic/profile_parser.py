@@ -170,6 +170,8 @@ def parse_account_uid(texts: list[str]) -> str | None:
         return next(iter(candidates)) if len(candidates) == 1 else None
     if any(re.search(label, text, re.I) for text in cleaned_texts):
         return None
+    if any(re.fullmatch(r"资产[:：]?", text) for text in cleaned_texts):
+        return None
     # A missing label is acceptable only for one complete numeric OCR box;
     # never extract an asset amount from text or guess between distinct numbers.
     digits = {text for text in cleaned_texts if re.fullmatch(r"\d{6,}", text)}

@@ -212,7 +212,7 @@ class IslandScannerTest(unittest.TestCase):
         self.assertEqual(fst["active_monsters"], 2)
         self.assertEqual(fst["clean_point"], (740, 640))
 
-        self.assertTrue(is_free_island_formation_entries([{"text": "开始作战"}], [{"text": "-0"}]))
+        self.assertTrue(is_free_island_formation_entries([{"text": "开始作战"}], [{"text": "-0", "score": 0.99}]))
         self.assertFalse(is_free_island_formation_entries([{"text": "开始作战"}], [{"text": "-20"}]))
 
         # 构造 720p 合成图：中心放置一只红感叹号怪 [620..660, 290..330]，右上/底部放置被排除的假红块
@@ -1248,10 +1248,11 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
         tapped_paid: list[tuple[str, tuple[int, int]]] = []
         diag_paid = IslandDiagnosticRecorder(export_mode="log_only")
 
-        def fake_ocr_paid(_ctx, _img, node_name, _roi):
+        def fake_ocr_paid(_ctx, _img, node_name, _roi, *, include_score=False):
             if "ChkForm" in node_name:
                 return btn_cn_split_only
             if "ChkCost" in node_name:
+                self.assertTrue(include_score)
                 return [{"box": [1196, 428, 28, 17], "score": 0.96, "text": "-20"}]
             return []
 

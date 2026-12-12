@@ -4,7 +4,7 @@
             "name": "WakeUp",
             "label": "唤醒游戏并进入大厅",
             "entry": "WakeUpStart",
-            "description": "处理进入游戏时的资源更新、公告和签到奖励，直到列车大厅稳定显示。需要账号验证或读到超过 200 MB 的更新时会停下。模拟器可自动打开游戏，PC 需先打开客户端。",
+            "description": "处理进入游戏时的资源更新、公告和签到奖励，直到列车大厅稳定显示。需要账号验证、更新超过 200 MB 或读不清大小时会停下。模拟器可自动打开游戏，PC 需先打开客户端。",
             "group": [
                 "daily"
             ],
@@ -56,7 +56,7 @@
         "WakeUpAutoConfirmSmallUpdate": {
             "type": "switch",
             "label": "自动确认小型资源更新",
-            "description": "资源包大小不超过 200 MB 时自动确认，超过时停下。读不到大小时也会自动确认。关闭此项可改为手动确认。",
+            "description": "仅在读到资源包大小且不超过 200 MB 时自动确认。超过上限或读不清大小时停止，交给你手动确认。",
             "default_case": "Yes",
             "cases": [
                 {

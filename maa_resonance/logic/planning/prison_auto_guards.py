@@ -418,6 +418,7 @@ def parse_single_order_card(
     merged_btn = _merge_horizontal_adjacent(btn_entries, max_gap_x=20, max_row_diff=14.0)
     btn_parts: list[str] = []
     stock_owned = 0
+    stock_known = False
     for entry in merged_btn:
         text = _clean_text(entry.get("text"))
         if not text:
@@ -429,10 +430,12 @@ def parse_single_order_card(
             cleaned_stock = text.replace(",", "").replace("，", "")
             if re.fullmatch(r"\d{1,6}", cleaned_stock):
                 stock_owned = int(cleaned_stock)
+                stock_known = True
             else:
                 parsed = parse_cn_number(cleaned_stock)
                 if parsed is not None and any(ch.isdigit() for ch in cleaned_stock):
                     stock_owned = parsed
+                    stock_known = True
 
     btn_text = "".join(btn_parts)
     deliverable = ("交付" in btn_text) and ("不足" not in btn_text)
@@ -440,6 +443,7 @@ def parse_single_order_card(
         "item_name": item_name,
         "quantity": int(demand_qty),
         "stock_owned": int(stock_owned),
+        "stock_known": stock_known,
         "deliverable": deliverable,
         "button_text": btn_text,
         "order_type": resolved_type,

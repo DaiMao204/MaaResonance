@@ -56,11 +56,11 @@ def _stage_state(context: Context, argv: Any) -> dict[str, Any]:
     task_detail = getattr(argv, "task_detail", None)
     task_id = getattr(task_detail, "task_id", None)
     key = int(task_id) if task_id is not None else id(getattr(context, "tasker", context))
-    if len(_STAGE_STATE_BY_TASK) > 32:
-        _STAGE_STATE_BY_TASK.clear()
+    if key not in _STAGE_STATE_BY_TASK and len(_STAGE_STATE_BY_TASK) >= 32:
+        _STAGE_STATE_BY_TASK.pop(next(iter(_STAGE_STATE_BY_TASK)))
     return _STAGE_STATE_BY_TASK.setdefault(
         key,
-        {"completed_runs": 0, "auto_wait_ticks": 0, "auto_toggle_attempts": 0, "done": False},
+        {"completed_runs": 0, "settlement_counted": False, "auto_wait_ticks": 0, "auto_toggle_attempts": 0, "done": False},
     )
 
 
@@ -141,15 +141,14 @@ def _select_stage_from_carousel(
 
 def _finish_to_lobby(context: Context, argv: Any, prefix: str) -> bool:
     state = _stage_state(context, argv)
-    state["done"] = True
     img = safe_screencap(context)
     if img is not None:
         prompt_entries = ocr_roi(context, img, f"{prefix}PromptCheck", LOW_CLARITY_PROMPT_ROI)
         if is_low_clarity_confirm_popup(prompt_entries):
-            tap_point(context, f"{prefix}CancelLowClarity", LOW_CLARITY_CANCEL_POINT)
-            sleep_with_stop(context, 0.6)
-    return_to_lobby(context, f"{prefix}Lobby", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-    return not is_stopping(context)
+            if not tap_point(context, f"{prefix}CancelLowClarity", LOW_CLARITY_CANCEL_POINT) or not sleep_with_stop(context, 0.6):
+                return False
+    state["done"] = return_to_lobby(context, f"{prefix}Lobby", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+    return state["done"] and not is_stopping(context)
 
 
 @AgentServer.custom_recognition("event_stage_farm_is_done")
@@ -187,12 +186,11 @@ class EventStageFarmListReadyRecognition(CustomRecognition):
 
 @AgentServer.custom_action("event_stage_farm_navigate")
 class EventStageFarmNavigateAction(CustomAction):
-    """Reset per-run counters and navigate to the configured stage detail screen."""
+    """Navigate to the configured stage while preserving progress across ADB restarts."""
 
     @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _stage_state(context, argv)
-        state["completed_runs"] = 0
         state["auto_wait_ticks"] = 0
         state["auto_toggle_attempts"] = 0
         state["done"] = False
@@ -220,8 +218,7 @@ class EventStageFarmNavigateAction(CustomAction):
             entered, _ = select_activity_tab(context, prefix, "限时活动", ("箱庭内外",))
             if not entered:
                 print("[EventStageFarm] 未找到限时活动「箱庭内外」，安全结束。", flush=True)
-                _finish_to_lobby(context, argv, f"{prefix}NotFound")
-                return CustomAction.RunResult(success=not is_stopping(context))
+                return CustomAction.RunResult(success=False)
             _, break_pt, aborted = poll_screen(
                 context,
                 lambda frame, idx: find_miniscape_break_button(
@@ -263,8 +260,7 @@ class EventStageFarmNavigateAction(CustomAction):
             return CustomAction.RunResult(success=False)
         if status == "not_found":
             print(f"[EventStageFarm] 未能定位关卡「{target_stage_name}」，返回大厅。", flush=True)
-            _finish_to_lobby(context, argv, f"{prefix}StageMiss")
-            return CustomAction.RunResult(success=not is_stopping(context))
+            return CustomAction.RunResult(success=False)
 
         return CustomAction.RunResult(success=not is_stopping(context))
 
@@ -280,8 +276,8 @@ class EventStageFarmSelectStageFromListAction(CustomAction):
         status = _select_stage_from_carousel_status(context, f"{argv.node_name}_Pick", target_stage_name)
         if status == "stopped":
             return CustomAction.RunResult(success=False)
-        if status == "not_found" and not is_stopping(context):
-            _finish_to_lobby(context, argv, f"{argv.node_name}_Miss")
+        if status == "not_found":
+            return CustomAction.RunResult(success=False)
         return CustomAction.RunResult(success=not is_stopping(context))
 
 
@@ -308,12 +304,12 @@ class EventStageFarmDetailStepAction(CustomAction):
 
         if run_mode == "fixed_count" and run_count > 0 and int(state["completed_runs"]) >= run_count:
             if toggle_on:
-                tap_point(context, f"{prefix}TurnOffAutoStop", STAGE_AUTO_TOGGLE_POINT)
-                sleep_with_stop(context, 0.5)
+                if not tap_point(context, f"{prefix}TurnOffAutoStop", STAGE_AUTO_TOGGLE_POINT) or not sleep_with_stop(context, 0.5):
+                    return CustomAction.RunResult(success=False)
             print(f"[EventStageFarm] 已完成指定次数 {state['completed_runs']}/{run_count}，返回大厅。", flush=True)
-            _finish_to_lobby(context, argv, f"{prefix}CountDone")
-            return CustomAction.RunResult(success=not is_stopping(context))
+            return CustomAction.RunResult(success=_finish_to_lobby(context, argv, f"{prefix}CountDone"))
 
+        state["settlement_counted"] = False
         if run_mode != "fixed_count" and use_native_repeat and has_toggle:
             if not toggle_on:
                 attempts = int(state.get("auto_toggle_attempts", 0)) + 1
@@ -364,8 +360,9 @@ class EventStageFarmSettleNextAction(CustomAction):
         cx = int(round(x + w / 2.0)) if w > 0 else 1170
         cy = int(round(y + h / 2.0)) if h > 0 else 610
         ok = run_guarded_click(context, f"{argv.node_name}Guarded", cx, cy)
-        if ok:
+        if ok and not state.get("settlement_counted"):
             state["completed_runs"] = int(state["completed_runs"]) + 1
+            state["settlement_counted"] = True
             state["auto_wait_ticks"] = 0
             state["auto_toggle_attempts"] = 0
             print(f"[EventStageFarm] 本轮已完成第 {state['completed_runs']} 场结算。", flush=True)
@@ -387,8 +384,7 @@ class EventStageFarmHandleLowClarityAction(CustomAction):
             return CustomAction.RunResult(success=not is_stopping(context))
 
         print("[EventStageFarm] 澄明度不足且未开启吃药，取消并返回大厅结束刷关。", flush=True)
-        _finish_to_lobby(context, argv, f"{argv.node_name}Exit")
-        return CustomAction.RunResult(success=not is_stopping(context))
+        return CustomAction.RunResult(success=_finish_to_lobby(context, argv, f"{argv.node_name}Exit"))
 
 
 @AgentServer.custom_action("event_stage_farm_finish_to_lobby")

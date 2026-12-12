@@ -124,7 +124,7 @@ class SellPageUI:
         else:
             self.effects.append("select_all")
             self.selected = self.total
-        return SimpleNamespace(wait=lambda: None)
+        return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=True))
 
 
 class TradeSellSelectionRegressionTest(unittest.TestCase):

@@ -25,6 +25,8 @@ class BookDialog:
 
     def ocr(self, _context, name, expected, **_kwargs):
         if self.overlay == "menu":
+            if name.endswith("Counter"):
+                return True, [], [str(self.owned)]
             entries = [{"text": "进货采买书", "center_x": 733, "center_y": 167}]
             if self.menu_readable:
                 entries.append({"text": str(self.owned), "center_x": 664, "center_y": 191})
@@ -249,7 +251,7 @@ class BookExhaustionRegressionTest(unittest.TestCase):
                 ui["selected"] = False
                 ui["selected_load"] = 13
 
-        def buy_all(_context, _entries):
+        def buy_all(_context):
             self.assertFalse(ui["selected"], "A stale selection must be cleared before all-buy")
             ui["operations"].append("all_buy")
             if succeeds:

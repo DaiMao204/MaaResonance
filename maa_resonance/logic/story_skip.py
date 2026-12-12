@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 try:
@@ -83,17 +84,20 @@ def find_story_skip_point(top_entries: list[dict[str, Any]]) -> tuple[int, int] 
 
 
 def find_story_confirm_point(center_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """Locate a mid-screen confirmation button if a skip confirmation dialog appears."""
+    """Require skip-specific copy and exactly one affirmative button."""
+    text = "".join("".join(_entry_text(entry).split()) for entry in center_entries)
+    if not re.search(r"跳过(?:当前|本段|这段|本次|本节|此段)?(?:的)?(?:剧情|对话|动画|故事|演出)", text):
+        return None
+    if any(token in text for token in ("桦石", "消耗", "购买", "支付", "花费", "兑换", "付费", "不确定", "不跳过")):
+        return None
+    buttons = []
     for entry in center_entries:
-        text = _entry_text(entry)
-        if not text:
+        if "".join(_entry_text(entry).split()) not in ("确认", "确定", "确认跳过", "确定跳过"):
             continue
         cx, cy = _entry_center(entry)
-        if not (220 <= cy <= 560 and 300 <= cx <= 980):
-            continue
-        if any(token in text for token in ("确认", "确定")):
-            return cx, cy
-    return None
+        if 360 <= cy <= 560 and 300 <= cx <= 980:
+            buttons.append((cx, cy))
+    return buttons[0] if len(buttons) == 1 else None
 
 
 def detect_dialogue_choices(image: Any) -> list[tuple[int, int]]:
@@ -158,6 +162,10 @@ def plan_story_skip_step(
             "reason": "confirm_skip",
             "point": confirm_point,
         }
+
+    # A modal can leave the previous story HUD visible behind it.
+    if any("".join(_entry_text(e).split()) in ("确定", "确认", "取消", "不确定") for e in center_entries):
+        return {"action": "stop", "reason": "unverified_dialog"}
 
     if not has_story_hud(top_entries):
         return {

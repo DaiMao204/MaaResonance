@@ -3,6 +3,7 @@ import json
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from tests.offline_agent import offline_agent_import
@@ -106,6 +107,89 @@ class IslandObservations(unittest.TestCase):
 
 @unittest.skipIf(action is None, "requires MaaFramework")
 class IslandActionIntegrity(unittest.TestCase):
+    def test_live_maa_ocr_results_keep_optional_confidence_for_battle_cost(self):
+        from maa.define import OCRResult, Rect
+        from maa_resonance.logic.planning.island_scanner import is_free_island_formation_entries
+
+        for text, score, allowed in (("-0", .99, True), ("-0", .54, False), ("-20", .54, False)):
+            with self.subTest(text=text, score=score):
+                result = OCRResult(Rect(1200, 428, 28, 17), score, text)
+                detail = SimpleNamespace(all_results=[result], filtered_results=[result], best_result=result)
+                context = SimpleNamespace(run_recognition=lambda *args: detail)
+                roi = action.ISLAND_FORMATION_COST_ROI
+                legacy = action.ocr_roi(context, object(), "Default", roi)
+                self.assertNotIn("score", legacy[0])
+                cost = action.ocr_roi(context, object(), "Cost", roi, include_score=True)
+                self.assertEqual(len(cost), 1)
+                self.assertEqual(cost[0]["score"], score)
+                self.assertEqual(is_free_island_formation_entries([entry("开始作战")], cost), allowed)
+
+    def test_monster_requires_readable_free_quote_and_victory(self):
+        cases = [
+            ([], True, [], False, False),
+            ([{"text": "-20", "score": .54}], True, [], False, False),
+            ([{"text": "-0", "score": .74}], True, [], False, False),
+            ([{"text": "-0"}], True, [], False, False),
+            ([{"text": "-0", "score": .99}, {"text": "-20", "score": .54}], True, [], False, False),
+            ([{"text": "-0", "score": .99}], False, [], True, False),
+            ([{"text": "-0", "score": .99}], True, ["主页"], True, False),
+            ([{"text": "-0", "score": .99}], True, ["作战失败"], True, False),
+            ([{"text": "-0", "score": .99}], True, ["作战胜利", "主页"], True, True),
+        ]
+        for cost, autoplay, settlement, start, won in cases:
+            frames = iter(["编队"] * (1 if start else 3) + settlement)
+
+            def read(_context, frame, node, _roi, *, include_score=False):
+                if "FormBtn" in node:
+                    return [entry("开始作战")]
+                if "FormCost" in node:
+                    self.assertTrue(include_score)
+                    return cost
+                return [entry(frame)] if "SettleCenter" in node else []
+
+            with (
+                self.subTest(cost=cost, autoplay=autoplay, settlement=settlement),
+                patch.object(action, "safe_screencap", side_effect=lambda _: next(frames)),
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "ocr_roi", side_effect=read),
+                patch.object(action, "_is_on_island_main", side_effect=lambda _, frame, __: frame == "主页"),
+                patch.object(action, "tap_point", return_value=True) as tap,
+                patch.object(action.BattleAutoplayLoopAction, "run", return_value=autoplay) as battle,
+            ):
+                self.assertEqual(action._run_zero_cost_monster_battle(None, "T")[0], won)
+                self.assertEqual(any(c.args[1] == "TStartBattle" for c in tap.call_args_list), start)
+                self.assertEqual(battle.called, start)
+
+    def test_friend_like_counts_only_confirmed_new_like(self):
+        cfg = resolve_island_runtime_config({
+            "auto_scope": "custom", "enabled_modules": ["friend_like"],
+            "max_friend_clean_count": 0, "max_friend_visits": 1,
+        })
+        for before, after, tapped, count in (
+            ("已点赞", "已点赞", False, 0), ("", "", False, 0),
+            ("点赞", "点赞", True, 0), ("点赞", "", True, 0), ("点赞", "已点赞", True, 1),
+        ):
+            def read(_context, _frame, node, _roi):
+                if "Bot" in node:
+                    return [entry(after if "AfterLike" in node else before, 860, 664)]
+                return []
+
+            state = action._IslandExecState()
+            with (
+                self.subTest(before=before, after=after),
+                patch.object(action, "_open_friends_drawer_and_visit_first", return_value=True),
+                patch.object(action, "_is_on_friend_island", return_value=True),
+                patch.object(action, "_ensure_on_island_main", return_value=True),
+                patch.object(action, "is_stopping", return_value=False),
+                patch.object(action, "safe_screencap", return_value=object()),
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "ocr_roi", side_effect=read),
+                patch.object(action, "tap_point", return_value=True) as tap,
+            ):
+                action._exec_friends_social_routine(None, "T", runtime_cfg=cfg, state=state)
+                self.assertEqual(tap.called, tapped)
+                self.assertEqual(state.friend_likes_sent, count)
+
     def test_explicit_action_params_override_pipeline_defaults(self):
         from types import SimpleNamespace
         context = SimpleNamespace(get_node_data=lambda _: {"attach": {"auto_scope": "daily_fast"}})

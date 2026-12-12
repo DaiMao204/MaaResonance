@@ -223,9 +223,10 @@ def choose_clarity_card(
     """Pick the best Clarity recovery card respecting limits, time-limited priority, and stock."""
     candidates: list[dict[str, Any]] = []
     used_map = used_counts or {}
+    medicine_unreadable = False
     for card in cards:
         key = str(card.get("key") or "")
-        if key in excluded_keys or card.get("unavailable"):
+        if key in excluded_keys:
             continue
         kind = str(card.get("kind") or "")
         if key == "huashi" and int(used_map.get(key, 0)) >= HUASHI_USE_CAP:
@@ -239,17 +240,25 @@ def choose_clarity_card(
         elif kind == "huashi" and not allow_huashi:
             continue
         count = card.get("count")
-        if count is not None and int(count) <= 0:
+        if count is None:
+            if kind == "medicine" and not (card.get("unavailable") and card.get("texts")):
+                medicine_unreadable = True
+            continue
+        if card.get("unavailable") or int(count) <= 0:
+            continue
+        if kind == "huashi" and int(count) > HUASHI_USE_CAP:
             continue
         candidates.append(card)
 
+    # Do not switch to premium currency because an enabled medicine was unreadable.
+    if medicine_unreadable:
+        candidates = [card for card in candidates if card["kind"] != "huashi"]
     if not candidates:
         return None
 
     candidates.sort(
         key=lambda c: (
             0 if c.get("kind") == "medicine" else 1,
-            0 if (c.get("count") is not None and int(c.get("count") or 0) > 0) else 1,
             0 if c.get("is_limited") else 1,
             int(c.get("restore") or 0),
             int(c.get("order") or 0),

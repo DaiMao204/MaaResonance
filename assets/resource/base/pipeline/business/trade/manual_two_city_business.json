@@ -3967,8 +3967,19 @@
                 "custom_action": "manual_two_city_business_depart_fatigue_popup"
             }
         },
-        "next": "RunManualTwoCityBusinessDone",
-        "on_error": "ManualTwoCityBusinessDepartFailed"
+        "next": [
+            "ManualTwoCityBusinessResumeRecoveredDeparture",
+            "RunManualTwoCityBusinessDone"
+        ],
+        "on_error": "RunManualTwoCityBusinessDone"
+    },
+    "ManualTwoCityBusinessResumeRecoveredDeparture": {
+        "recognition": "Custom",
+        "custom_recognition": "manual_two_city_business_recovery_target",
+        "custom_recognition_param": {
+            "target": "depart"
+        },
+        "next": "StateRecoveryStart"
     },
     "ManualTwoCityBusinessTravelStarted": {
         "recognition": {

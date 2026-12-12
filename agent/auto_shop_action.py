@@ -57,6 +57,7 @@ from maa_resonance.logic.auto_shop import (
 )
 from maa_resonance.logic.daily_routine import (
     DRAWER_CLOSE_POINT,
+    REWARD_POPUP_TITLE_ROI,
     REWARD_POPUP_TOP_SAFE_POINT,
 )
 
@@ -90,6 +91,39 @@ def _resolve_shop_params(context: Context, argv: Any) -> dict[str, Any]:
             if isinstance(node_data, dict) and isinstance(node_data.get("attach"), dict):
                 merged.update(node_data["attach"])
     return merged
+
+
+def _confirm_shop_receipt(context: Context, prefix: str, item: dict[str, Any], quantity: int, shop_kind: str) -> bool:
+    def receipt(frame: Any, index: int) -> str | None:
+        title = ocr_roi(context, frame, f"{prefix}Title{index}", REWARD_POPUP_TITLE_ROI)
+        if any("获得物品" in str(e.get("text") or "").replace(" ", "") for e in title):
+            return "reward"
+        remaining = item.get("remaining")
+        if not isinstance(remaining, int) or remaining < quantity:
+            return None
+        if shop_kind == "hq":
+            entries = ocr_roi(context, frame, f"{prefix}Shelf{index}", HQ_GRID_ROI)
+            rows = parse_hq_shop_cards(entries, frame)
+        else:
+            entries = ocr_roi(context, frame, f"{prefix}Shelf{index}", EXCHANGE_LIST_ROI)
+            rows = parse_exchange_shop_rows(entries, frame, classify_medal=shop_kind == "fuming")
+        for row in rows:
+            if (row["name"], row["period"], row.get("currency")) != (item["name"], item["period"], item.get("currency")):
+                continue
+            if row.get("remaining") == remaining - quantity or (row["sold_out"] and remaining == quantity):
+                return "stock"
+        return None
+
+    frame, received, aborted = poll_screen(
+        context, receipt, initial_delay=0, interval=0.4, max_checks=4,
+        screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+    )
+    if aborted or not received:
+        print("[AutoShop] 已提交付款，但未能确认获得物品，停止采购以便核对。", flush=True)
+        return False
+    return received == "stock" or dismiss_reward_popup_if_present(
+        context, prefix, image=frame, dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
+    )
 
 
 def _wait_popup(
@@ -309,7 +343,7 @@ def _run_black_moon_hq(
 
     for rule_idx, rule in enumerate(active_rules):
         expected_currency = rule.currency or "gold"
-        if expected_currency == "huashi":
+        if expected_currency == "huashi" or (expected_currency == "ticket" and not ticket_enabled):
             continue
         reserve = ticket_reserve if expected_currency == "ticket" else gold_reserve
 
@@ -523,11 +557,7 @@ def _run_black_moon_hq(
                         submitted_orders.append(f"黑月总部 {card['name']} × {final_qty}")
                     if not sleep_with_stop(context, 0.95):
                         return False, bought_logs, matched_periods, partial_due_to_budget
-                    if not dismiss_reward_popup_if_present(
-                        context,
-                        f"{prefix}AfterBuy{rule_idx}",
-                        dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
-                    ):
+                    if not _confirm_shop_receipt(context, f"{prefix}AfterBuy{rule_idx}", card, final_qty, "hq"):
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     bought_logs.append(f"{card['name']}({card['period']})x{final_qty}@{total_price}")
                     if final_qty < desired_qty:
@@ -782,11 +812,7 @@ def _run_exchange_shop(
                         submitted_orders.append(f"{shop_label} {row['name']} × {final_qty}")
                     if not sleep_with_stop(context, 0.95):
                         return False, bought_logs, matched_periods, partial_due_to_budget
-                    if not dismiss_reward_popup_if_present(
-                        context,
-                        f"{prefix}AfterBuy{rule_idx}",
-                        dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
-                    ):
+                    if not _confirm_shop_receipt(context, f"{prefix}AfterBuy{rule_idx}", row, final_qty, shop_kind):
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     bought_logs.append(f"{row['name']}({row['period']})x{final_qty}")
                     if final_qty < desired_qty:
@@ -907,9 +933,13 @@ class AutoShopRunAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             print("[AutoShop] 未能打开个人抽屉，安全跳过本次商店检查。", flush=True)
             return_to_lobby(context, f"{prefix}DrawerAbort")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
-        uid = read_drawer_uid(context, f"{prefix}Uid", drawer_img) or "default"
+        uid = read_drawer_uid(context, f"{prefix}Uid", drawer_img)
+        if not uid:
+            print("[AutoShop] 无法核实当前账号 UID，停止采购。", flush=True)
+            return_to_lobby(context, f"{prefix}UidAbort")
+            return CustomAction.RunResult(success=False)
         now = datetime.now()
         state = load_auto_shop_state(DEFAULT_AUTO_SHOP_STATE_PATH)
 
@@ -961,11 +991,15 @@ class AutoShopRunAction(CustomAction):
                 print(f"[AutoShop] UID={uid} {label}未到下次运行时间（{reason}），跳过。", flush=True)
 
         if not (run_hq or run_fuming or run_chamber):
-            tap_point(context, f"{prefix}CloseDrawer", DRAWER_CLOSE_POINT)
-            sleep_with_stop(context, 0.7)
-            return CustomAction.RunResult(success=not is_stopping(context))
+            closed = tap_point(context, f"{prefix}CloseDrawer", DRAWER_CLOSE_POINT)
+            return CustomAction.RunResult(success=closed and sleep_with_stop(context, 0.7))
 
         state_dirty = False
+
+        def failed() -> CustomAction.RunResult:
+            if state_dirty:
+                save_auto_shop_state(DEFAULT_AUTO_SHOP_STATE_PATH, state)
+            return CustomAction.RunResult(success=False)
 
         if run_hq or run_fuming:
             entered_mall = enter_mall_from_open_drawer(context, f"{prefix}Mall", drawer_entries)
@@ -973,67 +1007,69 @@ class AutoShopRunAction(CustomAction):
                 if is_stopping(context):
                     return CustomAction.RunResult(success=False)
                 print("[AutoShop] 未能进入商城，跳过黑月总部与赴命商店。", flush=True)
-            else:
-                if run_hq:
-                    tab_ok, _tab_img, _tab = select_mall_tab(context, f"{prefix}HqTab", ("总部商店",))
-                    if tab_ok:
-                        ok, logs, periods, partial = _run_black_moon_hq(
-                            context,
-                            f"{prefix}Hq",
-                            gold_rules,
-                            hq_gold_reserve,
-                            hq_ticket_enabled,
-                            ticket_rules,
-                            hq_ticket_reserve,
-                            submitted_orders=submitted_orders,
-                        )
-                        if ok:
-                            if not periods:
-                                periods = {r.period for r in (*gold_rules, *ticket_rules) if r.period} or {"weekly"}
-                            next_dt = compute_shop_next_run(now, periods, partial_due_to_budget=partial)
-                            summary = ", ".join(logs) if logs else "无可购项"
-                            update_shop_schedule_state(
-                                state, uid, "black_moon_hq", hq_hash, now, next_dt, summary=summary
-                            )
-                            state_dirty = True
-                            print(
-                                f"[AutoShop] UID={uid} 黑月总部商店完成（{summary}），下次运行: {format_timestamp(next_dt)}",
-                                flush=True,
-                            )
+                return failed()
+            if run_hq:
+                tab_ok, _tab_img, _tab = select_mall_tab(context, f"{prefix}HqTab", ("总部商店",))
+                if not tab_ok:
+                    return failed()
+                ok, logs, periods, partial = _run_black_moon_hq(
+                    context,
+                    f"{prefix}Hq",
+                    gold_rules,
+                    hq_gold_reserve,
+                    hq_ticket_enabled,
+                    ticket_rules,
+                    hq_ticket_reserve,
+                    submitted_orders=submitted_orders,
+                )
+                if not ok:
+                    return failed()
+                if not periods:
+                    periods = {r.period for r in (*gold_rules, *ticket_rules) if r.period} or {"weekly"}
+                next_dt = compute_shop_next_run(now, periods, partial_due_to_budget=partial)
+                summary = ", ".join(logs) if logs else "无可购项"
+                update_shop_schedule_state(
+                    state, uid, "black_moon_hq", hq_hash, now, next_dt, summary=summary
+                )
+                state_dirty = True
+                print(
+                    f"[AutoShop] UID={uid} 黑月总部商店完成（{summary}），下次运行: {format_timestamp(next_dt)}",
+                    flush=True,
+                )
 
-                if run_fuming and not is_stopping(context):
-                    tab_ok, _tab_img, _tab = select_mall_tab(context, f"{prefix}FumingTab", ("赴命商店",))
-                    if tab_ok:
-                        ok, logs, periods, partial = _run_exchange_shop(
-                            context,
-                            f"{prefix}Fuming",
-                            fuming_rules,
-                            fuming_purple_reserve,
-                            shop_kind="fuming",
-                            allow_gold_medal=fuming_allow_gold,
-                            submitted_orders=submitted_orders,
-                        )
-                        if ok:
-                            if not periods:
-                                periods = {r.period for r in fuming_rules if r.period} or {"weekly"}
-                            next_dt = compute_shop_next_run(now, periods, partial_due_to_budget=partial)
-                            summary = ", ".join(logs) if logs else "无可购项"
-                            update_shop_schedule_state(
-                                state, uid, "fuming", fuming_hash, now, next_dt, summary=summary
-                            )
-                            state_dirty = True
-                            print(
-                                f"[AutoShop] UID={uid} 赴命商店完成（{summary}），下次运行: {format_timestamp(next_dt)}",
-                                flush=True,
-                            )
+            if run_fuming and not is_stopping(context):
+                tab_ok, _tab_img, _tab = select_mall_tab(context, f"{prefix}FumingTab", ("赴命商店",))
+                if not tab_ok:
+                    return failed()
+                ok, logs, periods, partial = _run_exchange_shop(
+                    context,
+                    f"{prefix}Fuming",
+                    fuming_rules,
+                    fuming_purple_reserve,
+                    shop_kind="fuming",
+                    allow_gold_medal=fuming_allow_gold,
+                    submitted_orders=submitted_orders,
+                )
+                if not ok:
+                    return failed()
+                if not periods:
+                    periods = {r.period for r in fuming_rules if r.period} or {"weekly"}
+                next_dt = compute_shop_next_run(now, periods, partial_due_to_budget=partial)
+                summary = ", ".join(logs) if logs else "无可购项"
+                update_shop_schedule_state(
+                    state, uid, "fuming", fuming_hash, now, next_dt, summary=summary
+                )
+                state_dirty = True
+                print(
+                    f"[AutoShop] UID={uid} 赴命商店完成（{summary}），下次运行: {format_timestamp(next_dt)}",
+                    flush=True,
+                )
 
         if run_chamber and not is_stopping(context):
             entered_ch, ch_reason = enter_current_city_chamber_exchange(context, f"{prefix}ChamberNav")
             if not entered_ch:
-                if is_stopping(context):
-                    if state_dirty:
-                        save_auto_shop_state(DEFAULT_AUTO_SHOP_STATE_PATH, state)
-                    return CustomAction.RunResult(success=False)
+                if is_stopping(context) or ch_reason not in {"not_at_city", "no_chamber"}:
+                    return failed()
                 print(f"[AutoShop] 当前站点未进入「商会里程兑换」（{ch_reason}），本次跳过且不推进周期时间。", flush=True)
             else:
                 ok, logs, periods, partial = _run_exchange_shop(
@@ -1044,22 +1080,23 @@ class AutoShopRunAction(CustomAction):
                     shop_kind="chamber",
                     submitted_orders=submitted_orders,
                 )
-                if ok:
-                    if not periods:
-                        periods = {r.period for r in chamber_rules if r.period} or {"weekly"}
-                    next_dt = compute_shop_next_run(now, periods, partial_due_to_budget=partial)
-                    summary = ", ".join(logs) if logs else "无可购项"
-                    update_shop_schedule_state(
-                        state, uid, "chamber_mileage", chamber_hash, now, next_dt, summary=summary
-                    )
-                    state_dirty = True
-                    print(
-                        f"[AutoShop] UID={uid} 商会里程兑换完成（{summary}），下次运行: {format_timestamp(next_dt)}",
-                        flush=True,
-                    )
+                if not ok:
+                    return failed()
+                if not periods:
+                    periods = {r.period for r in chamber_rules if r.period} or {"weekly"}
+                next_dt = compute_shop_next_run(now, periods, partial_due_to_budget=partial)
+                summary = ", ".join(logs) if logs else "无可购项"
+                update_shop_schedule_state(
+                    state, uid, "chamber_mileage", chamber_hash, now, next_dt, summary=summary
+                )
+                state_dirty = True
+                print(
+                    f"[AutoShop] UID={uid} 商会里程兑换完成（{summary}），下次运行: {format_timestamp(next_dt)}",
+                    flush=True,
+                )
 
         if state_dirty:
             save_auto_shop_state(DEFAULT_AUTO_SHOP_STATE_PATH, state)
 
-        return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-        return CustomAction.RunResult(success=not is_stopping(context))
+        returned = return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+        return CustomAction.RunResult(success=returned and not is_stopping(context))

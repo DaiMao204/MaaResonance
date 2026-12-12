@@ -136,7 +136,7 @@ def _ocr_texts(argv: Any) -> list[str]:
     return list(dict.fromkeys(texts))
 
 
-def _ocr_entries(argv: Any) -> list[dict[str, Any]]:
+def _ocr_entries(argv: Any, *, include_score: bool = False) -> list[dict[str, Any]]:
     """保留 Maa OCR 的文字和位置，供声望列表这类横向解析使用。"""
     detail = getattr(argv, "reco_detail", None)
     results = []
@@ -201,6 +201,10 @@ def _ocr_entries(argv: Any) -> list[dict[str, Any]]:
             "center_x": ix + iw / 2,
             "center_y": iy + ih / 2,
         }
+        if include_score:
+            score = result.get("score") if isinstance(result, dict) else getattr(result, "score", None)
+            if score is not None:
+                item["score"] = score
         key = (item["text"], ix, iy, iw, ih)
         if key not in seen:
             seen.add(key)

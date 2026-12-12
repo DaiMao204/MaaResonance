@@ -1157,6 +1157,8 @@ class TradeRuntimeFixTest(unittest.TestCase):
 
         def fake_ocr(_context, _name, expected, **_kwargs):
             if expected == trade.BUY_BOOK_MENU_TEXTS:
+                if "VerifyBook" in _name:
+                    return True, [book_entries[0], {**book_entries[1], "text": "0"}], ["进货采买书", "0"]
                 return True, book_entries, ["进货采买书", "2"]
             if expected == trade.BUY_BOOK_POPUP_TEXTS:
                 quantity = "2/2" if "QuantityBeforeConfirm" in _name else "1/2"

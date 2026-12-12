@@ -252,7 +252,36 @@ def _return_to_lobby(
 @AgentServer.custom_action("daily_activity_return_to_lobby")
 class DailyActivityReturnToLobbyAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        return _return_to_lobby(context, argv.node_name, dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+        # This is the failure path. Restoring the lobby does not complete the activity.
+        _return_to_lobby(context, argv.node_name, dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+        return False
+
+
+@AgentServer.custom_action("daily_check_results")
+class DailyCheckResultsAction(CustomAction):
+    """Run the remaining checks after an error, then report the whole task accurately."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        start = context.get_node_data(argv.node_name.removesuffix("Complete") + "Start")
+        if not start or not start.get("next"):
+            return False
+        # Read only this execution. A previous instance may have run the same step.
+        results = {node.name: node.action for node in argv.task_detail.nodes if node.name}
+        failed = []
+        for ref in start["next"]:
+            name = ref["name"] if isinstance(ref, dict) else ref
+            if name == argv.node_name:
+                continue
+            step = context.get_node_data(name)
+            if step and not step.get("enabled", True):
+                continue
+            action = results.get(name)
+            if not action or not action.success:
+                failed.append(name)
+        if failed:
+            print(f"[DailyRoutine] 未完成的步骤：{'、'.join(failed)}", flush=True)
+            return False
+        return not _is_stopping(context)
 
 
 def _open_drawer(context: Context, prefix: str) -> tuple[Any | None, list[dict[str, Any]]]:
@@ -273,7 +302,7 @@ class DailyRoutineMailAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             print("[DailyRoutine] 未能打开个人抽屉，跳过邮箱领取。", flush=True)
             _return_to_lobby(context, f"{prefix}Abort")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         mail_entered = False
         for attempt in range(2):
@@ -297,7 +326,7 @@ class DailyRoutineMailAction(CustomAction):
         if not mail_entered:
             print("[DailyRoutine] 未识别到邮箱底部操作栏，跳过邮箱领取。", flush=True)
             _return_to_lobby(context, f"{prefix}Back")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         claim_entries = _ocr_roi(context, img, f"{prefix}ClaimBtn", MAIL_CLAIM_ALL_ROI)
         claim_pt = find_mail_claim_all_point(claim_entries) or MAIL_CLAIM_ALL_FALLBACK
@@ -309,8 +338,8 @@ class DailyRoutineMailAction(CustomAction):
             return CustomAction.RunResult(success=False)
 
         print("[DailyRoutine] 邮箱「一键领取」已执行完毕。", flush=True)
-        _return_to_lobby(context, f"{prefix}Done")
-        return CustomAction.RunResult(success=not _is_stopping(context))
+        returned = _return_to_lobby(context, f"{prefix}Done")
+        return CustomAction.RunResult(success=returned and not _is_stopping(context))
 
 
 
@@ -330,7 +359,7 @@ class DailyRoutineDispatchAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             print("[DailyRoutine] 未能打开个人抽屉，跳过派遣委托。", flush=True)
             _return_to_lobby(context, f"{prefix}Abort")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         dispatch_pt = find_drawer_entry_point(drawer_entries, ("委托",)) or (269, 431)
         if not _tap_point(context, f"{prefix}OpenTile", dispatch_pt):
@@ -357,7 +386,7 @@ class DailyRoutineDispatchAction(CustomAction):
         if not open_kind:
             print("[DailyRoutine] 未进入派遣委托界面，跳过。", flush=True)
             _return_to_lobby(context, f"{prefix}NotDispatch")
-            return CustomAction.RunResult(success=not _is_stopping(context))
+            return CustomAction.RunResult(success=False)
 
         claimed_or_reassigned = False
         for step in range(4):
@@ -400,8 +429,9 @@ class DailyRoutineDispatchAction(CustomAction):
                         pending_img = retry_img
                         continue
                     break
-                print("[DailyRoutine] 未进入派遣委托界面，跳过。", flush=True)
-                break
+                print("[DailyRoutine] 未能确认派遣委托界面，已停止领取。", flush=True)
+                _return_to_lobby(context, f"{prefix}LostDispatch")
+                return CustomAction.RunResult(success=False)
 
             claim_entries = _ocr_roi(context, img, f"{prefix}ClaimBtn{step}", DISPATCH_CLAIM_BTN_ROI)
             claim_pt = find_dispatch_claim_button_point(claim_entries)
@@ -432,8 +462,8 @@ class DailyRoutineDispatchAction(CustomAction):
                 print("[DailyRoutine] 派遣委托当前无可领取项，跳过。", flush=True)
             break
 
-        _return_to_lobby(context, f"{prefix}Done")
-        return CustomAction.RunResult(success=not _is_stopping(context))
+        returned = _return_to_lobby(context, f"{prefix}Done")
+        return CustomAction.RunResult(success=returned and not _is_stopping(context))
 
 
 
@@ -499,7 +529,7 @@ class DailyRoutineRevenueLikeAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             print("[DailyRoutine] 未能进入营收报告/排行榜界面，跳过点赞。", flush=True)
             _return_to_lobby(context, f"{prefix}Abort")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         confirmed_ranking = False
         title_entries: list[dict[str, Any]] = []
@@ -542,14 +572,14 @@ class DailyRoutineRevenueLikeAction(CustomAction):
         if not confirmed_ranking:
             print("[DailyRoutine] 未确认进入营收排行榜，跳过点赞。", flush=True)
             _return_to_lobby(context, f"{prefix}NotRank")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         badge_entries = _ocr_roi(context, img, f"{prefix}InitBadge", REVENUE_LIKE_BADGE_ROI)
         progress = parse_like_progress(badge_entries)
         if progress is not None and progress[0] >= progress[1]:
             print(f"[DailyRoutine] 营收排行榜今日点赞已满（{progress[0]}/{progress[1]}），跳过。", flush=True)
-            _return_to_lobby(context, f"{prefix}AlreadyDone")
-            return CustomAction.RunResult(success=True)
+            returned = _return_to_lobby(context, f"{prefix}AlreadyDone")
+            return CustomAction.RunResult(success=returned and not _is_stopping(context))
 
         if not is_all_players_tab_selected(img):
             all_pt = find_all_players_tab_point(bottom_entries) or REVENUE_ALL_PLAYERS_TAB_FALLBACK
@@ -607,8 +637,8 @@ class DailyRoutineRevenueLikeAction(CustomAction):
 
             break
 
-        _return_to_lobby(context, f"{prefix}Done")
-        return CustomAction.RunResult(success=not _is_stopping(context))
+        returned = _return_to_lobby(context, f"{prefix}Done")
+        return CustomAction.RunResult(success=returned and not _is_stopping(context))
 
 
 
@@ -631,7 +661,7 @@ class DailyRoutineActivityAction(CustomAction):
                     return CustomAction.RunResult(success=False)
                 print("[DailyRoutine] 未能打开个人抽屉，跳过每日活跃领奖。", flush=True)
                 _return_to_lobby(context, f"{prefix}Abort")
-                return CustomAction.RunResult(success=True)
+                return CustomAction.RunResult(success=False)
 
             manual_pt = find_drawer_entry_point(drawer_entries, ("导航手册",)) or (496, 432)
             tap_tag = f"{prefix}OpenManual{open_attempt}" if open_attempt else f"{prefix}OpenManual"
@@ -666,7 +696,7 @@ class DailyRoutineActivityAction(CustomAction):
         if not (tab_active or panel_visible):
             print("[DailyRoutine] 未识别到导航手册/每日活跃界面，跳过每日活跃领奖。", flush=True)
             _return_to_lobby(context, f"{prefix}NotPanel")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         if not tab_active:
             tab_pt = find_daily_activity_tab_point(top_tabs) or ACTIVITY_TAB_FALLBACK
@@ -746,8 +776,8 @@ class DailyRoutineActivityAction(CustomAction):
             ):
                 return CustomAction.RunResult(success=False)
 
-        _return_to_lobby(context, f"{prefix}Done")
-        return CustomAction.RunResult(success=not _is_stopping(context))
+        returned = _return_to_lobby(context, f"{prefix}Done")
+        return CustomAction.RunResult(success=returned and not _is_stopping(context))
 
 
 
@@ -847,7 +877,7 @@ class DailyRoutineBattlePassAction(CustomAction):
                     return CustomAction.RunResult(success=False)
                 print("[DailyRoutine] 未能打开个人抽屉，跳过通行证领取。", flush=True)
                 _return_to_lobby(context, f"{prefix}Abort")
-                return CustomAction.RunResult(success=True)
+                return CustomAction.RunResult(success=False)
 
             pass_pt = find_drawer_entry_point(drawer_entries, ("环游手册",)) or (155, 545)
             open_tag = f"{prefix}OpenPass{open_attempt}" if open_attempt else f"{prefix}OpenPass"
@@ -878,7 +908,7 @@ class DailyRoutineBattlePassAction(CustomAction):
         if not pass_entered:
             print("[DailyRoutine] 未识别到环游手册（通行证）界面，跳过。", flush=True)
             _return_to_lobby(context, f"{prefix}NotPass")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         title_0 = parse_battle_pass_title(_ocr_roi(context, img, f"{prefix}Title0", PASS_TITLE_ROI))
         visited_titles: set[str] = {title_0} if title_0 else set()
@@ -1000,8 +1030,8 @@ class DailyRoutineBattlePassAction(CustomAction):
             if prev_img is None:
                 return CustomAction.RunResult(success=False)
 
-        _return_to_lobby(context, f"{prefix}Done")
-        return CustomAction.RunResult(success=not _is_stopping(context))
+        returned = _return_to_lobby(context, f"{prefix}Done")
+        return CustomAction.RunResult(success=returned and not _is_stopping(context))
 
 
 
@@ -1018,7 +1048,7 @@ class DailyRoutineFriendSupportAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             print("[DailyRoutine] 未能打开个人抽屉，跳过好友支援奖励。", flush=True)
             _return_to_lobby(context, f"{prefix}Abort")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         entered = False
         for attempt in range(2):
@@ -1042,7 +1072,7 @@ class DailyRoutineFriendSupportAction(CustomAction):
         if not entered:
             print("[DailyRoutine] 未识别到好友/名片界面，跳过支援奖励。", flush=True)
             _return_to_lobby(context, f"{prefix}Back")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         coin_entries = _ocr_roi(context, img, f"{prefix}CoinRoi", FRIEND_SUPPORT_COIN_ROI)
         if has_friend_support_coin_bubble(img, coin_entries):
@@ -1062,8 +1092,8 @@ class DailyRoutineFriendSupportAction(CustomAction):
         else:
             print("[DailyRoutine] 好友名片当前无待领取的支援金币。", flush=True)
 
-        _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-        return CustomAction.RunResult(success=not _is_stopping(context))
+        returned = _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+        return CustomAction.RunResult(success=returned and not _is_stopping(context))
 
 
 @AgentServer.custom_action("daily_routine_event_checkin")
@@ -1317,7 +1347,7 @@ class DailyRoutineEventCheckinAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             print("[DailyRoutine] 未能进入活动中心，跳过限时签到。", flush=True)
             _return_to_lobby(context, f"{prefix}HubAbort", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         visited_cards: set[str] = set()
         checked_count = 0
@@ -1397,8 +1427,8 @@ class DailyRoutineEventCheckinAction(CustomAction):
         else:
             print(f"[DailyRoutine] 限时活动签到已全部检查（共 {checked_count} 项），今日已签或暂无可领项。", flush=True)
 
-        _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-        return CustomAction.RunResult(success=not _is_stopping(context))
+        returned = _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+        return CustomAction.RunResult(success=returned and not _is_stopping(context))
 
 
 @AgentServer.custom_action("daily_routine_eternal_supply")
@@ -1414,7 +1444,7 @@ class DailyRoutineEternalSupplyAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             print("[DailyRoutine] 未能进入商城，跳过无垠补给检查。", flush=True)
             _return_to_lobby(context, f"{prefix}MallAbort")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         tab_ok, img, _tab = select_mall_tab(context, prefix, ("无垠补给",), drag_left_if_missing=True)
         if not tab_ok or img is None:
@@ -1422,7 +1452,7 @@ class DailyRoutineEternalSupplyAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             print("[DailyRoutine] 商城顶栏未找到「无垠补给」，跳过。", flush=True)
             _return_to_lobby(context, f"{prefix}TabMiss")
-            return CustomAction.RunResult(success=True)
+            return CustomAction.RunResult(success=False)
 
         ready_img, ready, aborted = _poll_screen(
             context,
@@ -1463,5 +1493,5 @@ class DailyRoutineEternalSupplyAction(CustomAction):
         else:
             print("[DailyRoutine] 「无垠补给」当前无可领取补给（未购买或今日已领），跳过。", flush=True)
 
-        _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-        return CustomAction.RunResult(success=not _is_stopping(context))
+        returned = _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+        return CustomAction.RunResult(success=returned and not _is_stopping(context))

@@ -155,6 +155,9 @@ def run_wake_up_to_lobby(
         if action == "stop_auth":
             print("[WakeUp] 检测到账号登录/验证码/实名界面，已安全停止等待人工处理。", flush=True)
             return False
+        if action == "stop_unknown_download":
+            print("[WakeUp] 无法确认资源更新包大小，请手动检查后继续。", flush=True)
+            return False
         if action == "stop_large_download":
             print(
                 f"[WakeUp] 资源更新包过大或未开启自动确认（{decision.get('size_mb')} MB），已停止。",

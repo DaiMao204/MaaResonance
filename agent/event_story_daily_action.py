@@ -15,6 +15,7 @@ from agent.utils.lobby_nav import is_stopping, return_to_lobby
 from agent.utils.network_guard import exit_on_network_restart, retry_on_network_restart
 from maa_resonance.logic.daily_routine import REWARD_POPUP_TOP_SAFE_POINT
 from maa_resonance.logic.event_story_daily import (
+    all_frosting_cards_finished_or_locked,
     FROSTING_CARDS_ROI,
     FROSTING_DRAWER_BTN_FALLBACK,
     FROSTING_DRAWER_BTN_ROI,
@@ -37,8 +38,8 @@ def _story_state(context: Context, argv: Any) -> dict[str, Any]:
     task_detail = getattr(argv, "task_detail", None)
     task_id = getattr(task_detail, "task_id", None)
     key = int(task_id) if task_id is not None else id(getattr(context, "tasker", context))
-    if len(_STORY_DAILY_STATE) > 32:
-        _STORY_DAILY_STATE.clear()
+    if key not in _STORY_DAILY_STATE and len(_STORY_DAILY_STATE) >= 32:
+        _STORY_DAILY_STATE.pop(next(iter(_STORY_DAILY_STATE)))
     return _STORY_DAILY_STATE.setdefault(key, {"steps": 0, "done": False})
 
 
@@ -89,13 +90,11 @@ class EventStoryDailyEnterAction(CustomAction):
         home_entries = ocr_roi(context, img, f"{prefix}InitHome", FROSTING_ENTER_ROI)
         if not is_frosting_home_entries(home_entries):
             if not open_activity_hub(context, prefix):
-                return CustomAction.RunResult(success=not is_stopping(context))
+                return CustomAction.RunResult(success=False)
             entered, _ = select_activity_tab(context, prefix, "限时活动", ("糖霜记忆",))
             if not entered:
                 print("[EventStoryDaily] 未找到限时活动「糖霜记忆」，返回大厅。", flush=True)
-                state["done"] = True
-                return_to_lobby(context, f"{prefix}NotFound")
-                return CustomAction.RunResult(success=not is_stopping(context))
+                return CustomAction.RunResult(success=False)
 
             def _check_frosting_home(frame: Any, idx: int) -> tuple[bool, list[dict[str, Any]]] | None:
                 entries = ocr_roi(context, frame, f"{prefix}Home{idx}", FROSTING_ENTER_ROI)
@@ -110,7 +109,7 @@ class EventStoryDailyEnterAction(CustomAction):
                 screencap_fn=safe_screencap,
                 sleep_fn=sleep_with_stop,
             )
-            if aborted:
+            if aborted or home_matched is None:
                 return CustomAction.RunResult(success=False)
             home_entries = home_matched[1] if home_matched is not None else []
 
@@ -131,11 +130,6 @@ class EventStoryDailyCardStepAction(CustomAction):
         state["steps"] = int(state["steps"]) + 1
         prefix = f"{argv.node_name}_Step{state['steps']}"
 
-        if int(state["steps"]) > 8:
-            state["done"] = True
-            return_to_lobby(context, f"{prefix}MaxSteps", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-            return CustomAction.RunResult(success=not is_stopping(context))
-
         img = safe_screencap(context)
         if img is None:
             return CustomAction.RunResult(success=False)
@@ -143,6 +137,8 @@ class EventStoryDailyCardStepAction(CustomAction):
         info_entries = ocr_roi(context, img, f"{prefix}Info", FROSTING_DRAWER_INFO_ROI)
         btn_entries = ocr_roi(context, img, f"{prefix}Btn", FROSTING_DRAWER_BTN_ROI)
         if is_frosting_drawer_open(info_entries, btn_entries):
+            if state["steps"] > 12:
+                return CustomAction.RunResult(success=False)
             start_pt = find_frosting_drawer_start_point(btn_entries) or FROSTING_DRAWER_BTN_FALLBACK
             if not tap_point(context, f"{prefix}DrawerStart", start_pt):
                 return CustomAction.RunResult(success=False)
@@ -160,12 +156,13 @@ class EventStoryDailyCardStepAction(CustomAction):
             card_entries = ocr_roi(context, retry_img, f"{prefix}CardsRetry", FROSTING_CARDS_ROI)
             card_pt = find_frosting_start_card_point(card_entries)
         if card_pt is None:
+            if not all_frosting_cards_finished_or_locked(card_entries):
+                return CustomAction.RunResult(success=False)
             print("[EventStoryDaily] 「糖霜记忆」当前无待取景卡片，返回大厅。", flush=True)
-            state["done"] = True
-            return_to_lobby(context, f"{prefix}AllDone", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-            return CustomAction.RunResult(success=not is_stopping(context))
+            state["done"] = return_to_lobby(context, f"{prefix}AllDone", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+            return CustomAction.RunResult(success=state["done"] and not is_stopping(context))
 
-        if not tap_point(context, f"{prefix}TapCard", card_pt):
+        if state["steps"] > 12 or not tap_point(context, f"{prefix}TapCard", card_pt):
             return CustomAction.RunResult(success=False)
         if not sleep_with_stop(context, 1.1):
             return CustomAction.RunResult(success=False)

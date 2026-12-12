@@ -200,6 +200,15 @@ class TravelCruiseHudRecognition(CustomRecognition):
         return None
 
 
+@AgentServer.custom_action("combat_task_failed")
+class CombatTaskFailedAction(CustomAction):
+    """StopTask is reported as success by Maa, even for defeat or failed recovery."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        print(f"[Combat] 未完成，停止于 {argv.node_name}。", flush=True)
+        return False
+
+
 @AgentServer.custom_action("battle_autoplay_loop")
 class BattleAutoplayLoopAction(CustomAction):
     """Experimental combat loop: prefers native auto-battle, otherwise fast-rushes hand cards."""
@@ -445,5 +454,5 @@ class BattleAutoplayLoopAction(CustomAction):
                 if not sleep_with_stop(context, 0.05 if is_fast_rush else 0.16, step=0.05):
                     return False
 
-        print("[AutoBattle] Reached max step limit.", flush=True)
-        return True
+        print("[AutoBattle] 超过操作上限，未确认战斗结束。", flush=True)
+        return False

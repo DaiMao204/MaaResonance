@@ -324,50 +324,31 @@ def is_free_island_formation_entries(
     btn_entries: Sequence[Mapping[str, Any]],
     cost_entries: Sequence[Mapping[str, Any]],
 ) -> bool:
-    """校验处于编队界面的「开始作战」且为 0 体力消耗（含 `-0` 或无消耗数字）。"""
+    """仅在编队页读到明确的零体力报价时放行。"""
     if not is_island_formation_entries(btn_entries):
         return False
 
-    valid_items: list[tuple[str, float, tuple[int, int] | None]] = []
+    zero_seen = False
     for e in cost_entries:
         if not isinstance(e, Mapping):
             continue
-        score = _entry_score(e)
-        if score < 0.55:
-            continue
+        try:
+            score = float(e["score"])
+        except (KeyError, TypeError, ValueError):
+            score = 0.0
         txt = _clean_text(e.get("text"))
         if not txt or not re.search(r"\d", txt):
             continue
-        valid_items.append((txt, score, _entry_center(e)))
-
-    if not valid_items:
-        return True
-
-    has_confident_right_num = any(
-        score >= 0.75 and center is not None and center[0] >= 1202
-        for _, score, center in valid_items
-    )
-    has_explicit_neg_cost = any(
-        score >= 0.75 and re.search(r"[-－—]\s*\d+", txt)
-        for txt, score, _ in valid_items
-    )
-
-    for txt, score, center in valid_items:
-        if has_confident_right_num or has_explicit_neg_cost:
-            has_minus = any(ch in txt for ch in ("-", "－", "—"))
-            digit_len = sum(1 for ch in txt if ch.isdigit())
-            if (
-                not has_minus
-                and score < 0.75
-                and center is not None
-                and center[0] < 1198
-                and digit_len <= 1
-            ):
-                continue
-        nums = [int(m) for m in re.findall(r"\d+", txt)]
-        if any(n != 0 for n in nums):
+        center = _entry_center(e)
+        # 澄明度图标位于报价左侧，曾被识成低分的单个数字。
+        if center and center[0] < 1198 and score < 0.75 and re.fullmatch(r"\d", txt):
+            continue
+        if any(int(n) for n in re.findall(r"\d+", txt)):
             return False
-    return True
+        if 0.75 <= score <= 1 and re.fullmatch(r"[-－—−]?0", txt):
+            if txt != "0" or (center and center[0] >= 1202):
+                zero_seen = True
+    return zero_seen
 
 
 # ==============================================================================
@@ -1323,6 +1304,7 @@ def parse_friend_island_status(
         "active_monsters": 0,
         "clean_point": None,
         "like_point": None,
+        "already_liked": False,
         "next_point": None,
     }
     dash_items = sorted(
@@ -1379,11 +1361,13 @@ def parse_friend_island_status(
             continue
         txt = _clean_text(e.get("text"))
         pt = _entry_center(e)
+        if "已点赞" in txt:
+            out["already_liked"] = True
         if pt is None:
             continue
         if "清扫" in txt:
             out["clean_point"] = pt
-        elif "点赞" in txt:
+        elif txt == "点赞":
             out["like_point"] = pt
         elif "下一位" in txt:
             out["next_point"] = pt

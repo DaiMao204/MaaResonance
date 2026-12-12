@@ -1713,7 +1713,7 @@
         },
         "next": [
             "ManualTwoCityBusinessRecoveryFailed",
-            "StateRecoveryCompleteDone"
+            "LaunchGameFailed"
         ]
     },
     "StateRecoveryFightActive": {

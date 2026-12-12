@@ -174,7 +174,7 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
 
         screen = self._sample_screen_entries()
         limits = {"huashi_use_limit": 1}
-        dialog = [{"text": "请选择补充次数"}, {"text": "确定", "box": [970, 570, 60, 30]}]
+        dialog = [{"text": "使用桦石"}, {"text": "请选择补充次数"}, {"text": "确定", "box": [970, 570, 60, 30]}]
 
         before = self.run_recovery(limits, [screen], captures=[1, NetworkRestartedToLobbyError()])
         self.assertEqual(before, (True, [(1085, 585)], {}))
@@ -199,6 +199,15 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
                 with self.subTest(limits=limits, cancel=bool(extra)):
                     self.assertEqual(self.run_recovery(limits, [prompt + extra]), (False, taps, {}))
 
+    def test_unreadable_stock_neither_spends_nor_falls_back_to_huashi(self) -> None:
+        for missing, limits in [
+            ("3", {"lollipop_use_limit": 1, "huashi_use_limit": 1}),
+            ("每日限购8/8", {"huashi_use_limit": 1}),
+        ]:
+            with self.subTest(missing=missing):
+                screen = [e for e in self._sample_screen_entries() if e["text"] != missing]
+                self.assertEqual(self.run_recovery(limits, [screen]), (False, [], {}))
+
     def test_untrusted_dialog_and_unreadable_result_never_count(self) -> None:
         screen = self._sample_screen_entries()
         cancel = {"text": "取消", "box": [300, 570, 60, 30]}
@@ -207,6 +216,8 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
         self.assertEqual(self.run_recovery(limits, [screen, buttons]),
                          (False, [(1085, 585), (330, 585)], {}))
         self.assertEqual(self.run_recovery(limits, [screen, buttons + [{"text": "当前澄明度"}], []]),
+                         (False, [(1085, 585), (330, 585)], {}))
+        self.assertEqual(self.run_recovery(limits, [screen, buttons + [{"text": "使用桦石"}], []]),
                          (False, [(1085, 585), (1000, 585)], {}))
 
     def test_mismatching_payment_item_cancels_at_every_confirmation(self) -> None:
@@ -227,7 +238,7 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
     def test_eighth_verified_use_counts_once_and_ninth_never_taps(self) -> None:
         screen = self._sample_screen_entries()
         confirmed = [dict(entry, text="每日限购7/8") if entry["text"] == "每日限购8/8" else entry for entry in screen]
-        dialog = [{"text": "请选择补充次数"}, {"text": "确定", "box": [970, 570, 60, 30]}]
+        dialog = [{"text": "使用桦石"}, {"text": "请选择补充次数"}, {"text": "确定", "box": [970, 570, 60, 30]}]
         limits = {"huashi_use_limit": -1}
         self.assertEqual(self.run_recovery(limits, [screen, dialog, confirmed], {"huashi": 7}),
                          (True, [(1085, 585), (1000, 585), (63, 32)], {"huashi": 8}))
@@ -242,7 +253,8 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
             return cls
 
         events = SimpleNamespace(Starting=1, Succeeded=2, Failed=3)
-        server = SimpleNamespace(custom_action=lambda name: lambda cls: cls, tasker_sink=lambda: register_sink)
+        server = SimpleNamespace(custom_action=lambda name: lambda cls: cls, custom_recognition=lambda name: lambda cls: cls,
+                                 tasker_sink=lambda: register_sink)
         with patch.dict(sys.modules, {
             "maa.agent.agent_server": SimpleNamespace(AgentServer=server),
             "maa.context": SimpleNamespace(Context=object),

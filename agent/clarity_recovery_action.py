@@ -5,6 +5,7 @@ from typing import Any
 from maa.agent.agent_server import AgentServer
 from maa.context import Context
 from maa.custom_action import CustomAction
+from maa.custom_recognition import CustomRecognition
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
@@ -24,6 +25,20 @@ from maa_resonance.logic.clarity_recovery import (
 )
 
 _CLARITY_USED_BY_TASK: dict[int, dict[str, int]] = {}
+_EXHAUSTED_TASKS: set[int] = set()
+
+
+def _task_key(context: Context, argv: Any) -> int:
+    task_id = getattr(getattr(argv, "task_detail", None), "task_id", None)
+    return int(task_id) if task_id is not None else id(context.tasker)
+
+
+@AgentServer.custom_recognition("clarity_recovery_exhausted")
+class ClarityRecoveryExhausted(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult | None:
+        if _task_key(context, argv) in _EXHAUSTED_TASKS:
+            return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1), detail={"exhausted": True})
+        return None
 
 
 def _cancel_and_stop(context: Context, node_name: str, entries: list[dict[str, Any]], reason: str) -> bool:
@@ -56,7 +71,7 @@ class ClarityRecoveryAction(CustomAction):
         for retry in range(3):
             if not is_clarity_confirm_popup(entries) or popup_reports_no_stock(entries):
                 return _cancel_and_stop(context, f"{node_name}AbortCancel{attempt}", entries, "无法确认当前恢复弹窗")
-            if clarity_popup_item_keys(entries) - {key}:
+            if clarity_popup_item_keys(entries) != {key}:
                 return _cancel_and_stop(context, f"{node_name}AbortCancel{attempt}", entries, "弹窗物品与本次选择不符")
             confirm_pt = find_clarity_popup_button(entries, kind="confirm")
             if not tap_point(context, f"{node_name}Confirm{attempt}_{retry}", confirm_pt):
@@ -127,12 +142,12 @@ class ClarityRecoveryAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = parse_action_param(getattr(argv, "custom_action_param", None))
         limits = parse_clarity_limits(params)
-        task_id = getattr(getattr(argv, "task_detail", None), "task_id", None)
-        task_key = int(task_id) if task_id is not None else id(context.tasker)
+        task_key = _task_key(context, argv)
+        _EXHAUSTED_TASKS.discard(task_key)
         used_counts = _CLARITY_USED_BY_TASK.get(task_key, {})
         excluded_keys: set[str] = set()
 
-        for attempt in range(4):
+        for attempt in range(len(limits) + 1):
             image = safe_screencap(context)
             if image is None:
                 return False
@@ -145,7 +160,7 @@ class ClarityRecoveryAction(CustomAction):
                 return _cancel_and_stop(context, f"{argv.node_name}UnexpectedCancel", entries, "检测到非本次选择打开的确认弹窗")
 
             if not any("请选择恢复方式" in str(e.get("text") or "") for e in entries):
-                return True
+                return False
 
             status = parse_clarity_status(entries)
             cards = parse_clarity_cards(entries)
@@ -156,6 +171,13 @@ class ClarityRecoveryAction(CustomAction):
                 excluded_keys=excluded_keys,
             )
             if chosen is None:
+                if all(
+                    card["key"] in excluded_keys
+                    or (card["unavailable"] and card["texts"])
+                    or (limits[card["key"]] >= 0 and used_counts.get(card["key"], 0) >= limits[card["key"]])
+                    for card in cards
+                ):
+                    _EXHAUSTED_TASKS.add(task_key)
                 print(
                     "[ClarityRecovery] WARNING: 澄明度不足且无可用体力药配额"
                     f"（limits={limits}, used={used_counts}, excluded={sorted(excluded_keys)}），停止推进等待人工处理。",
@@ -228,3 +250,4 @@ if hasattr(AgentServer, "tasker_sink"):
         def on_tasker_task(self, tasker, noti_type, detail):
             if noti_type in (NotificationType.Succeeded, NotificationType.Failed):
                 _CLARITY_USED_BY_TASK.pop(detail.task_id, None)
+                _EXHAUSTED_TASKS.discard(detail.task_id)

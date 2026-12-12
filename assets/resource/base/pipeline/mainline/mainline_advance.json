@@ -128,10 +128,11 @@
             1280,
             490
         ],
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
             "Node.Recognition.Succeeded": "[color:red]检测到主线作战失败，已自动停止任务，请调整阵容/练度或手动通关后继续。[/color]"
-        }
+        },
+        "custom_action": "combat_task_failed"
     },
     "MainlineSettleMission": {
         "recognition": "OCR",
@@ -891,10 +892,11 @@
     },
     "MainlineAdvanceStopWithAlert": {
         "recognition": "DirectHit",
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【主线自动推进】未在当前城市找到主线任务图标，请检查右上角任务提示或手动介入处理。"
-        }
+            "Node.Action.Failed": "【主线自动推进】未在当前城市找到主线任务图标，请检查右上角任务提示或手动介入处理。"
+        },
+        "custom_action": "mainline_navigation_failed"
     },
     "MainlineClarityRecovery": {
         "enabled": false,
@@ -935,10 +937,11 @@
             320,
             90
         ],
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【主线自动推进】澄明度不足（当前未开启体力恢复或配额已用完），请补充体力后继续。"
-        }
+            "Node.Action.Failed": "【主线自动推进】澄明度不足（当前未开启体力恢复或配额已用完），请补充体力后继续。"
+        },
+        "custom_action": "combat_task_failed"
     },
     "MainlineClarityLowPrompt": {
         "recognition": "OCR",
@@ -978,10 +981,11 @@
     },
     "MainlineClarityStopWithAlert": {
         "recognition": "DirectHit",
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【主线自动推进】澄明度不足且无可用体力药，请补充体力后继续。"
-        }
+            "Node.Action.Failed": "【主线自动推进】澄明度不足且无可用体力药，请补充体力后继续。"
+        },
+        "custom_action": "combat_task_failed"
     },
     "MainlineDifficultyWarnPrompt": {
         "recognition": "OCR",

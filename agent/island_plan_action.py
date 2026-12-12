@@ -35,7 +35,6 @@ from maa_resonance.logic.planning import (
     FRIEND_ISLAND_COUNTS_ROI,
     FRIEND_ISLAND_DASHBOARD_ROI,
     FRIEND_ISLAND_INFO_ROI,
-    FRIEND_ISLAND_LIKE_POINT,
     FRIEND_ISLAND_NEXT_POINT,
     FRIEND_ISLAND_RACCOON_POINT,
     ISLAND_BACK_POINT,
@@ -1357,7 +1356,7 @@ def _run_zero_cost_monster_battle(
         lambda frame, idx: True
         if is_free_island_formation_entries(
             ocr_roi(context, frame, f"{prefix}FormBtn{idx}", ISLAND_FORMATION_BTN_ROI),
-            ocr_roi(context, frame, f"{prefix}FormCost{idx}", ISLAND_FORMATION_COST_ROI),
+            ocr_roi(context, frame, f"{prefix}FormCost{idx}", ISLAND_FORMATION_COST_ROI, include_score=True),
         )
         else None,
         initial_delay=0.25,
@@ -1374,7 +1373,8 @@ def _run_zero_cost_monster_battle(
     if not tap_point(context, f"{prefix}StartBattle", ISLAND_FORMATION_START_POINT):
         return False, "tap_start_failed"
 
-    sleep_with_stop(context, 2.2)
+    if not sleep_with_stop(context, 2.2):
+        return False, "stopped"
 
     battle_action = BattleAutoplayLoopAction()
     battle_arg = SimpleNamespace(
@@ -1388,26 +1388,33 @@ def _run_zero_cost_monster_battle(
             }
         ),
     )
-    battle_action.run(context, battle_arg)
+    if not battle_action.run(context, battle_arg):
+        return False, "battle_failed"
 
     # 战后结算循环：识别胜利/失败/下一步/空白退出，直到回到自家或好友海岛主界面
+    victory_seen = False
     for settle_step in range(18):
         frame = safe_screencap(context)
         if frame is None:
             return False, "stopped"
         if _is_on_island_main(context, frame, f"{prefix}SettleOwn{settle_step}"):
-            return True, "ok"
+            return (True, "ok") if victory_seen else (False, "victory_unconfirmed")
         f_dash = ocr_roi(context, frame, f"{prefix}SettleFDash{settle_step}", FRIEND_ISLAND_DASHBOARD_ROI)
         f_bot = ocr_roi(context, frame, f"{prefix}SettleFBot{settle_step}", FRIEND_ISLAND_BOTTOM_ROI)
         if is_friend_island_entries(f_dash, f_bot):
-            return True, "ok"
+            return (True, "ok") if victory_seen else (False, "victory_unconfirmed")
 
         center_e = ocr_roi(context, frame, f"{prefix}SettleCenter{settle_step}", (120, 80, 1040, 625))
         center_txt = "".join(str(e.get("text") or "") for e in center_e if isinstance(e, dict)).replace(" ", "")
-        if any(kw in center_txt for kw in ("作战失败", "挑战失败", "重新挑战")):
+        center_txt = center_txt.upper()
+        if any(kw in center_txt for kw in ("作战失败", "挑战失败", "重新挑战", "DEFEAT", "UNSUCCESSFUL")):
             tap_point(context, f"{prefix}DefeatBack", ISLAND_BACK_POINT)
             sleep_with_stop(context, 1.5)
             return False, "defeated"
+
+        victory_frame = any(kw in center_txt for kw in ("作战胜利", "战斗胜利", "任务完成", "MISSIONCOMPLETED", "SUCCESSFUL", "VICTORY"))
+        if victory_frame:
+            victory_seen = True
 
         right_e = ocr_roi(context, frame, f"{prefix}SettleRight{settle_step}", (1020, 500, 260, 220))
         next_pt = None
@@ -1423,9 +1430,9 @@ def _run_zero_cost_monster_battle(
             sleep_with_stop(context, 1.1)
             continue
 
-        if any(
+        if victory_frame or any(
             kw in center_txt
-            for kw in ("触碰空白区域退出", "点击空白区域退出", "任务完成", "作战胜利", "SUCCESSFUL", "获得物品", "获得道具")
+            for kw in ("触碰空白区域退出", "点击空白区域退出", "获得物品", "获得道具")
         ):
             tap_point(context, f"{prefix}SettleTap{settle_step}", (640, 660))
             sleep_with_stop(context, 1.0)
@@ -1457,7 +1464,7 @@ def _try_enter_and_fight_monster(
 
         def _check_formation_state(f: Any, chk_i: int) -> str | None:
             btn_e = ocr_roi(context, f, f"{prefix}ChkForm{try_i}_{chk_i}", ISLAND_FORMATION_BTN_ROI)
-            cost_e = ocr_roi(context, f, f"{prefix}ChkCost{try_i}_{chk_i}", ISLAND_FORMATION_COST_ROI)
+            cost_e = ocr_roi(context, f, f"{prefix}ChkCost{try_i}_{chk_i}", ISLAND_FORMATION_COST_ROI, include_score=True)
             if is_free_island_formation_entries(btn_e, cost_e):
                 return "free"
             if is_island_formation_entries(btn_e):
@@ -1949,13 +1956,19 @@ def _visit_friends_pass(
             },
         )
 
-        if do_like and (not fname or fname not in liked_names):
-            like_pt = f_status.get("like_point") or FRIEND_ISLAND_LIKE_POINT
+        like_pt = f_status.get("like_point")
+        if do_like and like_pt and not f_status["already_liked"] and (not fname or fname not in liked_names):
             if tap_point(context, f"{prefix}Like{v_idx}", like_pt):
-                state.friend_likes_sent += 1
                 if fname:
                     liked_names.add(fname)
-                sleep_with_stop(context, 0.55)
+                if not sleep_with_stop(context, 0.55):
+                    break
+                after_like = safe_screencap(context)
+                if after_like is None or not _is_on_friend_island(context, after_like, f"{prefix}AfterLikeChk{v_idx}"):
+                    break
+                after_buttons = ocr_roi(context, after_like, f"{prefix}AfterLikeBot{v_idx}", FRIEND_ISLAND_BOTTOM_ROI)
+                if parse_friend_island_status((), (), (), after_buttons)["already_liked"]:
+                    state.friend_likes_sent += 1
 
         if (
             do_clean

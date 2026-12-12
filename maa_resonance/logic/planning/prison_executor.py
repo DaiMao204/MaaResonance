@@ -419,7 +419,7 @@ def build_prison_execution_plan(
         if guard.action_id != "power_center_motors" or guard.status == "completed":
             continue
         if opts.allow_huashi_motors:
-            can_motor = _try_spend_coins(guard.next_coin_cost) and int(snapshot.wallet.huashi) >= guard.next_huashi_cost
+            can_motor = int(snapshot.wallet.huashi) >= guard.next_huashi_cost and _try_spend_coins(guard.next_coin_cost)
             _append_step(
                 build_actions,
                 blocked_actions,

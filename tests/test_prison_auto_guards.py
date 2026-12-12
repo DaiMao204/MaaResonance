@@ -451,6 +451,78 @@ class PrisonAutoParsersTests(unittest.TestCase):
 
 
 class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
+    def test_orders_require_action_button_and_selected_slot_receipt(self):
+        with _real_maa_agent_env() as available:
+            if not available:
+                self.skipTest("requires MaaFramework")
+            from agent import prison_plan_action as action
+
+        snapshot = snapshot_from_account_payload({"uid": "1111222233", "prison": {"level": 7}})
+        for operation, button, receipt, expected in (
+            ("delete", False, "blank", False),
+            ("delete", True, "blank", False),
+            ("delete", True, "other_slot", False),
+            ("delete", True, "current_slot", True),
+            ("delete", True, "already_dispatching", False),
+            ("deliver", True, "blank", False),
+            ("deliver", True, "stock_missing", False),
+            ("deliver", True, "stock_deducted", True),
+            ("deliver", True, "unchanged", False),
+            ("deliver", True, "current_slot", True),
+        ):
+            item = "冲锋衣" if operation == "delete" else "牛仔布"
+            qty = "120" if operation == "delete" else "180"
+            body = [{"text": item, "box": [470,172,95,28]}, {"text": qty, "box": [735,248,60,30]}]
+            done = False
+
+            def read(_context, _frame, node, _roi):
+                if receipt == "already_dispatching" and "CurrentSlots" in node:
+                    return [{"text": "订单调度中", "box": [1100, 103, 130, 24]}]
+                if done:
+                    if "Slots" in node and receipt in ("current_slot", "other_slot"):
+                        top = 103 if receipt == "current_slot" else 250
+                        return [{"text":"订单调度中", "box":[1100,top,130,24]}]
+                    if receipt in ("unchanged", "stock_missing", "stock_deducted"):
+                        if "AfterBody" in node:
+                            return body
+                        if "AfterBtn" in node:
+                            if receipt == "stock_missing":
+                                return [{"text":"物资不足", "box":[870,610,90,26]}]
+                            stock = "30" if receipt == "stock_deducted" else "210"
+                            return [{"text":stock, "box":[630,620,35,22]}, {"text":"物资不足", "box":[870,610,90,26]}]
+                    return []
+                if "ExecOrdDelBtn" in node:
+                    return [{"text":"删除订单", "box":[620,618,56,20]}] if button else []
+                if "ExecOrdBody" in node:
+                    return body
+                if "ExecOrdBtn" in node:
+                    if operation == "delete":
+                        return [{"text":"物资不足", "box":[870,610,90,26]}]
+                    return [{"text":"210", "box":[630,620,35,22]}, {"text":"交付", "box":[870,610,90,26]}]
+                return []
+
+            def tap(_context, node, _point):
+                nonlocal done
+                if "ExecOrdDelete" in node or "ExecOrdDeliver" in node:
+                    done = True
+                return True
+
+            state = action._ExecState(30_000_000, 7500, 0, 15_000_000)
+            with (
+                self.subTest(operation=operation, button=button, receipt=receipt),
+                patch.object(action, "_enter_daily_orders_screen", return_value=(object(), True, False, False)),
+                patch.object(action, "_unlocked_order_slot_points", return_value=[(0, (1165,115))]),
+                patch.object(action, "_back_to_prison_overview", return_value=True),
+                patch.object(action, "is_stopping", return_value=False),
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "safe_screencap", return_value=object()),
+                patch.object(action, "ocr_roi", side_effect=read),
+                patch.object(action, "tap_point", side_effect=tap),
+            ):
+                action._exec_deliver_orders(None, state, snapshot, "rush_leveling", "T")
+                self.assertEqual(done, button and receipt != "already_dispatching")
+                self.assertEqual(bool(state.executed), expected)
+
     def test_merge_shop_data_overrides_noisy_drawer_and_warehouse(self) -> None:
         with _real_maa_agent_env() as ok_maa:
             if not ok_maa:
@@ -1973,7 +2045,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 if "ExecOrdDelBtn" in name:
                     return [{"text": "删除订单", "box": [620, 618, 56, 20]}]
                 if "ExecOrdDelSlots" in name:
-                    return [{"text": "订单调度中 00:04:59", "box": [1100, 250, 130, 24]}]
+                    return [{"text": "订单调度中 00:04:59", "box": [1100, 103, 130, 24]}]
                 return []
 
             def fake_ord_tap(_ctx, name, pt):

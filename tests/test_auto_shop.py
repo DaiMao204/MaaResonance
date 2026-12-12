@@ -706,7 +706,7 @@ class AutoShopLogicTest(unittest.TestCase):
                     patch.object(asa, "tap_point", side_effect=fake_tap_esc),
                     patch.object(asa, "swipe_points", return_value=True),
                     patch.object(asa, "sleep_with_stop", return_value=True),
-                    patch.object(asa, "dismiss_reward_popup_if_present", return_value=True),
+                    patch.object(asa, "_confirm_shop_receipt", return_value=True),
                     patch.object(asa, "return_to_lobby", return_value=True),
                 ):
                     argv_esc2 = SimpleNamespace(
@@ -821,7 +821,7 @@ class AutoShopLogicTest(unittest.TestCase):
                 patch.object(asa, "swipe_points", side_effect=fake_swipe),
                 patch.object(asa, "tap_point", return_value=True),
                 patch.object(asa, "sleep_with_stop", return_value=True),
-                patch.object(asa, "dismiss_reward_popup_if_present", return_value=True),
+                patch.object(asa, "_confirm_shop_receipt", return_value=True),
                 patch.object(asa, "_wait_popup", return_value=(img, pop_init, False)),
                 patch.object(asa, "parse_shop_confirm_popup", return_value=pop_max),
             ):
@@ -886,7 +886,7 @@ class AutoShopLogicTest(unittest.TestCase):
                 patch.object(asa, "swipe_points", return_value=True),
                 patch.object(asa, "tap_point", return_value=True) as mock_tap,
                 patch.object(asa, "sleep_with_stop", return_value=True),
-                patch.object(asa, "dismiss_reward_popup_if_present", return_value=True),
+                patch.object(asa, "_confirm_shop_receipt", return_value=True),
                 patch.object(asa, "_wait_popup", return_value=(img, pop_init, False)),
                 patch.object(asa, "parse_shop_confirm_popup", return_value=pop_three),
             ):
@@ -992,7 +992,7 @@ class AutoShopLogicTest(unittest.TestCase):
                 patch.object(asa, "ocr_roi", side_effect=ocr),
                 patch.object(asa, "tap_point", side_effect=tap),
                 patch.object(asa, "sleep_with_stop", return_value=True),
-                patch.object(asa, "dismiss_reward_popup_if_present", return_value=True) as reward,
+                patch.object(asa, "_confirm_shop_receipt", return_value=True) as reward,
                 patch.object(asa, "parse_hq_balances", return_value={"gold": 100}),
                 patch.object(asa, "parse_hq_shop_cards", return_value=[shelf]),
                 patch.object(asa, "parse_exchange_shop_rows", return_value=[shelf]),

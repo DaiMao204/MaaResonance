@@ -48,11 +48,8 @@ class StorySkipLoopAction(CustomAction):
                 return False
 
             top_entries = _ocr_roi(context, image, f"{argv.node_name}TopOCR", STORY_TOP_OCR_ROI)
-            center_entries: list[dict[str, Any]] = []
-            if not top_entries or prev_reason == "click_skip":
-                center_entries = _ocr_roi(
-                    context, image, f"{argv.node_name}CenterOCR", STORY_CENTER_OCR_ROI
-                )
+            # The game's story controls may remain visible underneath a dialog.
+            center_entries = _ocr_roi(context, image, f"{argv.node_name}CenterOCR", STORY_CENTER_OCR_ROI)
 
             step = plan_story_skip_step(
                 image,
@@ -62,6 +59,9 @@ class StorySkipLoopAction(CustomAction):
             )
             action = step["action"]
 
+            if action == "stop":
+                print("[StorySkip] 无法确认当前弹窗是跳过剧情，已停止。", flush=True)
+                return False
             if action == "exit":
                 miss_streak += 1
                 if miss_streak >= exit_streak_limit:
@@ -72,6 +72,11 @@ class StorySkipLoopAction(CustomAction):
                 continue
 
             miss_streak = 0
+            if prev_reason == "confirm_skip" and step.get("reason") == prev_reason:
+                # Wait for the previous confirmation to disappear without clicking twice.
+                if not sleep_with_stop(context, 0.35):
+                    return False
+                continue
             prev_reason = str(step.get("reason") or "")
             if action == "click":
                 px, py = step["point"]
@@ -84,5 +89,5 @@ class StorySkipLoopAction(CustomAction):
                 if not sleep_with_stop(context, 0.35):
                     return False
 
-        print("[StorySkip] Reached max step limit.", flush=True)
-        return True
+        print("[StorySkip] 超过步数上限，未确认已退出剧情。", flush=True)
+        return False

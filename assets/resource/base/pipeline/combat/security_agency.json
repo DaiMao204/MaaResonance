@@ -227,10 +227,11 @@
             320,
             90
         ],
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【自动铁安局】澄明度不足（当前未开启体力恢复或配额已用完），已停止。"
-        }
+            "Node.Action.Failed": "【自动铁安局】澄明度不足（当前未开启体力恢复或配额已用完），已停止。"
+        },
+        "custom_action": "combat_task_failed"
     },
     "SecurityAgencyClarityLowPrompt": {
         "recognition": "OCR",
@@ -270,10 +271,11 @@
     },
     "SecurityAgencyClarityStopWithAlert": {
         "recognition": "DirectHit",
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【自动铁安局】澄明度不足且无可用体力药配额，请补充体力后继续。"
-        }
+            "Node.Action.Failed": "【自动铁安局】澄明度不足且无可用体力药配额，请补充体力后继续。"
+        },
+        "custom_action": "combat_task_failed"
     },
     "SecurityAgencyDifficultyWarnPrompt": {
         "recognition": "OCR",
@@ -326,10 +328,11 @@
             960,
             320
         ],
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【自动铁安局】检测到作战失败，已自动停止，请检查编队或关卡难度。"
-        }
+            "Node.Action.Failed": "【自动铁安局】检测到作战失败，已自动停止，请检查编队或关卡难度。"
+        },
+        "custom_action": "combat_task_failed"
     },
     "SecurityAgencyBountyVictoryEvidence": {
         "recognition": "Custom",
@@ -593,15 +596,14 @@
         },
         "post_delay": 600,
         "next": [
+            "SecurityAgencyAllCompleteStop",
             "SecurityAgencyLoop"
-        ],
-        "on_error": [
-            "SecurityAgencyAllCompleteStop"
         ]
     },
     "SecurityAgencyAllCompleteStop": {
-        "recognition": "DirectHit",
-        "action": "StopTask",
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_expulsion_complete",
+        "action": "DoNothing",
         "focus": {
             "Node.Action.Succeeded": "【自动铁安局】当前界面所有关卡驱逐进度均已达 100%，任务完成停止。"
         }
@@ -614,15 +616,14 @@
         "custom_action": "security_agency_remote_advance",
         "post_delay": 700,
         "next": [
+            "SecurityAgencyRemoteAllCompleteStop",
             "SecurityAgencyLoop"
-        ],
-        "on_error": [
-            "SecurityAgencyRemoteAllCompleteStop"
         ]
     },
     "SecurityAgencyRemoteAllCompleteStop": {
-        "recognition": "DirectHit",
-        "action": "StopTask",
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_expulsion_complete",
+        "action": "DoNothing",
         "focus": {
             "Node.Action.Succeeded": "【铁安局全自动】所有已解锁城市的驱逐进度均已达到 100%，任务完成停止。"
         }

@@ -115,7 +115,8 @@ class MainlineQuestLogicTest(unittest.TestCase):
         defeat = pipeline["MainlineBattleDefeatStop"]
         self.assertEqual(defeat["recognition"], "OCR")
         self.assertEqual(defeat["expected"], ["作战失败", "挑战失败", "重新挑战"])
-        self.assertEqual(defeat["action"], "StopTask")
+        self.assertEqual(defeat["action"], "Custom")
+        self.assertEqual(defeat["custom_action"], "combat_task_failed")
         self.assertEqual(pipeline["MainlineInLobbyCheckByTemplate"]["threshold"], 0.88)
         self.assertNotIn("MainlineBattleAutoOptMinCost", pipeline)
 

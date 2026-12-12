@@ -55,7 +55,10 @@ class StorySkipLogicTest(unittest.TestCase):
         step_confirm = plan_story_skip_step(
             frame,
             top_entries,
-            center_entries=[{"text": "确认", "box": [740, 440, 120, 44]}],
+            center_entries=[
+                {"text": "是否跳过剧情？", "box": [480, 300, 320, 42]},
+                {"text": "确认", "box": [740, 440, 120, 44]},
+            ],
         )
         self.assertEqual(step_confirm["reason"], "confirm_skip")
         self.assertEqual(step_confirm["point"], (800, 462))

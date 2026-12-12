@@ -97,7 +97,7 @@ class EventStageFarmLogicTest(unittest.TestCase):
             for returned in (True, False):
                 with patch.object(daily_routine_action, "_return_to_lobby", return_value=returned) as recover:
                     result = daily_routine_action.DailyActivityReturnToLobbyAction().run(ctx, argv)
-                    self.assertEqual(result, returned)
+                    self.assertFalse(result)
                     recover.assert_called_once()
 
     def test_stage_discovery_and_detail_checks(self) -> None:

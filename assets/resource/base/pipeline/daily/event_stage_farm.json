@@ -197,7 +197,8 @@
             "EventStageFarmLoop"
         ],
         "on_error": [
-            "EventStageFarmFinishToLobby"
+            "EventStageFarmFinishToLobby",
+            "DailyActivityNavigationFailed"
         ]
     },
     "EventStageFarmClarityDisabledFinish": {
@@ -236,7 +237,8 @@
         ]
     },
     "EventStageFarmFinishToLobby": {
-        "recognition": "DirectHit",
+        "recognition": "Custom",
+        "custom_recognition": "clarity_recovery_exhausted",
         "action": "Custom",
         "custom_action": "event_stage_farm_finish_to_lobby",
         "next": [
@@ -294,10 +296,11 @@
             960,
             320
         ],
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【活动刷关】检测到作战失败，已停止，请检查编队或关卡。"
-        }
+            "Node.Action.Failed": "【活动刷关】检测到作战失败，已停止，请检查编队或关卡。"
+        },
+        "custom_action": "combat_task_failed"
     },
     "EventStageFarmSettleNextTemplate": {
         "recognition": "TemplateMatch",

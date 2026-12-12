@@ -170,10 +170,11 @@
             960,
             320
         ],
-        "action": "StopTask",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【众志攻坚】检测到作战失败，已停止，请调整难度或编队。"
-        }
+            "Node.Action.Failed": "【众志攻坚】检测到作战失败，已停止，请调整难度或编队。"
+        },
+        "custom_action": "combat_task_failed"
     },
     "CoopAssaultSettleNextTemplate": {
         "recognition": "TemplateMatch",
@@ -406,7 +407,7 @@
         "custom_action": "coop_assault_claim_and_finish",
         "post_delay": 500,
         "next": [
-            "CoopAssaultComplete"
+            "CoopAssaultLoop"
         ]
     },
     "CoopAssaultHomeFallback": {

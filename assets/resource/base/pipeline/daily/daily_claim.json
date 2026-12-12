@@ -44,9 +44,11 @@
     },
     "DailyClaimComplete": {
         "recognition": "DirectHit",
-        "action": "DoNothing",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【日常收尾】日常领奖收尾任务全部执行完毕。"
-        }
+            "Node.Action.Succeeded": "【日常收尾】日常领奖收尾任务全部执行完毕。",
+            "Node.Action.Failed": "【日常】部分步骤未能完成，请查看任务日志。"
+        },
+        "custom_action": "daily_check_results"
     }
 }

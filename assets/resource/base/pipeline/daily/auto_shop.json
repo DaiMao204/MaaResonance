@@ -9,9 +9,6 @@
         },
         "next": [
             "AutoShopComplete"
-        ],
-        "on_error": [
-            "AutoShopComplete"
         ]
     },
     "AutoShopOptScheduleMode": {

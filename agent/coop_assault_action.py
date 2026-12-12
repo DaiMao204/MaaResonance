@@ -51,8 +51,8 @@ def _task_state(context: Context, argv: Any) -> dict[str, Any]:
     task_detail = getattr(argv, "task_detail", None)
     task_id = getattr(task_detail, "task_id", None)
     key = int(task_id) if task_id is not None else id(getattr(context, "tasker", context))
-    if len(_COOP_STATE_BY_TASK) > 32:
-        _COOP_STATE_BY_TASK.clear()
+    if key not in _COOP_STATE_BY_TASK and len(_COOP_STATE_BY_TASK) >= 32:
+        _COOP_STATE_BY_TASK.pop(next(iter(_COOP_STATE_BY_TASK)))
     return _COOP_STATE_BY_TASK.setdefault(
         key,
         {"initial_remaining": None, "steps": 0, "done": False},
@@ -137,8 +137,13 @@ class CoopAssaultShouldFinishRecognition(CustomRecognition):
         on_map, should_fight, rem_pair = _should_fight_now(
             context, argv.image, "CoopCheckFinish", argv, "custom_recognition_param"
         )
-        if on_map and not should_fight:
-            return CustomRecognition.AnalyzeResult(box=[990, 15, 260, 60], detail={"remaining": rem_pair})
+        if on_map and rem_pair is not None and not should_fight:
+            params = _resolve_coop_params(context, argv, "custom_recognition_param")
+            limit = int(params.get("max_runs", 0) or 0)
+            remaining = rem_pair[0]
+            initial = _task_state(context, argv)["initial_remaining"]
+            if remaining == 0 or (limit > 0 and initial - remaining >= limit):
+                return CustomRecognition.AnalyzeResult(box=[990, 15, 260, 60], detail={"remaining": rem_pair})
         return None
 
 
@@ -158,9 +163,6 @@ class CoopAssaultEnterHubAction(CustomAction):
     @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _task_state(context, argv)
-        state["initial_remaining"] = None
-        state["steps"] = 0
-        state["done"] = False
 
         prefix = f"{argv.node_name}_Hub"
         params = _resolve_coop_params(context, argv, "custom_action_param")
@@ -179,9 +181,7 @@ class CoopAssaultEnterHubAction(CustomAction):
             entered, _ = select_activity_tab(context, prefix, "限时活动", ("众志攻坚",))
             if not entered:
                 print("[CoopAssault] 未找到限时活动「众志攻坚」，结束任务。", flush=True)
-                state["done"] = True
-                return_to_lobby(context, f"{prefix}NotFound")
-                return CustomAction.RunResult(success=not is_stopping(context))
+                return CustomAction.RunResult(success=False)
 
             def _check_coop_home(frame: Any, idx: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
                 f_e = ocr_roi(context, frame, f"{prefix}Home{idx}", [0, 0, 1280, 720])
@@ -213,9 +213,8 @@ class CoopAssaultEnterHubAction(CustomAction):
         rem_pair = parse_coop_remaining_attempts(enter_roi_entries)
         if rem_pair is not None and rem_pair[0] <= 0 and not claim_rewards:
             print("[CoopAssault] 今日众志攻坚次数已耗尽（0/5）且无需领奖，返回大厅。", flush=True)
-            state["done"] = True
-            return_to_lobby(context, f"{prefix}ZeroAttempts")
-            return CustomAction.RunResult(success=not is_stopping(context))
+            state["done"] = return_to_lobby(context, f"{prefix}ZeroAttempts")
+            return CustomAction.RunResult(success=state["done"] and not is_stopping(context))
 
         enter_pt = find_coop_home_enter_point(enter_roi_entries) or COOP_HOME_ENTER_FALLBACK
         if not tap_point(context, f"{prefix}EnterBossMap", enter_pt):
@@ -309,14 +308,16 @@ class CoopAssaultClaimAndFinishAction(CustomAction):
     """Claim available Assault Report (攻坚战果) rewards across all boss tabs, then return to lobby."""
 
     def _claim_current_reward_tab(self, context: Context, prefix: str) -> bool:
-        for step in range(4):
+        for step in range(5):
             img = safe_screencap(context)
             if img is None:
                 return False
             claim_entries = ocr_roi(context, img, f"{prefix}Claim{step}", COOP_REWARD_CLAIM_ROI)
             claim_pt = find_coop_reward_claim_point(claim_entries)
             if claim_pt is None:
-                return True
+                return is_coop_reward_screen_entries(ocr_roi(context, img, f"{prefix}Check", [300, 20, 960, 480]))
+            if step == 4:
+                return False
             if not tap_point(context, f"{prefix}TapClaim{step}", claim_pt):
                 return False
             if not sleep_with_stop(context, 0.85):
@@ -362,22 +363,22 @@ class CoopAssaultClaimAndFinishAction(CustomAction):
                 screencap_fn=safe_screencap,
                 sleep_fn=sleep_with_stop,
             )
-            if aborted:
+            if aborted or not matched_rewards:
                 return CustomAction.RunResult(success=False)
-            if matched_rewards:
-                tab_entries = ocr_roi(context, img, f"{prefix}Tabs", COOP_REWARD_TABS_ROI)
-                tabs = parse_coop_reward_tabs(tab_entries)
-                for idx, (label, tab_pt) in enumerate(tabs):
-                    if not tap_point(context, f"{prefix}Tab{idx}_{label}", tab_pt):
-                        return CustomAction.RunResult(success=False)
-                    if not sleep_with_stop(context, 0.75):
-                        return CustomAction.RunResult(success=False)
-                    if not self._claim_current_reward_tab(context, f"{prefix}T{idx}"):
-                        return CustomAction.RunResult(success=False)
-                tap_point(context, f"{prefix}RewardBack", TOP_BACK_POINT)
-                sleep_with_stop(context, 0.85)
+            tab_entries = ocr_roi(context, img, f"{prefix}Tabs", COOP_REWARD_TABS_ROI)
+            tabs = parse_coop_reward_tabs(tab_entries)
+            for idx, (label, tab_pt) in enumerate(tabs):
+                if not tap_point(context, f"{prefix}Tab{idx}_{label}", tab_pt):
+                    return CustomAction.RunResult(success=False)
+                if not sleep_with_stop(context, 0.75):
+                    return CustomAction.RunResult(success=False)
+                if not self._claim_current_reward_tab(context, f"{prefix}T{idx}"):
+                    return CustomAction.RunResult(success=False)
+            if not tap_point(context, f"{prefix}RewardBack", TOP_BACK_POINT) or not sleep_with_stop(context, 0.85):
+                return CustomAction.RunResult(success=False)
 
-        state["done"] = True
-        return_to_lobby(context, f"{prefix}Lobby", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+        state["done"] = return_to_lobby(context, f"{prefix}Lobby", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+        if not state["done"]:
+            return CustomAction.RunResult(success=False)
         print("[CoopAssault] 众志攻坚讨伐与战果检查已全部完成。", flush=True)
         return CustomAction.RunResult(success=not is_stopping(context))

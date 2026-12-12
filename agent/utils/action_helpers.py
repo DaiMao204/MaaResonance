@@ -61,6 +61,8 @@ def ocr_roi(
     image: Any,
     node_name: str,
     roi: Sequence[int],
+    *,
+    include_score: bool = False,
 ) -> list[dict[str, Any]]:
     """Run OCR on the specified ROI and return normalized entries."""
     detail = context.run_recognition(
@@ -74,7 +76,7 @@ def ocr_roi(
             }
         },
     )
-    return _ocr_entries(SimpleNamespace(reco_detail=detail))
+    return _ocr_entries(SimpleNamespace(reco_detail=detail), include_score=include_score)
 
 
 def tap_point(

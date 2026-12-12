@@ -37,7 +37,6 @@ from maa_resonance.logic.planning import (
     INFIRMARY_REPORT_DISMISS_POINT,
     INFIRMARY_REPORT_MODAL_ROI,
     ORDERS_BODY_ROI,
-    ORDERS_DELETE_BTN_POINT,
     ORDERS_DELETE_BTN_ROI,
     ORDERS_DELIVER_BUTTON_ROI,
     ORDERS_DELIVER_POINT,
@@ -2019,6 +2018,44 @@ def _exec_ensure_finance_auto_refill(
     _ensure_on_prison_overview(context, f"{prefix}FinDone")
 
 
+def _order_slot_dispatching(entries: list[dict[str, Any]], slot_y: int) -> bool:
+    for entry in _merge_horizontal_adjacent(entries, max_gap_x=16, max_row_diff=12.0):
+        center = _entry_center(entry)
+        text = _clean_text(entry.get("text"))
+        if center and abs(center[1] - slot_y) <= 34 and ("订单调度" in text or "调度中" in text):
+            return True
+    return False
+
+
+def _order_receipt_confirmed(
+    context: Context,
+    frame: Any,
+    prefix: str,
+    tag: str,
+    slot_y: int,
+    card: dict[str, Any],
+    *,
+    delivered: bool,
+) -> bool:
+    if frame is None:
+        return False
+    slots = ocr_roi(context, frame, f"{prefix}Slots{tag}", ORDERS_RIGHT_SLOTS_ROI)
+    if _order_slot_dispatching(slots, slot_y):
+        return True
+    body = ocr_roi(context, frame, f"{prefix}AfterBody{tag}", ORDERS_BODY_ROI)
+    buttons = ocr_roi(context, frame, f"{prefix}AfterBtn{tag}", ORDERS_DELIVER_BUTTON_ROI)
+    after = parse_single_order_card(body, buttons, order_type="daily")
+    if after is None or not (after["deliverable"] or "物资不足" in after["button_text"]):
+        return False
+    if after["item_name"] != card["item_name"] or after["quantity"] != card["quantity"]:
+        return True
+    return (
+        delivered
+        and after["stock_known"]
+        and after["stock_owned"] == card["stock_owned"] - card["quantity"]
+    )
+
+
 def _exec_deliver_orders(
     context: Context,
     state: _ExecState,
@@ -2057,13 +2094,11 @@ def _exec_deliver_orders(
         if is_stopping(context) or slot_cursor >= len(slot_points):
             break
         idx, slot_pt = slot_points[slot_cursor]
-        cur_img = ord_img if (round_no == 0 and idx == 0) else safe_screencap(context)
-        if round_no > 0 or idx > 0:
-            if not tap_point(context, f"{prefix}ExecOrdSlot{idx}_{round_no}", slot_pt):
-                break
-            if not sleep_with_stop(context, SLOT_SWITCH_DELAY):
-                break
-            cur_img = safe_screencap(context)
+        if not tap_point(context, f"{prefix}ExecOrdSlot{idx}_{round_no}", slot_pt):
+            break
+        if not sleep_with_stop(context, SLOT_SWITCH_DELAY):
+            break
+        cur_img = safe_screencap(context)
         if cur_img is None:
             break
 
@@ -2081,6 +2116,11 @@ def _exec_deliver_orders(
             btn = ocr_roi(context, cur_img, f"{prefix}ExecOrdBtnRetry{idx}_{round_no}", ORDERS_DELIVER_BUTTON_ROI)
             card = parse_single_order_card(body, btn, order_type="daily")
         if card is None:
+            slot_cursor += 1
+            continue
+
+        current_slots = ocr_roi(context, cur_img, f"{prefix}ExecOrdCurrentSlots{idx}_{round_no}", ORDERS_RIGHT_SLOTS_ROI)
+        if _order_slot_dispatching(current_slots, slot_pt[1]):
             slot_cursor += 1
             continue
 
@@ -2115,20 +2155,9 @@ def _exec_deliver_orders(
             if not sleep_with_stop(context, POST_CONFIRM_DELAY):
                 break
             after_img = safe_screencap(context)
-            confirmed = after_img is not None
-            if after_img is not None:
-                after_body = ocr_roi(context, after_img, f"{prefix}ExecOrdAfterBody{idx}_{round_no}", ORDERS_BODY_ROI)
-                after_btn = ocr_roi(context, after_img, f"{prefix}ExecOrdAfterBtn{idx}_{round_no}", ORDERS_DELIVER_BUTTON_ROI)
-                after_card = parse_single_order_card(after_body, after_btn, order_type="daily")
-                if (
-                    after_card is not None
-                    and after_card["deliverable"]
-                    and after_card["item_name"] == card["item_name"]
-                    and after_card["quantity"] == card["quantity"]
-                    and after_card["stock_owned"] >= card["stock_owned"]
-                ):
-                    confirmed = False
-            if confirmed:
+            if _order_receipt_confirmed(
+                context, after_img, f"{prefix}ExecOrd", f"{idx}_{round_no}", slot_pt[1], card, delivered=True
+            ):
                 acted_any = True
                 state.add_executed(
                     "do",
@@ -2143,7 +2172,7 @@ def _exec_deliver_orders(
                 card["item_name"],
                 f"点击交付槽位#{idx + 1} 后状态未变化，未确认交付成功。",
             )
-            slot_cursor += 1
+            break
         elif decision.action == "delete_free":
             if not allow_delete:
                 state.add_skipped(
@@ -2155,11 +2184,15 @@ def _exec_deliver_orders(
                 slot_cursor += 1
                 continue
             del_entries = ocr_roi(context, cur_img, f"{prefix}ExecOrdDelBtn{idx}_{round_no}", ORDERS_DELETE_BTN_ROI)
-            del_pt = ORDERS_DELETE_BTN_POINT
+            del_pt = None
             for entry in _merge_horizontal_adjacent(del_entries, max_gap_x=12, max_row_diff=12.0):
-                if "删除" in _clean_text(entry.get("text")):
-                    del_pt = _entry_center(entry) or ORDERS_DELETE_BTN_POINT
+                if _clean_text(entry.get("text")) in ("删除", "删除订单", "免费删除"):
+                    del_pt = _entry_center(entry)
                     break
+            if del_pt is None:
+                state.add_skipped("do", "order_delete_free", card["item_name"], "未识别到删除按钮，保留订单。")
+                slot_cursor += 1
+                continue
             if not tap_point(context, f"{prefix}ExecOrdDelete{idx}_{round_no}", del_pt):
                 break
             if not sleep_with_stop(context, POST_CONFIRM_DELAY):
@@ -2186,19 +2219,9 @@ def _exec_deliver_orders(
                 slot_cursor += 1
                 continue
 
-            after_slots = ocr_roi(context, after_del, f"{prefix}ExecOrdDelSlots{idx}_{round_no}", ORDERS_RIGHT_SLOTS_ROI)
-            after_slots_txt = "".join(_clean_text(e.get("text")) for e in after_slots if isinstance(e, dict))
-            after_body = ocr_roi(context, after_del, f"{prefix}ExecOrdDelAfterBody{idx}_{round_no}", ORDERS_BODY_ROI)
-            after_btn = ocr_roi(context, after_del, f"{prefix}ExecOrdDelAfterBtn{idx}_{round_no}", ORDERS_DELIVER_BUTTON_ROI)
-            after_card = parse_single_order_card(after_body, after_btn, order_type="daily")
-            changed = (
-                "订单调度" in after_slots_txt
-                or "调度中" in after_slots_txt
-                or after_card is None
-                or after_card["item_name"] != card["item_name"]
-                or int(after_card["quantity"]) != int(card["quantity"])
-            )
-            if changed:
+            if _order_receipt_confirmed(
+                context, after_del, f"{prefix}ExecOrdDel", f"{idx}_{round_no}", slot_pt[1], card, delivered=False
+            ):
                 acted_any = True
                 state.add_executed(
                     "do",
@@ -2213,7 +2236,7 @@ def _exec_deliver_orders(
                 card["item_name"],
                 f"点击删除槽位#{idx + 1} 后订单未变化，未确认删除成功。",
             )
-            slot_cursor += 1
+            break
         else:
             state.add_skipped(
                 "do",

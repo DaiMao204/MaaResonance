@@ -144,7 +144,7 @@
             "AutoBattleSettleBannerWait01"
         ],
         "on_error": [
-            "AutoBattleDone"
+            "AutoBattleSettlementFailed"
         ]
     },
     "AutoBattleSettleExitedToMainMap": {
@@ -287,6 +287,13 @@
         "next": [
             "AutoBattleSettlementPoll01"
         ]
+    },
+    "AutoBattleSettlementFailed": {
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动作战】未能确认战斗结算，已停止。"
+        }
     },
     "AutoBattleDone": {
         "recognition": "DirectHit",

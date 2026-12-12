@@ -20,6 +20,7 @@ from maa_resonance.logic.team_formation import (
     match_formation_role,
     parse_target_roles,
     quick_team_page_signature,
+    resolve_desired_roles,
 )
 
 QUICK_TEAM_ROW_OCR_ROI = [0, 140, 1280, 220]
@@ -236,7 +237,10 @@ class TeamFormationQuickSelectAction(CustomAction):
             if not isinstance(lineup, dict) or not isinstance(lineup.get("selected_roles"), list):
                 return False
             confirmed_selected.update(lineup["selected_roles"])
-        blocked_select_roles: set[str] = set()
+        # Before replacing anyone, locate all targets without changing the lineup.
+        # Empty-only mode already has an independently verified initial roster.
+        found: set[str] = set()
+        checking_targets = not fill_from
         last_signature: tuple[str, ...] | None = None
         stale_count = 0
         scroll_count = 0
@@ -261,6 +265,28 @@ class TeamFormationQuickSelectAction(CustomAction):
                 elif card["state"] == "unselected" and not fill_from:
                     confirmed_selected.discard(card["role"])
 
+            if checking_targets:
+                found.update(card["role"] for card in cards)
+                needed = resolve_desired_roles(targets, known_story_roles, max_team_size=max_team_size)
+                if not set(needed).issubset(found):
+                    sig = quick_team_page_signature(cards)
+                    stale_count = stale_count + 1 if sig == last_signature else 0
+                    last_signature = sig
+                    if stale_count >= STALE_PAGE_LIMIT or scroll_count >= MAX_SCROLL_STEPS:
+                        missing = "、".join(role for role in needed if role not in found)
+                        print(f"[AutoTeamFormation] 未找到目标角色 {missing}，保留原阵容。", flush=True)
+                        return False
+                    if not _scroll_down_one_row(context, argv.node_name):
+                        return False
+                    scroll_count += 1
+                    continue
+                checking_targets = False
+                if scroll_count:
+                    if not _scroll_up_to_top(context, argv.node_name, swipes=max(4, scroll_count)):
+                        return False
+                    stale_count, scroll_count, last_signature = 0, 0, None
+                    continue
+
             step = choose_next_quick_team_step(
                 cards,
                 targets,
@@ -273,13 +299,6 @@ class TeamFormationQuickSelectAction(CustomAction):
             action = step["action"]
             if action == "confirm":
                 return True
-
-            if (
-                action == "click"
-                and step.get("reason") == "select_target"
-                and step.get("role") in blocked_select_roles
-            ):
-                action = "scroll"
 
             if action == "click":
                 px, py = step["point"]
@@ -294,55 +313,40 @@ class TeamFormationQuickSelectAction(CustomAction):
                 if not sleep_with_stop(context, 0.30):
                     return False
 
-                if reason == "select_target":
-                    verify_entries = _ocr_quick_team_row(context, f"{argv.node_name}Verify")
-                    if verify_entries is None:
-                        return False
-                    verify_cards = extract_quick_team_cards(verify_entries, target_roles=targets)
-                    matched = next((c for c in verify_cards if c["role"] == role), None)
-                    if fill_from:
-                        # A quick-team card toggles. Never tap it a second time after a missing badge.
-                        if not matched or matched["state"] == "unselected":
-                            print(f"[AutoTeamFormation] 未能确认「{role}」上阵，保留当前阵容。", flush=True)
-                            return True
-                        confirmed_selected.add(role)
-                    if matched and matched["state"] == "unselected":
-                        blocked_select_roles.add(role)
-                    else:
-                        blocked_select_roles.discard(role)
-                elif reason == "deselect_unwanted":
+                # These are toggle buttons. A missed badge must never trigger a second tap.
+                verify_entries = _ocr_quick_team_row(context, f"{argv.node_name}Verify")
+                if verify_entries is None:
+                    return False
+                verify_cards = extract_quick_team_cards(verify_entries, target_roles=targets)
+                matched = next((c for c in verify_cards if c["role"] == role), None)
+                selecting = reason == "select_target"
+                expected = "selected" if selecting else "unselected"
+                if not matched or matched["state"] != expected:
+                    print(f"[AutoTeamFormation] 未能核实「{role}」的上阵状态，不再调整或确认。", flush=True)
+                    return False
+                if selecting:
+                    confirmed_selected.add(role)
+                else:
                     confirmed_selected.discard(role)
-                    blocked_select_roles.clear()
                 continue
 
             if action == "scroll":
                 sig = quick_team_page_signature(cards)
-                if sig == last_signature:
-                    stale_count += 1
-                else:
-                    last_signature = sig
-                    stale_count = 0
-
+                stale_count = stale_count + 1 if sig == last_signature else 0
+                last_signature = sig
                 if stale_count >= STALE_PAGE_LIMIT or scroll_count >= MAX_SCROLL_STEPS:
-                    if not returned_to_top and (
-                        blocked_select_roles
-                        or not set(step.get("desired_roles") or ()).issubset(confirmed_selected)
-                    ):
-                        returned_to_top = True
-                        blocked_select_roles.clear()
-                        stale_count = 0
-                        last_signature = None
-                        if not _scroll_up_to_top(context, argv.node_name):
-                            return False
-                        continue
-                    print(
-                        "[AutoTeamFormation] Reached list end; confirming current selection.",
-                        flush=True,
-                    )
-                    return True
+                    if returned_to_top:
+                        print("[AutoTeamFormation] 无法完成目标阵容，已停止。", flush=True)
+                        return False
+                    returned_to_top = True
+                    if not _scroll_up_to_top(context, argv.node_name, swipes=max(4, scroll_count)):
+                        return False
+                    stale_count, scroll_count, last_signature = 0, 0, None
+                    continue
 
                 scroll_count += 1
                 if not _scroll_down_one_row(context, argv.node_name):
                     return False
 
-        return True
+        print("[AutoTeamFormation] 操作超时，未确认目标阵容。", flush=True)
+        return False

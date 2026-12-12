@@ -116,3 +116,16 @@ def find_frosting_start_card_point(card_entries: list[dict[str, Any]]) -> tuple[
             if center is not None:
                 return center
     return None
+
+
+def all_frosting_cards_finished_or_locked(entries: list[dict[str, Any]]) -> bool:
+    """The six cards span the viewfinder strip. Check a terminal status for each card."""
+    finished = set()
+    for entry in entries:
+        text = _clean(entry.get("text"))
+        if "开始取景" in text:
+            return False
+        center = _entry_center(entry)
+        if center and ("取景完成" in text or "解锁" in text):
+            finished.add((center[0] - FROSTING_CARDS_ROI[0]) // (FROSTING_CARDS_ROI[2] // 6))
+    return set(range(6)).issubset(finished)

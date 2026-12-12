@@ -173,8 +173,7 @@ def enter_current_city_chamber_exchange(context: Context, prefix: str) -> tuple[
     Returns ``(True, 'ok')`` on success or ``(False, reason)`` when docked outside a city or missing '商会'.
     """
     if not return_to_lobby(context, f"{prefix}ToLobby"):
-        if is_stopping(context):
-            return False, "stopped"
+        return False, "lobby_unverified"
 
     img = safe_screencap(context)
     if img is None:
@@ -215,7 +214,7 @@ def enter_current_city_chamber_exchange(context: Context, prefix: str) -> tuple[
         return False, "stopped"
     if not city_entries:
         return_to_lobby(context, f"{prefix}CityMissBack")
-        return False, "no_chamber"
+        return False, "city_unverified"
 
     chamber_pt: tuple[int, int] | None = None
     for entry in city_entries:

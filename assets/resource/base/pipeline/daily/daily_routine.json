@@ -5,7 +5,7 @@
         "custom_action": "daily_activity_return_to_lobby",
         "focus": {
             "Node.Action.Starting": "【日常】未能定位活动页面，跳过本项，尝试返回列车大厅。",
-            "Node.Action.Failed": "【日常】未能返回列车大厅，请检查当前画面。"
+            "Node.Action.Failed": "【日常】活动任务未完成，请检查当前页面并重试。"
         }
     },
     "DailyRoutineStart": {
@@ -181,9 +181,11 @@
     },
     "DailyRoutineComplete": {
         "recognition": "DirectHit",
-        "action": "DoNothing",
+        "action": "Custom",
         "focus": {
-            "Node.Action.Succeeded": "【自动日常】已勾选的日常项目全部执行完毕。"
-        }
+            "Node.Action.Succeeded": "【自动日常】已勾选的日常项目全部执行完毕。",
+            "Node.Action.Failed": "【日常】部分步骤未能完成，请查看任务日志。"
+        },
+        "custom_action": "daily_check_results"
     }
 }

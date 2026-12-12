@@ -3647,19 +3647,12 @@ def _mxu_interface_matches_project(payload: Any) -> bool:
         return False
     base_path = str(payload.get("basePath") or payload.get("dataPath") or "").strip()
     if not base_path:
-        return True
+        return False
     try:
         normalized = str(Path(base_path).resolve()).lower()
     except Exception:
         normalized = base_path.lower()
-    project_paths = _mxu_project_paths()
-    if not project_paths:
-        return True
-    return (
-        normalized in project_paths
-        or normalized.endswith("\\maaresonance\\install")
-        or normalized.endswith("/maaresonance/install")
-    )
+    return normalized in _mxu_project_paths()
 
 
 def _mxu_find_config_api() -> tuple[str | None, dict[str, Any]]:
@@ -3758,6 +3751,16 @@ def _fatigue_read_option_config_values_via_mxu_api(
     }
 
 
+def _fatigue_has_unique_task(data: Any, task_name: str) -> bool:
+    # Maa task IDs are not MXU instance/selected-task UUIDs. Only a single
+    # matching entry in the active configuration can be identified by name.
+    instances = data.get("instances", []) if isinstance(data, dict) else []
+    return sum(
+        1 for instance in instances if isinstance(instance, dict)
+        for task in instance.get("tasks", []) if isinstance(task, dict) and task.get("taskName") == task_name
+    ) == 1
+
+
 def _fatigue_decrement_option_config_limit_via_mxu_api(
     resource: str,
     resource_type: str,
@@ -3816,6 +3819,8 @@ def _fatigue_decrement_option_config_limit_via_mxu_api(
             "api": api_info,
         }
 
+    if not _fatigue_has_unique_task(data, task_name):
+        return {"available": True, "updated": False, "reason": "task_not_uniquely_identified"}
     changed = False
     updates: list[dict[str, Any]] = []
     observations: list[dict[str, Any]] = []
@@ -4111,21 +4116,14 @@ def _fatigue_decrement_option_config_limit(
         option_name=option_name,
     )
     if api_result.get("available"):
-        exact_values: dict[str, Any] = {}
-        for update in (api_result.get("updates") or api_result.get("pending_updates") or []):
-            if isinstance(update, dict) and update.get("key"):
-                exact_values[str(update["key"])] = update.get("new_value")
-        if exact_values:
-            api_result["file_sync"] = _fatigue_write_option_config_values_to_files(
-                task_name=task_name,
-                option_name=option_name,
-                values=exact_values,
-            )
+        # MXU owns persistence of its accepted update.
         return api_result
 
     key = _fatigue_limit_key_for_resource(resource, resource_type)
     decrement = max(1, int(count or 1))
     existing_paths = [path for path in _fatigue_option_config_paths() if path.exists()]
+    if len(existing_paths) != 1:
+        return {"updated": False, "reason": "config_not_uniquely_identified"}
     if not key:
         return {
             "updated": False,
@@ -4145,6 +4143,8 @@ def _fatigue_decrement_option_config_limit(
         except Exception as exc:
             errors.append({"path": str(option_path), "error": f"{type(exc).__name__}: {exc}"})
             continue
+        if not _fatigue_has_unique_task(data, task_name):
+            return {"updated": False, "reason": "task_not_uniquely_identified"}
         changed = False
         for instance in data.get("instances", []):
             tasks = instance.get("tasks", []) if isinstance(instance, dict) else []
@@ -7191,6 +7191,8 @@ def _manual_two_city_resource_used(
             state[limit_key] = new_limit
             state_limit_update = {"key": limit_key, "old_value": current_limit, "new_value": new_limit}
     config_note = _fatigue_config_decrement_note_from_state_update(state_limit_update)
+    if config_note and not config_update.get("updated"):
+        config_note = config_note.replace("配置剩余", "本次运行剩余")
     if not config_note:
         config_note = _fatigue_config_decrement_note(config_update)
     if resource_type == "huashi":
@@ -7558,10 +7560,12 @@ def _manual_two_city_planned_goods_loads(leg: dict[str, Any] | None) -> dict[str
 
 def _manual_two_city_click_top_all_buy_target(
     context: Context,
-    entries: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int]:
     roi_x, roi_y, roi_w, roi_h = BUY_SELECTION_TOP_ALL_BUY_ROI
-    for entry in entries or []:
+    hit, entries, _ = _manual_two_city_ocr_entries(
+        context, "ManualTwoCityConfirmTopAllBuyButton", ["全部买入"], roi=BUY_SELECTION_TOP_ALL_BUY_ROI
+    )
+    for entry in entries if hit else []:
         text = clean_text(entry.get("text"))
         if "全部买入" not in text:
             continue
@@ -7571,11 +7575,9 @@ def _manual_two_city_click_top_all_buy_target(
         except (TypeError, ValueError):
             continue
         if roi_x <= x <= roi_x + roi_w and roi_y <= y <= roi_y + roi_h:
-            context.tasker.controller.post_click(x, y).wait()
+            _manual_two_city_click(context, (x, y), 0)
             return x, y
-    x, y = BUY_SELECTION_TOP_ALL_BUY_TARGET
-    context.tasker.controller.post_click(x, y).wait()
-    return int(x), int(y)
+    raise RuntimeError("未在当前买入页确认全部买入按钮")
 
 
 def _manual_two_city_clear_top_all_buy_selection(
@@ -10277,6 +10279,38 @@ def _manual_two_city_book_inventory_from_entries(entries: list[dict[str, Any]]) 
     return candidates[0][1]
 
 
+def _manual_two_city_verify_book_inventory(context: Context, name: str, expected: int) -> None:
+    opened, _ = _manual_two_city_click_ocr_text(
+        context, f"{name}Open", ["使用道具"], roi=BUY_BOOK_TOOL_ROI, fallback=BUY_BOOK_TOOL_TARGET, delay=1.0
+    )
+    if not opened:
+        raise RuntimeError("cannot reopen book inventory to verify confirmation")
+    hit, entries, _ = _manual_two_city_ocr_entries(context, f"{name}Menu", BUY_BOOK_MENU_TEXTS, roi=BUY_BOOK_MENU_PANEL_ROI)
+    row = next((entry for entry in entries if _manual_two_city_entry_matches(entry, BUY_BOOK_MENU_TEXTS)), None)
+    if not hit or row is None:
+        raise RuntimeError("cannot verify buy book inventory row")
+    remaining = _manual_two_city_book_inventory_from_entries(entries)
+    if remaining is None:
+        _, _, digits = _manual_two_city_ocr_entries(
+            context, f"{name}Counter", r"^\d{1,4}$", roi=[608, int(row["center_y"]) + 5, 96, 50]
+        )
+        values = {int(text) for item in digits if re.fullmatch(r"\d{1,4}", text := clean_text(item))}
+        if len(values) == 1:
+            remaining = values.pop()
+    if remaining is None and expected > 0:
+        # The small menu counter can disappear at any stock level. Open the
+        # quantity picker without confirming it to read the independent owned count.
+        _manual_two_city_click(context, (BUY_BOOK_MENU_USE_BUTTON_X, int(row["center_y"])), 1.0)
+        popup, _, texts = _manual_two_city_ocr_entries(context, f"{name}Picker", BUY_BOOK_POPUP_TEXTS, roi=BUY_BOOK_POPUP_ROI)
+        if popup and _manual_two_city_texts_contain(texts, BUY_BOOK_POPUP_TEXTS):
+            remaining = _manual_two_city_book_popup_counts_from_texts(texts)["owned"]
+    if remaining != expected:
+        raise RuntimeError(f"buy book inventory after confirmation: expected={expected}, observed={remaining}")
+    closed, _ = _manual_two_city_close_buy_book_menu(context, f"{name}Close")
+    if not closed:
+        raise RuntimeError("cannot close verified book inventory")
+
+
 def _manual_two_city_clear_buy_selection_state(state: dict[str, Any]) -> None:
     state["selected_buy_goods"] = []
     state["selected_buy_goods_actual_load"] = {}
@@ -10496,7 +10530,11 @@ def _manual_two_city_cancel_haggle_book_popup(
 
 
 def _manual_two_city_click(context: Context, target: tuple[int, int], delay: float = 0.35) -> None:
-    context.tasker.controller.post_click(int(target[0]), int(target[1])).wait()
+    if _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
+        raise RuntimeError("交易状态待核实，已停止点击")
+    job = context.tasker.controller.post_click(int(target[0]), int(target[1])).wait()
+    if getattr(job, "succeeded", None) is not True:
+        raise RuntimeError("控制器未能完成交易点击")
     if delay > 0:
         time.sleep(delay)
 
@@ -10725,27 +10763,47 @@ def _manual_two_city_swipe(
     duration: int = 500,
     delay: float = 0.35,
 ) -> None:
-    context.tasker.controller.post_swipe(
+    if _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
+        raise RuntimeError("交易状态待核实，已停止滑动")
+    job = context.tasker.controller.post_swipe(
         int(begin[0]),
         int(begin[1]),
         int(end[0]),
         int(end[1]),
         int(duration),
     ).wait()
+    if getattr(job, "succeeded", None) is not True:
+        raise RuntimeError("控制器未能完成交易滑动")
     if delay > 0:
         time.sleep(delay)
 
 
 def _manual_two_city_screencap(context: Context) -> Any:
+    if _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
+        return None
     image = _manual_two_city_raw_screencap(context)
-    if _MANUAL_TWO_CITY_STATE.get("trade_phase") == "travel" and is_network_poor_popup_pixels(image):
+    phase = _MANUAL_TWO_CITY_STATE.get("trade_phase")
+    if phase in ("buy", "sell", "travel") and hasattr(image, "shape") and is_network_poor_popup_pixels(image):
         from agent.utils.input_guard import _raw_screencap
-        from agent.utils.network_guard import handle_network_poor_popup
+        from agent.utils.network_guard import detect_network_poor_popup, handle_network_poor_popup, request_task_stop
 
+        candidate = image
         image, status = handle_network_poor_popup(
-            context, image, raw_screencap_fn=_raw_screencap, prefix="TradeTravel",
+            context, image, raw_screencap_fn=_raw_screencap if phase == "travel" else _manual_two_city_raw_screencap,
+            prefix="TradeTravel" if phase == "travel" else "TradeTransaction",
             allow_restart_exception=False,
         )
+        if phase in ("buy", "sell") and (
+            status in ("reconnected", "restarted_to_lobby", "stopped")
+            or detect_network_poor_popup(context, candidate, prefix="TradeTransaction")[0]
+        ):
+            state = _MANUAL_TWO_CITY_STATE
+            reason = "交易期间连接中断，需核实当前城市、持货及上一笔订单后再启动"
+            state.update(transaction_verification_required=True, terminal_status="failed", terminal_reason=reason)
+            _append_user_log(_manual_two_city_current_task_entry(state), reason, level="error",
+                             event="trade_network_verification_required")
+            request_task_stop(context)
+            return None
         # A lobby frame cannot verify a click or an OCR probe made in transit.
         if status in ("stopped", "restarted_to_lobby"):
             return None
@@ -10755,6 +10813,8 @@ def _manual_two_city_screencap(context: Context) -> Any:
 def _manual_two_city_raw_screencap(context: Context) -> Any:
     try:
         job = context.tasker.controller.post_screencap().wait()
+        if getattr(job, "succeeded", None) is False:
+            return None
         image = getattr(job, "result", None)
         if image is not None:
             return image
@@ -10762,9 +10822,11 @@ def _manual_two_city_raw_screencap(context: Context) -> Any:
             image = job.get()
             if image is not None:
                 return image
+        if getattr(job, "succeeded", None) is True:
+            return getattr(context.tasker.controller, "cached_image", None)
     except Exception:
-        pass
-    return getattr(context.tasker.controller, "cached_image", None)
+        return None
+    return None
 
 
 def _manual_two_city_ocr_detail_from_image(
@@ -10923,10 +10985,16 @@ def _manual_two_city_click_ocr_text(
             continue
         x = int(float(entry.get("center_x") or 0)) + int(offset[0])
         y = int(float(entry.get("center_y") or 0)) + int(offset[1])
-        _manual_two_city_click(context, (x, y), delay)
-        return True, texts
+        fallback = (x, y)
+        break
+    else:
+        if not hit:
+            return False, texts
     if fallback is not None:
-        _manual_two_city_click(context, fallback, delay)
+        try:
+            _manual_two_city_click(context, fallback, delay)
+        except (RuntimeError, OSError):
+            return False, texts
         return True, texts
     return False, texts
 
@@ -12269,6 +12337,10 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                 usage["popup_samples"].append(dict(confirmed_counts))
                 if confirmed_counts["selected"] != actual_batch:
                     raise RuntimeError(f"buy book quantity not confirmed: expected={actual_batch}, counts={confirmed_counts}")
+                before = confirmed_counts["owned"] if confirmed_counts["owned"] is not None else inventory
+                if before is None or (inventory is not None and before != inventory):
+                    raise RuntimeError(f"cannot establish buy book inventory before confirmation: {inventory}, {confirmed_counts}")
+                usage["pending_confirmation"] = {"quantity": actual_batch, "owned_before": before}
                 confirmed, confirm_texts = _manual_two_city_click_ocr_text(
                     context,
                     f"ManualTwoCityConfirmBook{batch_index:03d}",
@@ -12279,9 +12351,6 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                 )
                 if not confirmed:
                     raise RuntimeError(f"cannot confirm buy book use: {confirm_texts[:12]}")
-
-                usage["used"] = int(usage.get("used") or 0) + actual_batch
-                usage["used_batches"].append(actual_batch)
 
                 after_hit, _, after_texts = _manual_two_city_ocr_entries(
                     context,
@@ -12297,6 +12366,10 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                     raise RuntimeError(f"item overlay still open after using book: {overlay_texts[:12]}")
                 if not after_hit:
                     raise RuntimeError(f"buy page not ready after using book: {after_texts[:12]}")
+                _manual_two_city_verify_book_inventory(context, f"ManualTwoCityVerifyBook{batch_index:03d}", before - actual_batch)
+                usage["used"] += actual_batch
+                usage["used_batches"].append(actual_batch)
+                usage.pop("pending_confirmation")
 
                 _append_user_log(
                     MANUAL_TWO_CITY_TASK_ENTRY,
@@ -15396,7 +15469,11 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
                 except (TypeError, ValueError):
                     before_used = 0
                     before_capacity = 0
-            target = _manual_two_city_click_top_all_buy_target(context, entries)
+            try:
+                target = _manual_two_city_click_top_all_buy_target(context)
+            except (RuntimeError, OSError) as exc:
+                state["buy_selection_quick_cancel_failed"] = {"reason": str(exc)}
+                return False
             time.sleep(0.55)
             after_cargo, after_texts, cargo_samples = _manual_two_city_probe_buy_page_cargo_load_with_retry(
                 context,
@@ -15532,7 +15609,11 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
             )
             return False
 
-        target = _manual_two_city_click_top_all_buy_target(context, entries)
+        try:
+            target = _manual_two_city_click_top_all_buy_target(context)
+        except (RuntimeError, OSError) as exc:
+            state["buy_selection_quick_cancel_failed"] = {"reason": str(exc)}
+            return False
         time.sleep(0.55)
         planned_total = int(plan.get("planned_total") or 0)
         expected_capacity = int(plan.get("capacity") or 0)
@@ -15873,8 +15954,11 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                 )
                 before_used = cargo_load["used"]
                 before_capacity = cargo_load["capacity"]
-                context.tasker.controller.post_click(x, y).wait()
-                time.sleep(0.35)
+                try:
+                    _manual_two_city_click(context, (x, y), 0.35)
+                except (RuntimeError, OSError) as exc:
+                    state["buy_selection_quick_cancel_failed"] = {"reason": str(exc)}
+                    return False
                 is_locked, lock_texts = _manual_two_city_product_locked_after_click(
                     context,
                     f"ManualTwoCityProductLockCheck{page_index:03d}_{len(clicked) + len(locked) + len(restored) + 1:03d}",
@@ -17259,10 +17343,12 @@ class ManualTwoCityBusinessDoneAction(CustomAction):
         task_entry = _manual_two_city_current_task_entry(state)
         task_label = _manual_two_city_log_label(state)
         recovery = _manual_two_city_strength_recovery_state(state)
-        config_result = _fatigue_read_option_config_values(
-            task_name=task_entry,
-            option_name="ManualTwoCityMedicineLimits",
-        )
+        config_result = {
+            "source": "current_run",
+            "values": {key: state[key] for key in (
+                *(item["limit_key"] for item in FATIGUE_MEDICINE_RESOURCES.values()), "huashi_use_limit"
+            ) if key in state},
+        }
         used = dict(recovery.get("used") or {})
         terminal_status = str(state.get("terminal_status") or "").strip()
         terminal_reason = str(state.get("terminal_reason") or "").strip()
@@ -17661,8 +17747,59 @@ class ManualTwoCityBusinessDepartFatiguePopupAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
         leg = _manual_two_city_active_leg()
+        state["recovery_target"] = ""
+        recovery = _manual_two_city_strength_recovery_state(state)
+        bento = _fatigue_bool(state.get("use_bento"), False) and not recovery["unavailable"].get("便当")
+        medicine = any(_manual_two_city_medicine_limit_state(state, resource, huashi=resource == "桦石")[0]
+                       for resource in (*FATIGUE_MEDICINE_RESOURCES, "桦石"))
+        failure = ""
+        if bento or medicine:
+            try:
+                anchors = ["请选择恢复疲劳值方式", "前往便当柜", "FATIGUE"]
+                ready, _, _ = _manual_two_city_ocr_entries(context, "ManualDepartRecoveryPage", anchors)
+                if not ready:
+                    _, entries, _ = _manual_two_city_ocr_entries(context, "ManualDepartOpenRecovery", ["^恢复疲劳(值)?$", "^前往恢复$"])
+                    buttons = [entry for entry in entries if clean_text(entry.get("text")) in ("恢复疲劳", "恢复疲劳值", "前往恢复")]
+                    if len(buttons) == 1:
+                        _manual_two_city_click(context, (int(buttons[0]["center_x"]), int(buttons[0]["center_y"])), 0.9)
+                        ready, _, _ = _manual_two_city_ocr_entries(context, "ManualDepartOpenedRecoveryPage", anchors)
+                if not ready:
+                    raise RuntimeError("未确认疲劳恢复页")
+                required = _manual_two_city_required_fatigue_with_buffer(_manual_two_city_leg_required_fatigue(leg))
+                status, _ = _manual_two_city_read_strength_status_with_retry(context, "ManualDepartRecoveryStrength")
+                if not status or required <= 0 or _manual_two_city_strength_enough(status, required):
+                    raise RuntimeError("弹窗与当前疲劳或路段需求无法核对")
+                marker = _manual_two_city_leg_run_marker(state, leg)
+                previous = state.get("depart_recovery_progress") or {}
+                if previous.get("leg") == marker and status["remaining"] <= previous["remaining"]:
+                    raise RuntimeError("上次补给后剩余疲劳未增加")
+                state["depart_recovery_progress"] = {"leg": marker, "remaining": status["remaining"]}
+                state["strength_recovery_required"] = required
+                state["strength_recovery_last_status"] = status
+                state["strength_recovery_phase"] = "buy"
+                state.pop("strength_recovery_last_resource", None)
+                state.pop("strength_recovery_stop_pending", None)
+                recovered = ManualTwoCityBusinessRecoverStrengthOnceAction().run(context, None)
+                if state.get("strength_recovery_stop_pending"):
+                    return ManualTwoCityBusinessStopIfFatigueExhaustedAction().run(context, None)
+                if not recovered or not state.get("strength_recovery_last_resource"):
+                    raise RuntimeError("补给结果无法确认")
+                state["trade_phase"] = "depart"
+                state.pop("strength_recovery_required", None)
+                state["recovery_target"] = "depart"
+                state["recovery_reason"] = "发车前完成疲劳补给，重新进入出发流程"
+                _append_user_log(_manual_two_city_current_task_entry(state), state["recovery_reason"],
+                                 event="manual_two_city_depart_fatigue_recovered", data={"leg": leg, "required": required})
+                return True
+            except (RuntimeError, OSError) as exc:
+                failure = str(exc)
         state["trade_phase"] = "done"
-        if _manual_two_city_until_fatigue_exhausted(state):
+        if failure:
+            state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_FAILED
+            state["terminal_reason"] = f"发车前补给未核实：{failure}"
+            level = "error"
+            message = state["terminal_reason"]
+        elif _manual_two_city_until_fatigue_exhausted(state):
             state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_FATIGUE_EXHAUSTED
             state["terminal_reason"] = "出发时触发疲劳不足提示"
             level = "warning"

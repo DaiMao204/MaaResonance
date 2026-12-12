@@ -10,14 +10,14 @@
             "EventStoryDailyLoop"
         ],
         "on_error": [
-            "EventStoryDailyComplete"
+            "DailyActivityNavigationFailed"
         ]
     },
     "EventStoryDailyLoop": {
         "recognition": "DirectHit",
         "action": "DoNothing",
         "rate_limit": 850,
-        "timeout": 86400000,
+        "timeout": 180000,
         "next": [
             "[JumpBack]CommonNetworkPoorGuard",
             "EventStoryDailyDoneCheck",
@@ -33,7 +33,7 @@
             "EventStoryDailyHomeEnterFallback"
         ],
         "on_error": [
-            "EventStoryDailyLoop"
+            "DailyActivityNavigationFailed"
         ]
     },
     "EventStoryDailyDoneCheck": {

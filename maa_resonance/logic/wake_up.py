@@ -45,25 +45,25 @@ def _entry_center(entry: dict[str, Any]) -> tuple[int, int] | None:
     return None
 
 
+def _download_prompt(entries: list[dict[str, Any]]) -> str | None:
+    # The label, amount and unit may be in three separate OCR boxes.
+    text = "".join(_clean(e.get("text")) for e in entries if isinstance(e, dict))
+    match = re.search(r"需要下载(?:更新|资源包?)?|下载资源包", text)
+    return text[match.end():].upper().replace("，", ",") if match else None
+
+
 def parse_resource_download_mb(entries: list[dict[str, Any]]) -> float | None:
-    """Return download size in MB when resource download prompt is visible."""
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        cleaned = _clean(entry.get("text")).upper()
-        if "下载资源包" not in cleaned and "需要下载资源" not in cleaned:
-            continue
-        match = re.search(r"(\d+(?:\.\d+)?)\s*(GB|MB|KB)", cleaned)
-        if not match:
-            return 0.0
-        val = float(match.group(1))
-        unit = match.group(2)
-        if unit == "GB":
-            return val * 1024.0
-        if unit == "KB":
-            return val / 1024.0
-        return val
-    return None
+    """Read the complete size. An unreadable prompt is never a zero-byte update."""
+    prompt = _download_prompt(entries)
+    if prompt is None:
+        return None
+    # Do not accept a suffix of a malformed number, e.g. the 24 in 1,024 MB.
+    matches = re.findall(r"(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?(GB|MB|KB)", prompt)
+    if len(matches) != 1:
+        return None
+    integer, fraction, unit = matches[0]
+    size = float(integer.replace(",", "") + fraction)
+    return size * {"GB": 1024, "MB": 1, "KB": 1 / 1024}[unit] if size > 0 else None
 
 
 def is_login_auth_blocker(entries: list[dict[str, Any]]) -> bool:
@@ -185,6 +185,8 @@ def choose_wake_up_action(
         return {"action": "stop_auth", "point": None}
 
     dl_mb = parse_resource_download_mb(full_entries)
+    if dl_mb is None and _download_prompt(full_entries) is not None:
+        return {"action": "stop_unknown_download", "point": None}
     if dl_mb is not None:
         if auto_confirm_small_update and dl_mb <= max_download_mb:
             confirm_pt = WAKEUP_DOWNLOAD_CONFIRM_POINT

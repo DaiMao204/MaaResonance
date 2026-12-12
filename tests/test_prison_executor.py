@@ -17,6 +17,25 @@ from maa_resonance.logic.planning import (
 
 
 class PrisonExecutorTests(unittest.TestCase):
+    def test_motor_deducts_coins_only_if_both_currencies_cover_the_quote(self) -> None:
+        def simulate(huashi: int, allow: bool):
+            snapshot = snapshot_from_account_payload({
+                "uid": "1111222233",
+                "wallet": {"coins": 30_000_000, "huashi": huashi},
+                "prison": {"level": 7, "motors_installed": 5},
+            })
+            options = PrisonPlanOptions(reserve_coins=15_000_000, allow_huashi_motors=allow)
+            return build_prison_execution_plan(snapshot, plan_prison(snapshot, options), options)
+
+        baseline = simulate(0, False).simulated_coins_after
+        for huashi in (0, 149, 150):
+            with self.subTest(huashi=huashi):
+                plan = simulate(huashi, True)
+                motor = next(step for step in plan.build_actions if step.action_type == "power_motor_install")
+                self.assertEqual((motor.estimated_coins, motor.estimated_huashi), (360_000, 150))
+                self.assertEqual(motor.allowed, huashi >= 150)
+                self.assertEqual(plan.simulated_coins_after, baseline - (360_000 if motor.allowed else 0))
+
     def test_lv7_rush_leveling_do_buy_build_and_safety_guardrails(self) -> None:
         snap = snapshot_from_account_payload(
             {

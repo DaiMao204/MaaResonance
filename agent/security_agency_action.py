@@ -60,6 +60,7 @@ from maa_resonance.logic.security_agency import (
     parse_remote_city_cards,
     parse_reputation_level,
     parse_reputation_progress,
+    parse_tab_progress_candidates,
     resolve_bounty_city_allowlist,
     select_unfinished_remote_cities,
     select_unfinished_tab_candidates,
@@ -67,6 +68,7 @@ from maa_resonance.logic.security_agency import (
 )
 
 _ALL_100_VERIFIED_TASKS: set[int] = set()
+_EXPULSION_COMPLETE_TASKS: set[int] = set()
 _EXCLUDED_CITIES_BY_TASK: dict[int, set[str]] = {}
 _BOUNTY_STATE_BY_TASK: dict[int, dict[str, Any]] = {}
 
@@ -86,13 +88,14 @@ _SECURITY_ATTACH_NODES: tuple[str, ...] = (
 def _task_key(context: Context, argv: Any) -> int:
     task_detail = getattr(argv, "task_detail", None)
     task_id = getattr(task_detail, "task_id", None)
-    if len(_ALL_100_VERIFIED_TASKS) > 64:
+    key = int(task_id) if task_id is not None else id(context.tasker)
+    if key not in _ALL_100_VERIFIED_TASKS and len(_ALL_100_VERIFIED_TASKS) > 64:
         _ALL_100_VERIFIED_TASKS.clear()
-    if len(_EXCLUDED_CITIES_BY_TASK) > 64:
-        _EXCLUDED_CITIES_BY_TASK.clear()
-    if len(_BOUNTY_STATE_BY_TASK) > 64:
-        _BOUNTY_STATE_BY_TASK.clear()
-    return int(task_id) if task_id is not None else id(context.tasker)
+    if key not in _EXCLUDED_CITIES_BY_TASK and len(_EXCLUDED_CITIES_BY_TASK) > 64:
+        _EXCLUDED_CITIES_BY_TASK.pop(next(iter(_EXCLUDED_CITIES_BY_TASK)))
+    if key not in _BOUNTY_STATE_BY_TASK and len(_BOUNTY_STATE_BY_TASK) > 64:
+        _BOUNTY_STATE_BY_TASK.pop(next(iter(_BOUNTY_STATE_BY_TASK)))
+    return key
 
 
 def _bounty_state(context: Context, argv: Any) -> dict[str, Any]:
@@ -158,14 +161,16 @@ def _swipe_points(
     )
 
 
-def _try_switch_unfinished_tab(context: Context, node_name: str, image: Any, *, allow_swipe: bool = True) -> bool:
-    def _try_visible(cur_img: Any, prefix: str) -> bool:
+def _try_switch_unfinished_tab(context: Context, node_name: str, image: Any, *, allow_swipe: bool = True) -> bool | None:
+    """True means switched, False means all observed tabs complete, None means unverifiable."""
+    def _try_visible(cur_img: Any, prefix: str) -> bool | None:
         tab_entries = _ocr_roi(context, cur_img, f"{prefix}ScanTabs", SECURITY_TABS_ROI)
         excluded_x: set[int] = set()
         for idx in range(4):
             candidates = select_unfinished_tab_candidates(tab_entries, excluded_x_centers=excluded_x)
             if not candidates:
-                return False
+                tabs = parse_tab_progress_candidates(tab_entries)
+                return False if tabs and all(tab["percent"] == 100 for tab in tabs) else None
             chosen = candidates[0]
             tx, ty = chosen["tap_point"]
             print(
@@ -176,12 +181,12 @@ def _try_switch_unfinished_tab(context: Context, node_name: str, image: Any, *, 
             new_img = None
             for retry in range(2):
                 if not _tap_point(context, f"{prefix}Tab{idx}_{retry}", (tx, ty)):
-                    return False
+                    return None
                 if not sleep_with_stop(context, 0.65):
-                    return False
+                    return None
                 new_img = safe_screencap(context)
                 if new_img is None:
-                    return False
+                    return None
                 new_prog = parse_expulsion_progress(
                     _ocr_roi(context, new_img, f"{prefix}Prog{idx}_{retry}", SECURITY_PROGRESS_ROI)
                 )
@@ -190,21 +195,22 @@ def _try_switch_unfinished_tab(context: Context, node_name: str, image: Any, *, 
                     return True
             excluded_x.add(int(chosen["center_x"]))
             tab_entries = _ocr_roi(context, new_img, f"{prefix}Rescan{idx}", SECURITY_TABS_ROI)
-        return False
+        return None
 
-    if _try_visible(image, node_name):
-        return True
+    switched = _try_visible(image, node_name)
+    if switched is not False:
+        return switched
     if not allow_swipe:
         return False
 
     x1, y1, x2, y2 = SECURITY_TAB_SWIPE
     if not _swipe_points(context, f"{node_name}TabBar", x1, y1, x2, y2):
-        return False
+        return None
     if not sleep_with_stop(context, 0.55):
-        return False
+        return None
     swiped_img = safe_screencap(context)
     if swiped_img is None:
-        return False
+        return None
     return _try_visible(swiped_img, f"{node_name}Swiped")
 
 
@@ -342,7 +348,10 @@ class SecurityAgencySwitchTabAction(CustomAction):
         image = safe_screencap(context)
         if image is None:
             return False
-        if _try_switch_unfinished_tab(context, argv.node_name, image, allow_swipe=True):
+        switched = _try_switch_unfinished_tab(context, argv.node_name, image, allow_swipe=True)
+        if switched is None:
+            return False
+        if switched:
             _ALL_100_VERIFIED_TASKS.discard(tkey)
             return True
         if context.tasker.stopping:
@@ -351,7 +360,8 @@ class SecurityAgencySwitchTabAction(CustomAction):
         _ALL_100_VERIFIED_TASKS.add(tkey)
         if stop_when_all_complete:
             print("[SecurityAgency] 所有可切换关卡驱逐进度均已达 100%，按配置停止刷取。", flush=True)
-            return False
+            _EXPULSION_COMPLETE_TASKS.add(tkey)
+            return True
 
         print(
             "[SecurityAgency] 所有关卡驱逐进度均已达 100%，继续刷取当前关卡以累计城市声望。",
@@ -362,14 +372,11 @@ class SecurityAgencySwitchTabAction(CustomAction):
             return False
         fight_entries = _ocr_roi(context, fight_img, f"{argv.node_name}FightBtn", SECURITY_FIGHT_BTN_ROI)
         fight_box = find_start_combat_box(fight_entries)
-        if fight_box is not None:
-            fx = int(round(fight_box[0] + fight_box[2] / 2.0))
-            fy = int(round(fight_box[1] + fight_box[3] / 2.0))
-            if not _tap_point(context, f"{argv.node_name}FallbackFight", (fx, fy)):
-                return False
-            if not sleep_with_stop(context, 0.8):
-                return False
-        return True
+        if fight_box is None:
+            return False
+        fx = int(round(fight_box[0] + fight_box[2] / 2.0))
+        fy = int(round(fight_box[1] + fight_box[3] / 2.0))
+        return _tap_point(context, f"{argv.node_name}FallbackFight", (fx, fy)) and sleep_with_stop(context, 0.8)
 
 
 @AgentServer.custom_recognition("security_agency_remote_needs_advance")
@@ -421,15 +428,17 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
         node_name: str,
         image: Any,
         excluded_cities: set[str],
-    ) -> tuple[bool, tuple[str, ...]]:
+    ) -> tuple[bool | None, tuple[str, ...]]:
         city_entries = _ocr_roi(context, image, f"{node_name}Cities", SECURITY_CITY_LIST_ROI)
         all_cards = parse_remote_city_cards(city_entries)
         signature = tuple(str(c["city_name"]) for c in all_cards)
+        if not signature or any(name.startswith("row_") for name in signature):
+            return None, signature
 
         candidates = select_unfinished_remote_cities(city_entries, excluded_cities=excluded_cities)
         for idx, card in enumerate(candidates):
             if context.tasker.stopping:
-                return False, signature
+                return None, signature
             city_name = str(card["city_name"])
             tx, ty = card["tap_point"]
             print(
@@ -437,17 +446,20 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
                 flush=True,
             )
             if not _tap_point(context, f"{node_name}City{idx}", (tx, ty)):
-                return False, signature
+                return None, signature
             if not sleep_with_stop(context, 0.65):
-                return False, signature
+                return None, signature
             cur_img = safe_screencap(context)
             if cur_img is None:
-                return False, signature
+                return None, signature
 
             fight_box = find_start_combat_box(
                 _ocr_roi(context, cur_img, f"{node_name}Fight{idx}", SECURITY_FIGHT_BTN_ROI)
             )
             if fight_box is None:
+                lock_entries = _ocr_roi(context, cur_img, f"{node_name}Access{idx}", [380, 110, 890, 500])
+                if not any("未解锁" in str(e.get("text", "")) or "尚未开放" in str(e.get("text", "")) for e in lock_entries):
+                    return None, signature
                 print(
                     f"[SecurityAgency] 城市「{city_name}」未显示「前往作战」（可能尚未解锁远程刷取），跳过。",
                     flush=True,
@@ -462,7 +474,12 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
                 print(f"[SecurityAgency] 已切至「{city_name}」，当前关卡驱逐进度 {cur_prog}%。", flush=True)
                 return True, signature
 
-            if _try_switch_unfinished_tab(context, f"{node_name}CityTab{idx}", cur_img, allow_swipe=True):
+            if cur_prog is None:
+                return None, signature
+            switched = _try_switch_unfinished_tab(context, f"{node_name}CityTab{idx}", cur_img, allow_swipe=True)
+            if switched is None:
+                return None, signature
+            if switched:
                 return True, signature
             if context.tasker.stopping:
                 return False, signature
@@ -499,13 +516,20 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
             )
             if cur_prog is not None and cur_prog < 100:
                 return True
-            if _try_switch_unfinished_tab(context, f"{argv.node_name}Tab", image, allow_swipe=True):
+            if cur_prog is None:
+                return False
+            switched = _try_switch_unfinished_tab(context, f"{argv.node_name}Tab", image, allow_swipe=True)
+            if switched is None:
+                return False
+            if switched:
                 return True
             if context.tasker.stopping:
                 return False
 
         # Current city has all tabs at 100% (or is locked); scan current window and scroll down.
         switched, last_sig = self._try_switch_visible_cities(context, f"{argv.node_name}Cur", image, excluded_cities)
+        if switched is None:
+            return False
         if switched:
             return True
         if context.tasker.stopping:
@@ -523,6 +547,8 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
             switched, cur_sig = self._try_switch_visible_cities(
                 context, f"{argv.node_name}Down{step}", cur_img, excluded_cities
             )
+            if switched is None:
+                return False
             if switched:
                 return True
             if context.tasker.stopping:
@@ -530,6 +556,8 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
             if cur_sig and cur_sig == last_sig:
                 break
             last_sig = cur_sig
+        else:
+            return False
 
         # Also sweep back up once in case the list started partway down.
         ux1, uy1, ux2, uy2 = SECURITY_CITY_SWIPE_UP
@@ -544,6 +572,8 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
             switched, cur_sig = self._try_switch_visible_cities(
                 context, f"{argv.node_name}Up{step}", cur_img, excluded_cities
             )
+            if switched is None:
+                return False
             if switched:
                 return True
             if context.tasker.stopping:
@@ -551,9 +581,22 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
             if cur_sig and cur_sig == last_sig:
                 break
             last_sig = cur_sig
+        else:
+            return False
 
         print("[SecurityAgency] 所有已解锁城市的驱逐进度均已达到 100%，全自动铁安局任务完成！", flush=True)
-        return False
+        _EXPULSION_COMPLETE_TASKS.add(tkey)
+        return True
+
+
+@AgentServer.custom_recognition("security_agency_expulsion_complete")
+class SecurityAgencyExpulsionCompleteRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult | None:
+        key = _task_key(context, argv)
+        if key in _EXPULSION_COMPLETE_TASKS:
+            _EXPULSION_COMPLETE_TASKS.discard(key)
+            return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1), detail={"verified": True})
+        return None
 
 
 @AgentServer.custom_recognition("security_agency_terminal_card")
@@ -654,6 +697,8 @@ def _scan_all_bounties(
             return None
         city_entries = _ocr_roi(context, cur_img, f"{node_name}ScanCities{page}", SECURITY_CITY_LIST_ROI)
         cards = parse_remote_city_cards(city_entries)
+        if not cards or any(str(card["city_name"]).startswith("row_") for card in cards):
+            return None
         sig = tuple(canonicalize_bounty_city_name(str(c["city_name"])) for c in cards)
 
         for card_idx, card in enumerate(cards):
@@ -682,6 +727,8 @@ def _scan_all_bounties(
 
             slot_entries = _ocr_roi(context, city_img, f"{node_name}Slots{city_idx}", SECURITY_BOUNTY_SLOTS_ROI)
             slots = parse_bounty_slots(slot_entries)
+            if not slots:
+                return None
             for slot_idx, slot in enumerate(slots):
                 if not _tap_point(context, f"{node_name}Slot{city_idx}_{slot_idx}", slot["tap_point"]):
                     return None
