@@ -88,6 +88,29 @@ class TradeBuyPriorityTest(unittest.TestCase):
             self.assertEqual(selected, self.goods)
             self.assertEqual(state["selected_buy_goods"], self.goods)
 
+    def test_bridge_page_repricing_cannot_defer_both_sides_of_a_scroll(self):
+        # ADB: page 1 with the fibre made ore the best remaining product.
+        # Page 2 then revised ore below fibre. No product was ever clicked.
+        goods = ["玄武岩纤维", "陨铁矿", "象拔蚌"]
+        leg = {"buy_city": "远星大桥", "goods": goods, "purchase_candidates": [
+            {"name": name, "single_profit": margin, "sell_price": 3000}
+            for name, margin in zip(goods, (1400, 1300, 600))
+        ]}
+        state = {"buy_page_price_city": "远星大桥", "buy_page_prices": {"玄武岩纤维": 1900}}
+        with patch.object(trade, "_manual_two_city_buy_bargain_percent", return_value=0):
+            first = trade._manual_two_city_apply_offer_prices(state, leg)
+            self.assertEqual(first["purchase_candidates"][0]["name"], "陨铁矿")
+            self.assertEqual(first["goods"], goods)
+            state["buy_page_prices"]["陨铁矿"] = 2000
+            second = trade._manual_two_city_apply_offer_prices(state, leg)
+            self.assertEqual(second["purchase_candidates"][0]["name"], "玄武岩纤维")
+            self.assertEqual(second["goods"], first["goods"])
+            state["buy_page_prices"]["陨铁矿"] = 3200
+            with patch.object(trade, "_append_user_log"):
+                filtered = trade._manual_two_city_apply_offer_prices(state, leg)
+            self.assertEqual(filtered["goods"], ["玄武岩纤维", "象拔蚌"])
+            self.assertEqual(len(leg["goods"]), 3)
+
     def test_short_stock_and_existing_cargo_use_quoted_alternatives_and_verified_quantities(self):
         # The original four-book plan only needed pearls. The shop shows an
         # unprofitable good above both profitable goods, and fewer pearls exist.

@@ -818,18 +818,18 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
         # 2) _scan_and_maybe_expand_island: PlanOnly (allow_execute=False) 和低于底线时一律点取消、零花费
         tapped_exp: list[tuple[str, tuple[int, int]]] = []
 
-        def fake_ocr_exp(_ctx, _img, node_name, _roi):
+        def fake_ocr_exp(_ctx, _img, node_name, _roi, *, include_score=False):
             if "ExpChk" in node_name or "ExpModal" in node_name:
                 return [
                     {"text": "海岛扩建", "center_x": 640, "center_y": 150},
-                    {"text": "46M/600K", "center_x": 510, "center_y": 350},
-                    {"text": "70K/6K", "center_x": 770, "center_y": 350},
+                    {"text": "46M/600K", "center_x": 510, "center_y": 350, "score": 0.98},
+                    {"text": "70K/6K", "center_x": 770, "center_y": 350, "score": 0.98},
                     {"text": "需求：海岛LV6", "center_x": 640, "center_y": 420},
                 ]
             if "ExpBtns" in node_name:
                 return [
                     {"text": "取消", "center_x": 320, "center_y": 545},
-                    {"text": "确认", "center_x": 960, "center_y": 545},
+                    {"text": "确认", "center_x": 960, "center_y": 545, "score": 0.98},
                 ]
             return []
 
@@ -879,21 +879,21 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
                 invest_step["done"] = True
             return True
 
-        def fake_ocr_inv(_ctx, _img, node_name, _roi):
+        def fake_ocr_inv(_ctx, _img, node_name, _roi, *, include_score=False):
             if "OpsTab" in node_name or "OpsMetrics" in node_name or "OpsBody" in node_name:
                 return [
                     {"text": "营收概览", "center_x": 767, "center_y": 103},
                     {"text": "当前分成比例", "center_x": 750, "center_y": 210},
-                    {"text": "10%", "center_x": 760, "center_y": 230},
+                    {"text": "10%", "center_x": 760, "center_y": 230, "score": 0.99},
                 ]
             if "InvTab" in node_name:
                 return [{"text": "投资", "center_x": 1093, "center_y": 103}]
             if "InvSum" in node_name or "InvAfterSum" in node_name:
                 amt = "400000" if invest_step["done"] else "340000"
-                return [{"text": "已投资金额"}, {"text": amt}]
+                return [{"text": "已投资金额"}, {"text": amt, "score": 0.99}]
             if "InvRem" in node_name or "InvAfterRem" in node_name:
                 rem_txt = "剩余投资次数：0" if invest_step["done"] else "剩余投资次数：1"
-                return [{"text": rem_txt}]
+                return [{"text": rem_txt, "score": 0.99}]
             if "InvCoins" in node_name or "InvAfterCoins" in node_name:
                 coins_txt = "46931972+" if invest_step["done"] else "46991972+"
                 return [{"text": coins_txt, "score": 0.99}]

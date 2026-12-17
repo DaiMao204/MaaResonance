@@ -12,6 +12,7 @@
         "next": [
             "[JumpBack]CommonNetworkPoorGuard",
             "MainlineStorySkip",
+            "MainlineManualStory",
             "MainlineBattleAuto",
             "MainlineBattleDefeatStop",
             "MainlineClarityRecovery",
@@ -35,6 +36,8 @@
             "MainlineMapUnverifiedPrompt",
             "MainlineMapUnverifiedSelection",
             "MainlineMapFocusQuestStation",
+            "MainlineChapterMenu",
+            "MainlineAgencyHome",
             "MainlineInCityCheckByTemplate",
             "MainlineInCityCheckByOcr",
             "MainlineInLobbyCheckByOcr",
@@ -43,6 +46,43 @@
         "on_error": [
             "MainlineAdvanceUnknownStop"
         ]
+    },
+    "MainlineChapterMenu": {
+        "recognition": "Custom",
+        "custom_recognition": "mainline_chapter_menu",
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1200,
+        "next": ["MainlineWaitChapterOpen"],
+        "timeout": 8000,
+        "on_error": ["MainlineAdvanceUnknownStop"]
+    },
+    "MainlineWaitChapterOpen": {
+        "recognition": "Custom",
+        "custom_recognition": "mainline_chapter_menu",
+        "inverse": true,
+        "action": "DoNothing",
+        "next": ["MainlineAdvanceLoop"]
+    },
+    "MainlineAgencyHome": {
+        "recognition": "Custom",
+        "custom_recognition": "mainline_agency_home",
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 900,
+        "next": ["MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"],
+        "timeout": 12000,
+        "on_error": ["MainlineAdvanceUnknownStop"]
+    },
+    "MainlineManualStory": {
+        "enabled": false,
+        "recognition": "OCR",
+        "expected": ["跳过"],
+        "roi": [1100, 0, 180, 90],
+        "action": "DoNothing",
+        "focus": {
+            "Node.Action.Succeeded": "【主线自动推进】已进入剧情，按设置停下等待手动阅读。"
+        }
     },
     "MainlineStorySkip": {
         "enabled": true,

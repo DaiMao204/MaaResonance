@@ -46,13 +46,18 @@
                     "荒原站",
                     "云岫桥基地",
                     "栖羽站",
-                    "岚心城"
+                    "岚心城",
+                    "黑月游乐城",
+                    "维蒂林场",
+                    "塔图站"
                 ]
             }
         },
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockZoomOut001"
     },
     "AccountProfileCityUnlockZoomOut001": {
@@ -105,7 +110,8 @@
             "type": "OCR",
             "param": {
                 "expected": [
-                    "7号自由港"
+                    "7号自由港",
+                    "七号自由港"
                 ],
                 "roi": [
                     690,
@@ -118,6 +124,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe001PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe001PanelUnknown"
@@ -162,7 +170,8 @@
             "type": "OCR",
             "param": {
                 "expected": [
-                    "7号自由港"
+                    "7号自由港",
+                    "七号自由港"
                 ],
                 "roi": [
                     0,
@@ -198,7 +207,8 @@
             "type": "OCR",
             "param": {
                 "expected": [
-                    "7号自由港"
+                    "7号自由港",
+                    "七号自由港"
                 ],
                 "roi": [
                     690,
@@ -257,6 +267,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe001CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe001PanelUnknown"
     },
@@ -273,6 +285,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe001CloseDetail"
     },
     "AccountProfileCityUnlockProbe001CloseDetail": {
@@ -304,6 +318,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe002MoveToCity"
     },
     "AccountProfileCityUnlockProbe002MoveToCity": {
@@ -352,6 +368,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe002PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe002PanelUnknown"
@@ -456,6 +474,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe002CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe002PanelUnknown"
     },
@@ -472,6 +492,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe002CloseDetail"
     },
     "AccountProfileCityUnlockProbe002CloseDetail": {
@@ -503,6 +525,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe003MoveToCity"
     },
     "AccountProfileCityUnlockProbe003MoveToCity": {
@@ -553,6 +577,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe003PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe003PanelUnknown"
@@ -696,6 +722,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe003CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe003PanelUnknown"
     },
@@ -712,6 +740,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe003CloseDetail"
     },
     "AccountProfileCityUnlockProbe003CloseDetail": {
@@ -743,6 +773,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe004MoveToCity"
     },
     "AccountProfileCityUnlockProbe004MoveToCity": {
@@ -793,6 +825,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe004PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe004PanelUnknown"
@@ -936,6 +970,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe004CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe004PanelUnknown"
     },
@@ -952,6 +988,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe004CloseDetail"
     },
     "AccountProfileCityUnlockProbe004CloseDetail": {
@@ -983,6 +1021,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe005MoveToCity"
     },
     "AccountProfileCityUnlockProbe005MoveToCity": {
@@ -1033,6 +1073,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe005PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe005PanelUnknown"
@@ -1176,6 +1218,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe005CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe005PanelUnknown"
     },
@@ -1192,6 +1236,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe005CloseDetail"
     },
     "AccountProfileCityUnlockProbe005CloseDetail": {
@@ -1223,6 +1269,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe006MoveToCity"
     },
     "AccountProfileCityUnlockProbe006MoveToCity": {
@@ -1271,6 +1319,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe006PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe006PanelUnknown"
@@ -1410,6 +1460,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe006CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe006PanelUnknown"
     },
@@ -1426,6 +1478,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe006CloseDetail"
     },
     "AccountProfileCityUnlockProbe006CloseDetail": {
@@ -1457,6 +1511,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe007MoveToCity"
     },
     "AccountProfileCityUnlockProbe007MoveToCity": {
@@ -1505,6 +1561,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe007PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe007PanelUnknown"
@@ -1644,6 +1702,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe007CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe007PanelUnknown"
     },
@@ -1660,6 +1720,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe007CloseDetail"
     },
     "AccountProfileCityUnlockProbe007CloseDetail": {
@@ -1691,6 +1753,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe008MoveToCity"
     },
     "AccountProfileCityUnlockProbe008MoveToCity": {
@@ -1739,6 +1803,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe008PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe008PanelUnknown"
@@ -1878,6 +1944,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe008CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe008PanelUnknown"
     },
@@ -1894,6 +1962,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe008CloseDetail"
     },
     "AccountProfileCityUnlockProbe008CloseDetail": {
@@ -1925,6 +1995,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe009MoveToCity"
     },
     "AccountProfileCityUnlockProbe009MoveToCity": {
@@ -1973,6 +2045,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe009PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe009PanelUnknown"
@@ -2112,6 +2186,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe009CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe009PanelUnknown"
     },
@@ -2128,6 +2204,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe009CloseDetail"
     },
     "AccountProfileCityUnlockProbe009CloseDetail": {
@@ -2159,6 +2237,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe010MoveToCity"
     },
     "AccountProfileCityUnlockProbe010MoveToCity": {
@@ -2211,6 +2291,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe010PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe010PanelUnknown"
@@ -2358,6 +2440,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe010CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe010PanelUnknown"
     },
@@ -2374,6 +2458,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe010CloseDetail"
     },
     "AccountProfileCityUnlockProbe010CloseDetail": {
@@ -2405,6 +2491,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe011MoveToCity"
     },
     "AccountProfileCityUnlockProbe011MoveToCity": {
@@ -2453,6 +2541,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe011PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe011PanelUnknown"
@@ -2592,6 +2682,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe011CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe011PanelUnknown"
     },
@@ -2608,6 +2700,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe011CloseDetail"
     },
     "AccountProfileCityUnlockProbe011CloseDetail": {
@@ -2639,6 +2733,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe012MoveToCity"
     },
     "AccountProfileCityUnlockProbe012MoveToCity": {
@@ -2687,6 +2783,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe012PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe012PanelUnknown"
@@ -2826,6 +2924,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe012CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe012PanelUnknown"
     },
@@ -2842,6 +2942,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe012CloseDetail"
     },
     "AccountProfileCityUnlockProbe012CloseDetail": {
@@ -2873,6 +2975,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe013MoveToCity"
     },
     "AccountProfileCityUnlockProbe013MoveToCity": {
@@ -2921,6 +3025,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe013PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe013PanelUnknown"
@@ -3060,6 +3166,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe013CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe013PanelUnknown"
     },
@@ -3076,6 +3184,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe013CloseDetail"
     },
     "AccountProfileCityUnlockProbe013CloseDetail": {
@@ -3107,6 +3217,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe014MoveToCity"
     },
     "AccountProfileCityUnlockProbe014MoveToCity": {
@@ -3155,6 +3267,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe014PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe014PanelUnknown"
@@ -3294,6 +3408,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe014CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe014PanelUnknown"
     },
@@ -3310,6 +3426,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe014CloseDetail"
     },
     "AccountProfileCityUnlockProbe014CloseDetail": {
@@ -3341,6 +3459,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe015MoveToCity"
     },
     "AccountProfileCityUnlockProbe015MoveToCity": {
@@ -3389,6 +3509,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe015PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe015PanelUnknown"
@@ -3528,6 +3650,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe015CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe015PanelUnknown"
     },
@@ -3544,6 +3668,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe015CloseDetail"
     },
     "AccountProfileCityUnlockProbe015CloseDetail": {
@@ -3575,6 +3701,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe016MoveToCity"
     },
     "AccountProfileCityUnlockProbe016MoveToCity": {
@@ -3626,6 +3754,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe016PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe016PanelUnknown"
@@ -3771,6 +3901,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe016CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe016PanelUnknown"
     },
@@ -3787,6 +3919,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe016CloseDetail"
     },
     "AccountProfileCityUnlockProbe016CloseDetail": {
@@ -3818,6 +3952,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe017MoveToCity"
     },
     "AccountProfileCityUnlockProbe017MoveToCity": {
@@ -3866,6 +4002,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe017PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe017PanelUnknown"
@@ -4005,6 +4143,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe017CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe017PanelUnknown"
     },
@@ -4021,6 +4161,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe017CloseDetail"
     },
     "AccountProfileCityUnlockProbe017CloseDetail": {
@@ -4052,6 +4194,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe018MoveToCity"
     },
     "AccountProfileCityUnlockProbe018MoveToCity": {
@@ -4100,6 +4244,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "timeout": 1200,
         "next": "AccountProfileCityUnlockProbe018PanelOcr",
         "on_error": "AccountProfileCityUnlockProbe018PanelUnknown"
@@ -4239,6 +4385,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe018CloseDetail",
         "on_error": "AccountProfileCityUnlockProbe018PanelUnknown"
     },
@@ -4255,6 +4403,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe018CloseDetail"
     },
     "AccountProfileCityUnlockProbe018CloseDetail": {
@@ -4271,7 +4421,7 @@
             }
         },
         "post_delay": 400,
-        "next": "AccountProfileCityUnlockComplete"
+        "next": "AccountProfileCityUnlockProbe019MoveToCity"
     },
     "AccountProfileCityUnlockProbe018Unknown": {
         "recognition": {
@@ -4286,6 +4436,626 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe019MoveToCity"
+    },
+    "AccountProfileCityUnlockProbe019MoveToCity": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_move_to_city",
+                "custom_action_param": {
+                    "city": "黑月游乐城",
+                    "max_steps": 4,
+                    "drag_distance": 520,
+                    "drag_duration": 900,
+                    "drag_delay": 200,
+                    "click_count": 3,
+                    "click_delay": 200,
+                    "panel_settle_delay": 400
+                }
+            }
+        },
+        "next": [
+            "AccountProfileCityUnlockProbe019ExistingPanelTitle",
+            "AccountProfileCityUnlockProbe019PanelOcr",
+            "AccountProfileCityUnlockProbe019SelectByText",
+            "AccountProfileCityUnlockProbe019Unknown"
+        ]
+    },
+    "AccountProfileCityUnlockProbe019ExistingPanelTitle": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "黑月游乐城"
+                ],
+                "roi": [
+                    690,
+                    80,
+                    560,
+                    95
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "timeout": 1200,
+        "next": "AccountProfileCityUnlockProbe019PanelOcr",
+        "on_error": "AccountProfileCityUnlockProbe019PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe019SelectByText": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "黑月游乐城"
+                ],
+                "roi": [
+                    0,
+                    80,
+                    1280,
+                    520
+                ],
+                "order_by": "Expected"
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target_offset": [
+                    0,
+                    -18,
+                    0,
+                    0
+                ]
+            }
+        },
+        "post_delay": 200,
+        "timeout": 1200,
+        "next": [
+            "AccountProfileCityUnlockProbe019PanelTitle",
+            "AccountProfileCityUnlockProbe019PanelOcr",
+            "AccountProfileCityUnlockProbe019Unknown"
+        ],
+        "on_error": "AccountProfileCityUnlockProbe019Unknown"
+    },
+    "AccountProfileCityUnlockProbe019PanelTitle": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "黑月游乐城"
+                ],
+                "roi": [
+                    690,
+                    80,
+                    560,
+                    95
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "timeout": 1200,
+        "next": "AccountProfileCityUnlockProbe019PanelOcr",
+        "on_error": "AccountProfileCityUnlockProbe019PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe019PanelOcr": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "前往目的地",
+                    "立即出发",
+                    "访问城市",
+                    "访问地区",
+                    "进入城市",
+                    "当前站点",
+                    "当前城市",
+                    "列车所在站",
+                    "路程",
+                    "发展度",
+                    "声望",
+                    "交易品",
+                    "推荐等级",
+                    "未开放",
+                    "暂未开放",
+                    "未解锁",
+                    "无法前往",
+                    "前往条件",
+                    "尚未开放"
+                ],
+                "roi": [
+                    680,
+                    80,
+                    580,
+                    620
+                ]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "黑月游乐城"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe019CloseDetail",
+        "on_error": "AccountProfileCityUnlockProbe019PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe019PanelUnknown": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "黑月游乐城"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe019CloseDetail"
+    },
+    "AccountProfileCityUnlockProbe019CloseDetail": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": [
+                    80,
+                    360
+                ]
+            }
+        },
+        "post_delay": 400,
+        "next": "AccountProfileCityUnlockProbe020MoveToCity"
+    },
+    "AccountProfileCityUnlockProbe019Unknown": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "黑月游乐城"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe020MoveToCity"
+    },
+    "AccountProfileCityUnlockProbe020MoveToCity": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_move_to_city",
+                "custom_action_param": {
+                    "city": "维蒂林场",
+                    "max_steps": 4,
+                    "drag_distance": 520,
+                    "drag_duration": 900,
+                    "drag_delay": 200,
+                    "click_count": 3,
+                    "click_delay": 200,
+                    "panel_settle_delay": 400
+                }
+            }
+        },
+        "next": [
+            "AccountProfileCityUnlockProbe020ExistingPanelTitle",
+            "AccountProfileCityUnlockProbe020PanelOcr",
+            "AccountProfileCityUnlockProbe020SelectByText",
+            "AccountProfileCityUnlockProbe020Unknown"
+        ]
+    },
+    "AccountProfileCityUnlockProbe020ExistingPanelTitle": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "维蒂林场"
+                ],
+                "roi": [
+                    690,
+                    80,
+                    560,
+                    95
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "timeout": 1200,
+        "next": "AccountProfileCityUnlockProbe020PanelOcr",
+        "on_error": "AccountProfileCityUnlockProbe020PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe020SelectByText": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "维蒂林场"
+                ],
+                "roi": [
+                    0,
+                    80,
+                    1280,
+                    520
+                ],
+                "order_by": "Expected"
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target_offset": [
+                    0,
+                    -18,
+                    0,
+                    0
+                ]
+            }
+        },
+        "post_delay": 200,
+        "timeout": 1200,
+        "next": [
+            "AccountProfileCityUnlockProbe020PanelTitle",
+            "AccountProfileCityUnlockProbe020PanelOcr",
+            "AccountProfileCityUnlockProbe020Unknown"
+        ],
+        "on_error": "AccountProfileCityUnlockProbe020Unknown"
+    },
+    "AccountProfileCityUnlockProbe020PanelTitle": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "维蒂林场"
+                ],
+                "roi": [
+                    690,
+                    80,
+                    560,
+                    95
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "timeout": 1200,
+        "next": "AccountProfileCityUnlockProbe020PanelOcr",
+        "on_error": "AccountProfileCityUnlockProbe020PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe020PanelOcr": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "前往目的地",
+                    "立即出发",
+                    "访问城市",
+                    "访问地区",
+                    "进入城市",
+                    "当前站点",
+                    "当前城市",
+                    "列车所在站",
+                    "路程",
+                    "发展度",
+                    "声望",
+                    "交易品",
+                    "推荐等级",
+                    "未开放",
+                    "暂未开放",
+                    "未解锁",
+                    "无法前往",
+                    "前往条件",
+                    "尚未开放"
+                ],
+                "roi": [
+                    680,
+                    80,
+                    580,
+                    620
+                ]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "维蒂林场"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe020CloseDetail",
+        "on_error": "AccountProfileCityUnlockProbe020PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe020PanelUnknown": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "维蒂林场"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe020CloseDetail"
+    },
+    "AccountProfileCityUnlockProbe020CloseDetail": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": [
+                    80,
+                    360
+                ]
+            }
+        },
+        "post_delay": 400,
+        "next": "AccountProfileCityUnlockProbe021MoveToCity"
+    },
+    "AccountProfileCityUnlockProbe020Unknown": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "维蒂林场"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe021MoveToCity"
+    },
+    "AccountProfileCityUnlockProbe021MoveToCity": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_move_to_city",
+                "custom_action_param": {
+                    "city": "塔图站",
+                    "max_steps": 4,
+                    "drag_distance": 520,
+                    "drag_duration": 900,
+                    "drag_delay": 200,
+                    "click_count": 3,
+                    "click_delay": 200,
+                    "panel_settle_delay": 400
+                }
+            }
+        },
+        "next": [
+            "AccountProfileCityUnlockProbe021ExistingPanelTitle",
+            "AccountProfileCityUnlockProbe021PanelOcr",
+            "AccountProfileCityUnlockProbe021SelectByText",
+            "AccountProfileCityUnlockProbe021Unknown"
+        ]
+    },
+    "AccountProfileCityUnlockProbe021ExistingPanelTitle": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "塔图站"
+                ],
+                "roi": [
+                    690,
+                    80,
+                    560,
+                    95
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "timeout": 1200,
+        "next": "AccountProfileCityUnlockProbe021PanelOcr",
+        "on_error": "AccountProfileCityUnlockProbe021PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe021SelectByText": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "塔图站"
+                ],
+                "roi": [
+                    0,
+                    80,
+                    1280,
+                    520
+                ],
+                "order_by": "Expected"
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target_offset": [
+                    0,
+                    -18,
+                    0,
+                    0
+                ]
+            }
+        },
+        "post_delay": 200,
+        "timeout": 1200,
+        "next": [
+            "AccountProfileCityUnlockProbe021PanelTitle",
+            "AccountProfileCityUnlockProbe021PanelOcr",
+            "AccountProfileCityUnlockProbe021Unknown"
+        ],
+        "on_error": "AccountProfileCityUnlockProbe021Unknown"
+    },
+    "AccountProfileCityUnlockProbe021PanelTitle": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "塔图站"
+                ],
+                "roi": [
+                    690,
+                    80,
+                    560,
+                    95
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "timeout": 1200,
+        "next": "AccountProfileCityUnlockProbe021PanelOcr",
+        "on_error": "AccountProfileCityUnlockProbe021PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe021PanelOcr": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "前往目的地",
+                    "立即出发",
+                    "访问城市",
+                    "访问地区",
+                    "进入城市",
+                    "当前站点",
+                    "当前城市",
+                    "列车所在站",
+                    "路程",
+                    "发展度",
+                    "声望",
+                    "交易品",
+                    "推荐等级",
+                    "未开放",
+                    "暂未开放",
+                    "未解锁",
+                    "无法前往",
+                    "前往条件",
+                    "尚未开放"
+                ],
+                "roi": [
+                    680,
+                    80,
+                    580,
+                    620
+                ]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "塔图站"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe021CloseDetail",
+        "on_error": "AccountProfileCityUnlockProbe021PanelUnknown"
+    },
+    "AccountProfileCityUnlockProbe021PanelUnknown": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "塔图站"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe021CloseDetail"
+    },
+    "AccountProfileCityUnlockProbe021CloseDetail": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": [
+                    80,
+                    360
+                ]
+            }
+        },
+        "post_delay": 400,
+        "next": "AccountProfileCityUnlockComplete"
+    },
+    "AccountProfileCityUnlockProbe021Unknown": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_probe",
+                "custom_action_param": {
+                    "city": "塔图站"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockComplete"
     },
     "AccountProfileCityUnlockComplete": {
@@ -4298,6 +5068,8 @@
                 "custom_action": "profile_city_unlock_complete"
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockReturnHome"
     },
     "AccountProfileCityUnlockReturnHome": {
@@ -4353,6 +5125,8 @@
         "action": {
             "type": "DoNothing"
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockDone",
         "on_error": "AccountProfileCityUnlockDone"
     },
@@ -4362,6 +5136,8 @@
         },
         "action": {
             "type": "DoNothing"
-        }
+        },
+        "pre_delay": 0,
+        "post_delay": 0
     }
 }

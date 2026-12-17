@@ -18,7 +18,9 @@ from agent.utils.network_guard import exit_on_network_restart
 from maa_resonance.logic.battle_autoplay import (
     BattleState,
     CardWeightConfig,
-    NATIVE_AUTO_BUTTON_POINT,
+    native_auto_button_point,
+    TACTICAL_CHOICE_POINT,
+    battle_result,
     decide_battle_action,
     detect_hand_cards,
     fast_hand_signature,
@@ -27,12 +29,16 @@ from maa_resonance.logic.battle_autoplay import (
     is_hand_bright,
     is_leader_skill_ready,
     is_native_auto_enabled,
+    is_post_battle_story,
+    is_tactical_choice,
+    is_training_result_history,
     parse_current_cost,
 )
 from maa_resonance.logic.travel_pickup import is_travel_hud
 
 COST_OCR_ROI = [1020, 645, 250, 75]
-TOP_WAVE_OCR_ROI = [500, 0, 260, 60]
+BATTLE_HEADER_ROI = [0, 0, 1280, 100]
+TACTICAL_NAMES_ROI = [230, 420, 660, 65]
 EXIT_MISS_STREAK_LIMIT = 5
 EXIT_MISS_SECONDS_NORMAL = 2.5
 EXIT_MISS_STREAK_NATIVE_AUTO = 7
@@ -45,6 +51,12 @@ BATTLE_OPTION_NODE_SUFFIXES = (
     "OptLeaderSkill",
     "OptMinCost",
 )
+# Missing node queries are logged as native errors by MaaFramework. Only ask
+# for the options exposed in each task; the rest come from the action itself.
+BATTLE_TASK_OPTIONS = {
+    "SecurityAgencyBattleAuto": ("OptPreferNativeAuto", "OptLeaderSkill"),
+    "MainlineBattleAuto": ("OptPlayMode", "OptPreferNativeAuto", "OptLeaderSkill"),
+}
 
 
 def _parse_action_param(argv: CustomAction.RunArg) -> dict[str, Any]:
@@ -55,10 +67,10 @@ def _resolve_action_params(context: Context, argv: CustomAction.RunArg) -> dict[
     merged = dict(_parse_action_param(argv))
     node_name = str(getattr(argv, "node_name", "") or "").strip()
     get_node_data = getattr(context, "get_node_data", None)
-    if not node_name or not callable(get_node_data):
+    if not node_name or not callable(get_node_data) or merged.get("read_option_nodes") is False:
         return merged
 
-    for suffix in BATTLE_OPTION_NODE_SUFFIXES:
+    for suffix in BATTLE_TASK_OPTIONS.get(node_name, BATTLE_OPTION_NODE_SUFFIXES):
         try:
             node_data = get_node_data(f"{node_name}{suffix}")
         except Exception:
@@ -128,7 +140,9 @@ def _extract_active_check_texts(detail: Any) -> list[str]:
     return texts
 
 
-def _check_fight_status(context: Context, image: Any, node_name: str) -> tuple[bool, bool]:
+def _check_fight_status(
+    context: Context, image: Any, node_name: str, *, evidence: list[str] | None = None,
+) -> tuple[bool, bool]:
     """Return (is_active, definitely_ended)."""
     if is_battle_hud_likely_active(image):
         return (True, False)
@@ -145,7 +159,10 @@ def _check_fight_status(context: Context, image: Any, node_name: str) -> tuple[b
     )
     if detail and getattr(detail, "hit", False):
         return (True, False)
-    if has_battle_ended_marker(_extract_active_check_texts(detail)):
+    texts = _extract_active_check_texts(detail)
+    if evidence is not None:
+        evidence.extend(texts)
+    if has_battle_ended_marker(texts) or battle_result(texts):
         return (False, True)
     return (False, False)
 
@@ -213,15 +230,17 @@ class CombatTaskFailedAction(CustomAction):
 class BattleAutoplayLoopAction(CustomAction):
     """Experimental combat loop: prefers native auto-battle, otherwise fast-rushes hand cards."""
 
+    victory_seen = False
+
     @exit_on_network_restart(return_value=True)
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        self.victory_seen = False
         params = _resolve_action_params(context, argv)
         config = _build_weight_config(params)
         is_fast_rush = config.play_mode == "fast_rush"
-        if is_fast_rush:
-            print("[AutoBattle] Fast-rush mode active (leader skill priority + random card throw).", flush=True)
-
         prefer_native_auto = bool(params.get("prefer_native_auto", True))
+        if is_fast_rush and not prefer_native_auto:
+            print("[AutoBattle] 快斩模式，优先使用队长技。", flush=True)
         raw_max_steps = int(params.get("max_steps", 240) or 240)
         max_steps = max(raw_max_steps, 1200) if is_fast_rush else raw_max_steps
         exit_streak_limit = int(params.get("exit_streak_limit", EXIT_MISS_STREAK_LIMIT) or EXIT_MISS_STREAK_LIMIT)
@@ -239,17 +258,48 @@ class BattleAutoplayLoopAction(CustomAction):
         native_auto_active = False
         native_auto_off_streak = 0
         last_off_sample_at = 0.0
+        choice_pending = False
+        combat_seen = False
 
         for _ in range(max_steps):
             image = safe_screencap(context)
             if image is None:
                 return False
 
-            is_active, definitely_ended = _check_fight_status(context, image, argv.node_name)
+            evidence: list[str] = []
+            is_active, definitely_ended = _check_fight_status(context, image, argv.node_name, evidence=evidence)
             if not is_active:
                 if definitely_ended:
-                    print("[AutoBattle] Settlement/exit screen detected; fight ended.", flush=True)
+                    result = battle_result(evidence)
+                    self.victory_seen = result == "victory"
+                    if result == "defeat" and argv.node_name == "AutoBattleStart":
+                        print("[AutoBattle] 作战失败，停止自动作战。", flush=True)
+                        return False
+                    print("[AutoBattle] 已识别到战斗结果或退出画面。", flush=True)
                     return True
+                # The narrow timer crop clips both the choice prompt and the
+                # story controls. A missing HUD alone cannot authorize either.
+                header = ocr_roi(context, image, f"{argv.node_name}Header", BATTLE_HEADER_ROI, include_score=True)
+                if combat_seen and argv.node_name == "AutoBattleStart" and is_training_result_history(header):
+                    print("[AutoBattle] 试练场显示通关记录，交给结算流程关闭后核对结果。", flush=True)
+                    return True
+                if combat_seen and is_post_battle_story(header):
+                    print("[AutoBattle] 进入战后剧情，交回任务流程。", flush=True)
+                    return True
+                if not choice_pending and any("战术技" in str(e["text"]).replace(" ", "") for e in header):
+                    names = ocr_roi(context, image, f"{argv.node_name}Choices", TACTICAL_NAMES_ROI, include_score=True)
+                    if is_tactical_choice(header, names):
+                        if not _tap_point(context, f"{argv.node_name}TacticalChoice", *TACTICAL_CHOICE_POINT):
+                            return False
+                        print("[AutoBattle] 已选择战术技「皇帝」，等待恢复战斗。", flush=True)
+                        choice_pending = True
+                        miss_started_at = None
+                        miss_streak = native_auto_off_streak = 0
+                        last_signature = last_tried_index = None
+                        skipped_indices.clear()
+                        if not sleep_with_stop(context, 0.5):
+                            return False
+                        continue
                 now = time.monotonic()
                 if miss_started_at is None:
                     miss_started_at = now
@@ -265,8 +315,8 @@ class BattleAutoplayLoopAction(CustomAction):
                     else EXIT_MISS_SECONDS_NORMAL
                 )
                 if miss_streak >= req_streak and (now - miss_started_at) >= req_seconds:
-                    print("[AutoBattle] Fight ended.", flush=True)
-                    return True
+                    print("[AutoBattle] 未确认战斗结束或恢复，停止操作。", flush=True)
+                    return False
                 native_auto_off_streak = 0
                 if not sleep_with_stop(context, 0.45 if native_auto_active else 0.35):
                     return False
@@ -274,6 +324,8 @@ class BattleAutoplayLoopAction(CustomAction):
 
             miss_streak = 0
             miss_started_at = None
+            combat_seen = True
+            choice_pending = False
             hand_ready = is_hand_bright(image)
 
             if native_auto_attempts < max_native_probe_attempts:
@@ -283,7 +335,9 @@ class BattleAutoplayLoopAction(CustomAction):
                         native_auto_off_streak = 0
                         native_auto_attempts = max_native_probe_attempts
                         print("[AutoBattle] Native auto-battle already enabled; standing by.", flush=True)
-                    elif hand_ready and is_battle_hud_likely_active(image):
+                    elif hand_ready:
+                        # ActiveCheck already verified this frame by pixels or
+                        # the timer/wave/card OCR. Keep the three-frame guard.
                         now = time.monotonic()
                         if (
                             native_auto_off_streak == 0
@@ -298,7 +352,7 @@ class BattleAutoplayLoopAction(CustomAction):
 
                         native_auto_attempts += 1
                         native_auto_off_streak = 0
-                        px, py = NATIVE_AUTO_BUTTON_POINT
+                        px, py = native_auto_button_point(image)
                         if not _tap_point(
                             context, f"{argv.node_name}NativeAutoProbe{native_auto_attempts}", px, py
                         ):
@@ -317,13 +371,15 @@ class BattleAutoplayLoopAction(CustomAction):
                                 "[AutoBattle] Native auto-battle unavailable; taking over hand cards.",
                                 flush=True,
                             )
+                        # Never issue a drag on the stale pre-toggle frame.
+                        continue
                     else:
                         native_auto_off_streak = 0
                 else:
                     # Explicitly requested manual/custom autoplay: turn off native auto if active (e.g. training).
                     if is_native_auto_enabled(image):
                         native_auto_attempts += 1
-                        px, py = NATIVE_AUTO_BUTTON_POINT
+                        px, py = native_auto_button_point(image)
                         if not _tap_point(
                             context, f"{argv.node_name}DisableNativeAuto{native_auto_attempts}", px, py
                         ):

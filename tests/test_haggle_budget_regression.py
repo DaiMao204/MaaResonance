@@ -37,6 +37,7 @@ class HaggleBudgetRegressionTest(unittest.TestCase):
 
     def test_sent_confirmation_keeps_budget_when_verification_fails(self):
         popup_texts = ["是否使用再交涉请求书重新议价?", "10/1", "确认"]
+        recognized_popup = (True, [{"text": t} for t in popup_texts], popup_texts)
         for action_type in (
             trade.ManualTwoCityBusinessApplyBuyHaggleAction,
             trade.ManualTwoCityBusinessApplySellHaggleAction,
@@ -46,9 +47,9 @@ class HaggleBudgetRegressionTest(unittest.TestCase):
                     state = {"use_haggle_book": True}
                     _, _, payload = self._patch_action(stack, state, None)
                     ocr_results = [
-                        (True, [], popup_texts),
-                        RuntimeError("verification failed") if verification_raises else (True, [], popup_texts),
-                        (True, [], popup_texts),
+                        recognized_popup,
+                        RuntimeError("verification failed") if verification_raises else recognized_popup,
+                        recognized_popup,
                     ]
                     stack.enter_context(patch.object(trade, "_manual_two_city_ocr_entries", side_effect=ocr_results))
                     confirm = stack.enter_context(
@@ -60,7 +61,8 @@ class HaggleBudgetRegressionTest(unittest.TestCase):
                     # The game may have applied the first click; recovery must not send another.
                     self.assertTrue(action_type().run(None, None))
                     confirm.assert_called_once()
-                    self.assertEqual(payload.call_args.args[1]["haggle_books_used"], 1)
+                    self.assertEqual(payload.call_args.args[1]["haggle_books_used"], 0)
+                    self.assertEqual(list(state["haggle_book_budgets"].values()), [{"used": 0, "requested": 1}])
                     self.assertEqual(payload.call_args.args[1]["stop_reason"], "book_limit_reached")
 
     def test_no_reservation_without_a_usable_enabled_popup(self):

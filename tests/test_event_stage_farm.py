@@ -21,6 +21,7 @@ from maa_resonance.logic.event_stage_farm import (
     is_stage_list_screen_entries,
     parse_run_count_limit,
     parse_stage_clarity,
+    stage_detail_title,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,6 +140,24 @@ class EventStageFarmLogicTest(unittest.TestCase):
         )
         self.assertFalse(is_stage_list_screen_entries([{"text": "弃牌"}, {"text": "MAX"}]))
 
+    def test_stage_title_is_unambiguous_and_matches_the_whole_number(self) -> None:
+        title = [{"text": "调查报告"}, {"text": "06"}]
+        button = [{"text": "破坏箱庭", "box": [986, 557, 120, 33]}]
+        self.assertEqual(stage_detail_title(title), "调查报告6")
+        self.assertTrue(is_stage_detail_open(title, button, "调查报告6"))
+        self.assertTrue(is_stage_detail_open(title, button, "06"))
+        self.assertFalse(is_stage_detail_open(title, [], "调查报告6"))
+        for case in ([], [{"text": "调查报告"}], [{"text": "调查报告6"}, {"text": "调查报告7"}]):
+            self.assertFalse(is_stage_detail_open(case, button))
+        for label in ("调查报告10", "调查报告101"):
+            row = [{"text": label, "box": [124, 393, 113, 27]}]
+            self.assertIsNone(find_stage_card_point(row, "调查报告1"))
+            self.assertIsNone(find_stage_card_point(row, "1"))
+            self.assertIsNotNone(find_stage_card_point(row, label.removeprefix("调查报告")))
+            self.assertFalse(is_stage_detail_open(row, button, "1"))
+            self.assertFalse(is_stage_detail_open(row, button, "调查报告1"))
+            self.assertEqual(stage_detail_title(row), label)
+
     def test_select_stage_from_list_aborts_without_swipe_or_lobby_when_interrupted(self) -> None:
         with _real_maa_resource() as Resource:
             if Resource is None:
@@ -255,11 +274,13 @@ class EventStageFarmLogicTest(unittest.TestCase):
             img = np.full((720, 1280, 3), 40, dtype=np.uint8)
             tapped: list[tuple[str, tuple[int, int]]] = []
 
-            def fake_ocr(_ctx, _img, name: str, _roi):
+            def fake_ocr(_ctx, _img, name: str, _roi, **kwargs):
+                if name.endswith("Title"):
+                    return [{"text": "调查报告7", "box": [844, 105, 188, 43], "score": 0.99}]
                 if name.endswith("AutoTxt"):
-                    return [{"text": "自动战斗", "box": [965, 651, 85, 28]}]
+                    return [{"text": "自动战斗", "box": [965, 651, 85, 28], "score": 0.99}]
                 if name.endswith("EnterBtn"):
-                    return [{"text": "破坏箱庭", "box": [986, 557, 120, 33]}]
+                    return [{"text": "破坏箱庭", "box": [986, 557, 120, 33], "score": 0.99}]
                 return []
 
             def fake_tap(_ctx, name: str, pt: tuple[int, int]) -> bool:

@@ -16,6 +16,7 @@ DEFAULT_PLAY_TARGET = (640, 300)
 LEADER_SKILL_POINT = (1190, 575)
 DISCARD_BUTTON_POINT = (1070, 560)
 NATIVE_AUTO_BUTTON_POINT = (126, 42)
+TACTICAL_CHOICE_POINT = (640, 642)
 
 NATIVE_AUTO_Y1 = 18
 NATIVE_AUTO_Y2 = 66
@@ -153,6 +154,59 @@ def has_battle_ended_marker(texts: Iterable[str]) -> bool:
     return False
 
 
+def battle_result(texts: Iterable[str]) -> str | None:
+    """Distinguish an explicit victory from simply seeing an exit button."""
+    labels = [re.sub(r"\s+", "", str(t or "")).upper() for t in texts]
+    if any(mark in label for label in labels for mark in ("作战失败", "战斗失败", "挑战失败", "DEFEAT", "UNSUCCESSFUL")):
+        return "defeat"
+    if any(mark in label for label in labels for mark in ("作战胜利", "战斗胜利", "任务完成", "MISSIONCOMPLETED")):
+        return "victory"
+    return None
+
+
+def _has_label(entries: list[dict[str, Any]], label: str, x: int, y: int, tolerance: int) -> bool:
+    for e in entries:
+        if re.sub(r"\s+", "", str(e.get("text") or "")) != label:
+            continue
+        try:
+            if (0.8 <= float(e.get("score")) <= 1 and abs(float(e["center_x"]) - x) <= tolerance
+                    and abs(float(e["center_y"]) - y) <= 25):
+                return True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return False
+
+
+def is_tactical_choice(header: list[dict[str, Any]], cards: list[dict[str, Any]]) -> bool:
+    """Only select the middle card in the known three-card tactical modal."""
+    return _has_label(header, "请选择一张战术技加入手牌", 673, 56, 60) and all(
+        _has_label(cards, label, x, 455, 40)
+        for label, x in (("女皇", 281), ("皇帝", 543), ("教皇", 805))
+    )
+
+
+def is_training_result_history(header: list[dict[str, Any]]) -> bool:
+    """The training results table covers the victory banner after battle."""
+    return _has_label(header, "通关记录", 443, 70, 45)
+
+
+def is_post_battle_story(header: list[dict[str, Any]]) -> bool:
+    return _has_label(header, "跳过", 1193, 35, 75) and (
+        _has_label(header, "回顾", 103, 35, 65) or _has_label(header, "自动", 981, 35, 90)
+    )
+
+
+def native_auto_button_point(image: Any) -> tuple[int, int]:
+    """Locate the shifted control strip by its two white pause bars."""
+    if np is not None and isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] >= 3:
+        if image.shape[0] >= 66 and image.shape[1] >= 182:
+            bars = image[28:58, 56:87, :3].min(axis=2) >= 210
+            if (bars[:, 1:8].mean() >= .55 and bars[:, 22:30].mean() >= .55
+                    and bars[:, 11:19].mean() <= .25):
+                return (158, 43)
+    return NATIVE_AUTO_BUTTON_POINT
+
+
 def is_native_auto_enabled(image: Any) -> bool:
     """Return True when the top-left native auto-battle button is illuminated (active)."""
     if np is None or image is None:
@@ -160,7 +214,8 @@ def is_native_auto_enabled(image: Any) -> bool:
     arr = np.asarray(image)
     if arr.ndim != 3 or arr.shape[0] < NATIVE_AUTO_Y2 or arr.shape[1] < NATIVE_AUTO_X2:
         return False
-    patch = arr[NATIVE_AUTO_Y1:NATIVE_AUTO_Y2, NATIVE_AUTO_X1:NATIVE_AUTO_X2, :3]
+    shift = native_auto_button_point(arr)[0] - NATIVE_AUTO_BUTTON_POINT[0]
+    patch = arr[NATIVE_AUTO_Y1:NATIVE_AUTO_Y2, NATIVE_AUTO_X1+shift:NATIVE_AUTO_X2+shift, :3]
     white_ratio = (patch.min(axis=2) >= 210).mean()
     return float(white_ratio) >= NATIVE_AUTO_WHITE_RATIO_MIN
 

@@ -208,13 +208,26 @@
         ]
     },
     "SecurityAgencyBountyClarityExhausted": {
-        "recognition": "Custom",
-        "custom_recognition": "security_agency_daily_bounty_mode",
+        "recognition": "And",
+        "all_of": [
+            "SecurityAgencyDailyBountyMode",
+            "SecurityAgencyClarityExhausted"
+        ],
         "action": "Custom",
         "custom_action": "security_agency_bounty_clarity_finish",
         "next": [
             "SecurityAgencyComplete"
         ]
+    },
+    "SecurityAgencyDailyBountyMode": {
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_daily_bounty_mode",
+        "action": "DoNothing"
+    },
+    "SecurityAgencyClarityExhausted": {
+        "recognition": "Custom",
+        "custom_recognition": "clarity_recovery_exhausted",
+        "action": "DoNothing"
     },
     "SecurityAgencyClarityDisabledStop": {
         "recognition": "OCR",
@@ -273,7 +286,7 @@
         "recognition": "DirectHit",
         "action": "Custom",
         "focus": {
-            "Node.Action.Failed": "【自动铁安局】澄明度不足且无可用体力药配额，请补充体力后继续。"
+            "Node.Action.Failed": "【自动铁安局】澄明度恢复未完成，请核对库存、使用额度和恢复结果后再继续。"
         },
         "custom_action": "combat_task_failed"
     },

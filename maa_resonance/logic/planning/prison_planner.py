@@ -112,7 +112,7 @@ class PrisonPlanReport(BaseModel):
     reserve_coins: int
     spendable_coins: int
     huashi_total: int
-    work_tickets: int
+    work_tickets: Optional[int]
     power_used: int
     power_max: int
     power_free: int
@@ -130,6 +130,30 @@ class PrisonPlanReport(BaseModel):
     shop_decisions: List[ShopItemDecision] = Field(default_factory=list)
     production_advice: List[str] = Field(default_factory=list)
     prisoner_farming_recommendations: List[str] = Field(default_factory=list)
+    # None 表示只读规划，不等同于自动模式下未勾选任何模块。
+    enabled_modules: list[str] | None = None
+    exhausted_warehouses: list[str] = Field(default_factory=list)
+    unverified_raw_workshops: list[str] = Field(default_factory=list)
+
+    @property
+    def warehouses_exhausted(self) -> bool:
+        return {"原料仓库扩容", "成品仓库扩容"}.issubset(self.exhausted_warehouses)
+
+    def module_disabled(self, module: str) -> bool:
+        return self.enabled_modules is not None and module not in self.enabled_modules
+
+    def order_scope_note(self, action: str) -> str:
+        modules = {
+            "deliver": (("order_deliver", "交付"),),
+            "delete_free": (("order_delete_free", "免费删单"),),
+            "produce_then_deliver": (("ws_start_prod", "排产"), ("order_deliver", "交付")),
+        }
+        disabled = [label for key, label in modules.get(action, ()) if self.module_disabled(key)]
+        return "本次未启用" + "、".join(disabled) if disabled else ""
+
+    @property
+    def work_ticket_label(self) -> str:
+        return f"{self.work_tickets:,}" if self.work_tickets is not None else "未核实"
 
 
 def detect_prison_phase(
@@ -448,12 +472,18 @@ def _raw_upgrade_required_research(from_level: int, strategy: dict[str, Any]) ->
     return 0
 
 
+def has_workshop_evidence(prison: PrisonSnapshot) -> bool:
+    # 快照中车间数量的历史默认值为 1，只有明确的建筑或多间车间可作已完成前置的证据。
+    return prison.production_workshop_count > 1 or int(prison.buildings.get("production_workshop", 0)) > 0
+
+
 def _build_building_recommendations(
     prison: PrisonSnapshot,
     options: PrisonPlanOptions,
     phase: Literal["rush_leveling", "profit_harvest"],
     spendable_coins: int,
     strategy: dict[str, Any],
+    unverified_raw_workshops: Sequence[str] = (),
 ) -> Tuple[List[BuildingRecommendation], int, Optional[int]]:
     building_catalog = strategy.get("building_catalog") if isinstance(strategy.get("building_catalog"), dict) else {}
     thresholds = strategy.get("thresholds") if isinstance(strategy.get("thresholds"), dict) else {}
@@ -466,7 +496,7 @@ def _build_building_recommendations(
     ladder_cap, next_unlock_lv = recommended_dorm_and_workshop_count(prison.level, strategy)
 
     # 1. 生产车间硬前置检查（实机 LV2 验证）
-    if confinement_lvl < 1:
+    if confinement_lvl < 1 and not has_workshop_evidence(prison):
         if prison.level < 3:
             recs.append(
                 BuildingRecommendation(
@@ -488,7 +518,7 @@ def _build_building_recommendations(
                 )
             )
 
-    if infirmary_lvl < 1:
+    if infirmary_lvl < 1 and not has_workshop_evidence(prison):
         recs.append(
             BuildingRecommendation(
                 building_id="infirmary",
@@ -500,7 +530,7 @@ def _build_building_recommendations(
         )
 
     # 2. 核心必满双雄：研发中心 & 电力中心
-    if phase == "rush_leveling":
+    if phase == "rush_leveling" and 0 < research_lvl < prison.level:
         machine_req = int(thresholds.get("machine_upgrade_research_level") or 6)
         milestones = (building_catalog.get("research_center") or {}).get("milestones") or {}
         pending_milestones = [
@@ -530,6 +560,7 @@ def _build_building_recommendations(
                 )
             )
 
+    if phase == "rush_leveling" and 0 < power_lvl < prison.level:
         recs.append(
             BuildingRecommendation(
                 building_id="power_center",
@@ -546,11 +577,13 @@ def _build_building_recommendations(
     vet_lv = int(thresholds.get("raw_workshop_veteran_player_level") or 80)
     rec_predeposit = veteran_dep if options.player_level >= vet_lv else beginner_dep
     for raw_id in RAW_WORKSHOP_IDS:
+        if raw_id in unverified_raw_workshops:
+            continue
         info = building_catalog.get(raw_id) or {}
         req_research = int(info.get("unlock_research_level") or 0)
         cur_lvl = int(prison.buildings.get(raw_id, 0))
         name = _building_name(raw_id, building_catalog)
-        if research_lvl < req_research:
+        if cur_lvl < 1 and research_lvl < req_research:
             recs.append(
                 BuildingRecommendation(
                     building_id=raw_id,
@@ -594,7 +627,7 @@ def _build_building_recommendations(
                 building_id="dormitory",
                 name="宿舍与生产车间阶梯",
                 priority="high",
-                action=f"当前整顿 LV{prison.level} 允许开至 {ladder_cap} 宿舍 + {ladder_cap} 生产车间（现 {prison.dorm_count}/{prison.production_workshop_count}），可补开并清满区域",
+                action=f"当前整顿 LV{prison.level} 允许开至 {ladder_cap} 宿舍 + {ladder_cap} 生产车间（记录 {prison.dorm_count}/{prison.production_workshop_count}），核实未开房间后再补开",
                 reason="每间宿舍 36 床按 18成品 + 10原料 + 8病/刑满缓冲 分配。",
             )
         )
@@ -642,7 +675,7 @@ def _build_building_recommendations(
                     building_id="transfer_center",
                     name=_building_name("transfer_center", building_catalog),
                     priority="high",
-                    action=f"立即在「转运中心」绑定锚点：{' / '.join(desired_anchors)}（当前缺：{'、'.join(missing_anchors)}）",
+                    action=f"在「转运中心」核实未记录的城市锚点，尚未绑定再设置（{'、'.join(missing_anchors)}）",
                     reason="9 级解锁后既可跑商顺路带囚犯回狱，也是毕业赚钱阶段卖成品高价出货的唯一通道。",
                 )
             )
@@ -755,6 +788,9 @@ def plan_prison(
     *,
     strategy_catalog: Optional[dict[str, Any]] = None,
     growth_catalog: Optional[dict[str, Any]] = None,
+    enabled_modules: Sequence[str] | None = None,
+    exhausted_warehouses: Sequence[str] = (),
+    scanned_locked_buildings: Sequence[str] | None = None,
 ) -> PrisonPlanReport:
     """根据统一账号快照与策略目录生成整顿中心零消费规划报告。"""
     opts = options or PrisonPlanOptions()
@@ -785,14 +821,33 @@ def plan_prison(
             f"整顿中心完美毕业累计约需 {full_grad_coins:,} 铁盟币，当前持有 {wallet.coins:,}，请勿把跑商与养成流动资金一次性砸空。"
         )
 
+    # 实机扫描只有明确锁定的建筑可按未建造计算。保留离线规划原有的输入语义。
+    unverified = [
+        bid for bid in RAW_WORKSHOP_IDS if scanned_locked_buildings is not None
+        and bid not in scanned_locked_buildings and not prison.buildings.get(bid)
+    ]
+    if unverified:
+        names = "、".join(_building_name(bid, strategy.get("building_catalog") or {}) for bid in unverified)
+        prereq_warnings.append(f"{names}等级未核实，本次不列入建造或升级预算。")
     building_recs, ladder_cap, next_unlock_lv = _build_building_recommendations(
-        prison, opts, phase, spendable_coins, strategy
+        prison, opts, phase, spendable_coins, strategy, unverified
     )
     guarded_actions = _build_guarded_huashi_actions(prison, opts, strategy)
 
-    warehouse_advice = [
-        f"原料仓 {prison.raw_warehouse_used}/{prison.raw_warehouse_cap}、成品仓 {prison.finished_warehouse_used}/{prison.finished_warehouse_cap}：先点满左侧铁盟币扩容；两仓库存物无种类限制，快爆仓时可把成品与原料互倒腾缓冲。"
-    ]
+    capacity = (
+        f"原料仓 {prison.raw_warehouse_used}/{prison.raw_warehouse_cap}、"
+        f"成品仓 {prison.finished_warehouse_used}/{prison.finished_warehouse_cap}。"
+    )
+    exhausted = [name for name in ("原料仓", "成品仓") if f"{name}库扩容" in exhausted_warehouses]
+    if len(exhausted) == 2:
+        capacity += "两仓本次可购买容量均为 0，无需扩容。"
+    elif exhausted:
+        capacity += f"{exhausted[0]}本次可购买容量为 0。"
+    if enabled_modules is not None and "warehouse_coin_expand" not in enabled_modules:
+        capacity += "本次未启用铁盟币扩容。"
+    elif len(exhausted) < 2:
+        capacity += "仅在还有可购容量且预算充足时，优先使用左侧铁盟币扩容。"
+    warehouse_advice = [capacity + "快爆仓时可在两仓之间调拨库存。"]
 
     order_decisions = [
         evaluate_black_moon_order(order, prison, phase, strategy)
@@ -853,6 +908,9 @@ def plan_prison(
         recommended_raw_predeposit=rec_predeposit,
         prerequisite_warnings=prereq_warnings,
         warehouse_advice=warehouse_advice,
+        enabled_modules=sorted(enabled_modules) if enabled_modules is not None else None,
+        exhausted_warehouses=list(exhausted_warehouses),
+        unverified_raw_workshops=unverified,
         building_recommendations=building_recs,
         guarded_huashi_actions=guarded_actions,
         order_decisions=order_decisions,
@@ -880,9 +938,9 @@ def format_prison_plan_markdown(
         f"## 整顿中心规划报告（UID `{report.uid}` · LV {report.prison_level}）",
         "",
         f"- **当前阶段**：{phase_label}",
-        f"- **资产与预算**：铁盟币 `{report.coins_total:,}`（保留地板 `{report.reserve_coins:,}` → 可支配 `{report.spendable_coins:,}`）｜桦石 `{report.huashi_total:,}`｜工票 `{report.work_tickets:,}`",
+        f"- **资产与预算**：铁盟币 `{report.coins_total:,}`（保留地板 `{report.reserve_coins:,}` → 可支配 `{report.spendable_coins:,}`）｜桦石 `{report.huashi_total:,}`｜工票 `{report.work_ticket_label}`",
         f"- **电力与规模**：电力 `{report.power_used}/{report.power_max}`（余电 `{report.power_free}`）｜宿舍 `{report.dorm_count}` / 生产车间 `{report.production_workshop_count}`（当前阶梯上限 `{report.recommended_dorm_and_workshop_cap}`"
-        + (f"，下套解锁 LV {report.next_ladder_unlock_level}）" if report.next_ladder_unlock_level else "，已达上限）"),
+        + (f"，下套解锁 LV {report.next_ladder_unlock_level}）" if report.next_ladder_unlock_level else "，已开放最高阶梯）"),
         f"- **原料车间单次预存建议**：`{report.recommended_raw_predeposit:,}` 铁盟币",
     ]
     if report.prerequisite_warnings:
@@ -920,9 +978,11 @@ def format_prison_plan_markdown(
         lines.append(f"- {item}")
 
     if report.order_decisions:
-        lines.extend(["", "### 黑月订单评估"])
+        lines.extend(["", "### 黑月订单评估（策略建议）"])
         for od in report.order_decisions:
-            lines.append(f"- **{od.item_name}×{od.quantity}**（{od.order_type}，存货 `{od.stock_owned}`）→ `{od.action}`：{od.reason}")
+            note = report.order_scope_note(od.action)
+            scope = f"（{note}）" if note else ""
+            lines.append(f"- **{od.item_name}×{od.quantity}**（{od.order_type}，存货 `{od.stock_owned}`）→ `{od.action}`{scope}：{od.reason}")
 
     if report.purchase_decisions:
         lines.extend(["", "### 原料采购站评估"])

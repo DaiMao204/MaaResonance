@@ -18,7 +18,9 @@ def _e(value: Any) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
 
 
-def _fmt_coins_short(amount: int) -> str:
+def _fmt_coins_short(amount: int | None) -> str:
+    if amount is None:
+        return "未读"
     val = int(amount)
     if val >= 100_000_000:
         return f"{val / 100_000_000:.2f} 亿"
@@ -118,6 +120,7 @@ def format_island_report_html(
         <section class="card">
           <h2>本次自动化执行回执（{_e(receipt.exec_mode)} · {_e(receipt.auto_scope)}）</h2>
           <p>本次余额：{_e(receipt.token_balance_summary())}</p>
+          {f"<p>已读到的战斗奖励 {_e(receipt.battle_reward_summary())}</p>" if receipt.battle_reward_summary() else ""}
           <div class="kpi-mini-row">
             <span>收取营运收益：<strong class="num">{receipt.revenue_claimed_coins:,}</strong> 币</span>
             <span>收取海岛垃圾块：<strong class="num">{receipt.trash_blocks_collected}</strong></span>
@@ -216,18 +219,19 @@ def format_island_report_html(
       </div>
       <div class="kpi-card">
         <div class="kpi-label">稳定指数与垃圾清洁</div>
-        <div class="kpi-value">{report.stability_current}/{report.stability_max}（怪×{report.active_monsters}）</div>
-        <div class="kpi-sub">清洁 {report.cleanliness_pct}% · 垃圾 {report.trash_rate_per_hour}/h · 暂存 {report.trash_blocks_stored}/{report.trash_blocks_cap}</div>
+        <div class="kpi-value">{report.stability_current}/{report.stability_max}（{report.monster_count_label}）</div>
+        <div class="kpi-sub">清洁 {report.cleanliness_pct}% · 垃圾 {report.trash_rate_per_hour}/h · 暂存 {_e(report.trash_storage_label)}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">游玩天数与运营投资</div>
+        <div class="kpi-sub">累计游客 {_e(report.total_visitors_label)}</div>
         <div class="kpi-value">{stay.estimated_stay_days:.1f} / {stay.max_total_days:.1f} 天</div>
         <div class="kpi-sub">分成 {report.share_ratio_pct:.1f}% · 票价 {report.ticket_price} · 税 {report.tax_rate_pct:.1f}% · 余次 {report.invest_remaining}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">代币与预算（底线 {_e(_fmt_coins_short(report.reserve_coins))}）</div>
         <div class="kpi-value">{report.material_tickets:,} 券 / {report.shell_coins:,} 贝</div>
-        <div class="kpi-sub">铁盟币 {_e(_fmt_coins_short(report.coins_total))} · 排球币 {report.volleyball_coins:,} · 待领 {report.pending_revenue_coins:,} 币</div>
+        <div class="kpi-sub">铁盟币 {_e(_fmt_coins_short(report.coins_total))} · 排球币 {format(report.volleyball_coins, ',') if report.volleyball_coins is not None else '未读'} · 待领 {report.pending_revenue_label}</div>
       </div>
     </section>
 

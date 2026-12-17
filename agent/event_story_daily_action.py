@@ -8,7 +8,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from agent.utils.action_helpers import ocr_roi, poll_screen, tap_point
+from agent.utils.action_helpers import ocr_roi, poll_screen, swipe_points, tap_point
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_stopping, return_to_lobby
@@ -23,12 +23,14 @@ from maa_resonance.logic.event_story_daily import (
     FROSTING_ENTER_FALLBACK,
     FROSTING_ENTER_ROI,
     FROSTING_HEADER_ROI,
+    FROSTING_LAST_NUMBER_ROI,
     find_frosting_drawer_start_point,
     find_frosting_enter_point,
     find_frosting_start_card_point,
     is_frosting_cards_screen_entries,
     is_frosting_drawer_open,
     is_frosting_home_entries,
+    last_frosting_card_visible,
 )
 
 _STORY_DAILY_STATE: dict[int, dict[str, Any]] = {}
@@ -158,6 +160,26 @@ class EventStoryDailyCardStepAction(CustomAction):
         if card_pt is None:
             if not all_frosting_cards_finished_or_locked(card_entries):
                 return CustomAction.RunResult(success=False)
+            # 01..06 can all be complete while 07 is playable off-screen.
+            # A failed swipe or unreadable last card must not count as completion.
+            numbers = ocr_roi(context, retry_img, f"{prefix}RightNumber", FROSTING_LAST_NUMBER_ROI)
+            if not last_frosting_card_visible(numbers):
+                if not swipe_points(context, prefix, (1050, 390), (325, 390), duration=850):
+                    return CustomAction.RunResult(success=False)
+                if not sleep_with_stop(context, 1.0):
+                    return CustomAction.RunResult(success=False)
+                tail = safe_screencap(context)
+                if tail is None:
+                    return CustomAction.RunResult(success=False)
+                numbers = ocr_roi(context, tail, f"{prefix}TailNumber", FROSTING_LAST_NUMBER_ROI)
+                if not last_frosting_card_visible(numbers):
+                    print("[EventStoryDaily] 未能确认第七张取景卡，停止本次检查。", flush=True)
+                    return CustomAction.RunResult(success=False)
+                card_entries = ocr_roi(context, tail, f"{prefix}TailCards", FROSTING_CARDS_ROI)
+                card_pt = find_frosting_start_card_point(card_entries)
+                if card_pt is None and not all_frosting_cards_finished_or_locked(card_entries):
+                    return CustomAction.RunResult(success=False)
+        if card_pt is None:
             print("[EventStoryDaily] 「糖霜记忆」当前无待取景卡片，返回大厅。", flush=True)
             state["done"] = return_to_lobby(context, f"{prefix}AllDone", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
             return CustomAction.RunResult(success=state["done"] and not is_stopping(context))

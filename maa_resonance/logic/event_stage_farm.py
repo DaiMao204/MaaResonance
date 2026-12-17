@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 MINISCAPE_BREAK_BTN_ROI: tuple[int, int, int, int] = (1060, 560, 200, 110)
-MINISCAPE_BREAK_BTN_FALLBACK: tuple[int, int] = (1157, 625)
+MINISCAPE_ENTER_ROI: tuple[int, int, int, int] = (900, 440, 325, 110)
 
 STAGE_LIST_SWIPE_LEFT: tuple[int, int, int, int] = (1050, 400, 200, 400)
 STAGE_LIST_SWIPE_RIGHT: tuple[int, int, int, int] = (200, 400, 1050, 400)
@@ -15,7 +15,6 @@ STAGE_LIST_SWIPE_RIGHT: tuple[int, int, int, int] = (200, 400, 1050, 400)
 STAGE_DETAIL_TITLE_ROI: tuple[int, int, int, int] = (800, 85, 360, 80)
 STAGE_DETAIL_CLARITY_ROI: tuple[int, int, int, int] = (1020, 15, 220, 50)
 STAGE_ENTER_BTN_ROI: tuple[int, int, int, int] = (860, 535, 370, 80)
-STAGE_ENTER_BTN_FALLBACK: tuple[int, int] = (1055, 573)
 STAGE_AUTO_TOGGLE_POINT: tuple[int, int] = (1098, 666)
 STAGE_AUTO_TEXT_ROI: tuple[int, int, int, int] = (930, 640, 240, 75)
 
@@ -39,7 +38,23 @@ def _clean(text: Any) -> str:
 def _normalize_stage_label(text: Any) -> str:
     cleaned = _clean(text)
     # Strip leading zeros before numbers so '07' and '调查报告7' align uniformly.
-    return re.sub(r"0+(\d+)", r"\1", cleaned)
+    return re.sub(r"(?<!\d)0+(?=\d)", "", cleaned)
+
+
+def _matches_stage_label(label: str, target: str) -> bool:
+    return label == target or (target.isdecimal() and label == f"调查报告{target}")
+
+
+def stage_detail_title(entries: list[dict[str, Any]]) -> str:
+    """Read one unambiguous title from the detail header, including a split report number."""
+    labels = {_normalize_stage_label(e.get("text")) for e in entries if isinstance(e, dict)}
+    labels.discard("")
+    if len(labels) == 2 and "调查报告" in labels:
+        number = next(iter(labels - {"调查报告"}))
+        return f"调查报告{number}" if number.isdecimal() else ""
+    if len(labels) != 1 or "调查报告" in labels:
+        return ""
+    return next(iter(labels))
 
 
 def _entry_box(entry: dict[str, Any]) -> tuple[int, int, int, int] | None:
@@ -72,17 +87,26 @@ def _entry_center(entry: dict[str, Any]) -> tuple[int, int] | None:
     return int(round(x + w / 2.0)), int(round(y + h / 2.0))
 
 
+def find_miniscape_entry(entries: list[dict[str, Any]]) -> tuple[int, int] | None:
+    for entry in entries:
+        if _clean(entry.get("text")) == "进入活动":
+            return _entry_center(entry)
+    return None
+
+
 def find_miniscape_break_button(entries: list[dict[str, Any]]) -> tuple[int, int] | None:
     """Locate '破坏箱庭' button on the Inside the Miniscape activity home screen."""
+    subtitle = None
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         cleaned = _clean(entry.get("text")).upper()
-        if "破坏箱庭" in cleaned or "BREAKTHEMINISCAPE" in cleaned:
-            center = _entry_center(entry)
-            if center is not None:
-                return center
-    return None
+        center = _entry_center(entry)
+        if center and cleaned == "破坏箱庭":
+            return center
+        if center and cleaned == "BREAKTHEMINISCAPE":
+            subtitle = center
+    return subtitle
 
 
 def find_stage_card_point(
@@ -93,8 +117,8 @@ def find_stage_card_point(
     target_norm = _normalize_stage_label(target_stage_name)
     if not target_norm:
         return None
-    num_match = re.search(r"\d+", target_norm)
-    target_num = num_match.group(0) if num_match else ""
+    num_match = re.fullmatch(r"(?:调查报告)?(\d+)", target_norm)
+    target_num = num_match.group(1) if num_match else ""
 
     for entry in entries:
         if not isinstance(entry, dict):
@@ -107,7 +131,7 @@ def find_stage_card_point(
         if cx >= 780 and cy < 220:
             continue
         norm = _normalize_stage_label(entry.get("text"))
-        if target_norm in norm:
+        if _matches_stage_label(norm, target_norm):
             return cx, max(200, cy - 55)
 
     if target_num:
@@ -129,7 +153,7 @@ def find_stage_card_point(
 def has_stage_detail_overlay_entries(entries: list[dict[str, Any]]) -> bool:
     """Return True when the right-side stage detail panel is overlaid on screen."""
     texts = [_clean(e.get("text")) for e in entries if isinstance(e, dict)]
-    markers = ("破坏箱庭", "难度推荐", "奖励预览", "自动战斗", "秒后开始", "开始作战")
+    markers = ("破坏箱庭", "难度推荐", "奖励预览", "自动战斗", "秒后开始", "开始作战", "解锁前置关卡")
     return any(m in t for t in texts for m in markers)
 
 
@@ -172,6 +196,8 @@ def is_stage_list_screen_entries(entries: list[dict[str, Any]]) -> bool:
 
 def find_stage_enter_button_point(enter_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
     """Locate the stage detail entry button ('破坏箱庭' / '开始作战' / '前往作战' / '挑战')."""
+    if any("解锁前置关卡" in _clean(e.get("text")) for e in enter_entries if isinstance(e, dict)):
+        return None
     for entry in enter_entries:
         if not isinstance(entry, dict):
             continue
@@ -192,10 +218,8 @@ def is_stage_detail_open(
     if find_stage_enter_button_point(enter_entries) is None:
         return False
     target_norm = _normalize_stage_label(target_stage_name)
-    if not target_norm:
-        return bool(detail_title_entries)
-    title_norms = [_normalize_stage_label(e.get("text")) for e in detail_title_entries if isinstance(e, dict)]
-    return any(target_norm in t for t in title_norms if t)
+    title = stage_detail_title(detail_title_entries)
+    return bool(title) and (not target_norm or _matches_stage_label(title, target_norm))
 
 
 def parse_stage_clarity(clarity_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
@@ -214,10 +238,31 @@ def parse_stage_clarity(clarity_entries: list[dict[str, Any]]) -> tuple[int, int
     return None
 
 
+def _repeat_lines(entries: list[dict[str, Any]]) -> list[str]:
+    # OCR may split one countdown between "2秒后" and "开始战斗", or
+    # return the two boxes out of order. Keep each row of the switch ROI separate.
+    rows: list[list[tuple[float, float, str]]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        text = _clean(entry.get("text"))
+        x, y = _entry_center(entry) or (0, 0)
+        for row in rows:
+            if abs(y - row[0][1]) <= 12:
+                row.append((x, y, text))
+                break
+        else:
+            rows.append([(x, y, text)])
+    return ["".join(part[2] for part in sorted(row, key=lambda part: part[0])) for row in rows]
+
+
 def has_auto_repeat_toggle_label(auto_text_entries: list[dict[str, Any]]) -> bool:
     """Return True when the native '自动战斗' toggle label is visible on the detail panel."""
-    texts = [_clean(e.get("text")) for e in auto_text_entries if isinstance(e, dict)]
-    return any("自动战斗" in t or "秒后开始" in t for t in texts)
+    return any("自动战斗" in t or "秒后开始" in t for t in _repeat_lines(auto_text_entries))
+
+
+def is_stage_toggle_image(image: Any) -> bool:
+    return isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] >= 3 and image.size > 0
 
 
 def is_stage_auto_repeat_on(
@@ -225,11 +270,9 @@ def is_stage_auto_repeat_on(
     auto_text_entries: list[dict[str, Any]] | None = None,
 ) -> bool:
     """Return True when the stage detail '自动战斗' capsule switch is toggled ON (right/white knob)."""
-    if auto_text_entries:
-        texts = [_clean(e.get("text")) for e in auto_text_entries if isinstance(e, dict)]
-        if any("秒后开始" in t for t in texts):
-            return True
-    if not isinstance(image, np.ndarray) or image.ndim < 2 or image.shape[0] <= 0 or image.shape[1] <= 0:
+    if auto_text_entries and any("秒后开始" in t for t in _repeat_lines(auto_text_entries)):
+        return True
+    if not is_stage_toggle_image(image):
         return False
     h, w = image.shape[:2]
     sx = w / 1280.0

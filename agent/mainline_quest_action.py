@@ -10,6 +10,7 @@ from maa.custom_recognition import CustomRecognition
 from agent.utils.action_helpers import ocr_roi, parse_action_param, swipe_points, tap_point
 from agent.utils.input_guard import check_pc_game_frame, safe_screencap, sleep_with_stop
 from agent.utils.network_guard import exit_on_network_restart
+from maa_resonance.logic.daily_routine import TOP_HOME_POINT, is_top_back_button_visible, is_top_home_button_visible
 from maa_resonance.logic.mainline_quest import (
     CITY_INTERACTIVE_ROI,
     CITY_PAN_SWIPES,
@@ -20,9 +21,11 @@ from maa_resonance.logic.mainline_quest import (
     SCREEN_WIDTH,
     TOP_RIGHT_TASK_PANEL_ROI,
     compute_city_avatar_target,
+    is_agency_menu_without_chapter,
     parse_mainline_task_summary,
     select_best_quest_icon,
     select_lobby_quest_button,
+    select_mainline_chapter,
 )
 
 QUEST_ICON_TEMPLATE = "quest/active_quest_icon.png"
@@ -112,6 +115,37 @@ def _detect_quest_icon(
         image_bgr=image if check_color else None,
         min_score=min_score,
     )
+
+
+@AgentServer.custom_recognition("mainline_chapter_menu")
+class MainlineChapterMenuRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
+        image = argv.image
+        if not _has_game_frame(image):
+            return None
+        icon = _detect_quest_icon(context, image, "MainlineMenuBook", roi=(1080, 180, 170, 530))
+        if icon is None:
+            return None
+        rows = ocr_roi(context, image, "MainlineChapterRows", [760, 235, 360, 470], include_score=True)
+        return select_mainline_chapter(icon["box"], rows)
+
+
+@AgentServer.custom_recognition("mainline_agency_home")
+class MainlineAgencyHomeRecognition(CustomRecognition):
+    """Return to the train for fresh quest guidance, never tap generic 交谈."""
+
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg):
+        image = argv.image
+        if (not _has_game_frame(image) or not is_top_back_button_visible(image)
+                or not is_top_home_button_visible(image)):
+            return None
+        rows = ocr_roi(context, image, "MainlineAgencyRows", [0, 0, 1280, 720], include_score=True)
+        if not is_agency_menu_without_chapter(rows):
+            return None
+        if _detect_quest_icon(context, image, "MainlineAgencyBook", roi=(1080, 180, 170, 530)) is not None:
+            return None
+        x, y = TOP_HOME_POINT
+        return (x - 2, y - 2, 4, 4)
 
 
 def _ocr_roi(context: Context, image: Any, node_name: str, roi: list[int]) -> list[dict[str, Any]]:

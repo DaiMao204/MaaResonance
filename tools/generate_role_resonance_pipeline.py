@@ -63,6 +63,7 @@ def node(
     action_param: dict[str, Any] | None = None,
     next_node: str | list[str] | None = None,
     on_error: str | list[str] | None = None,
+    read_only: bool = False,
     post_delay: int | None = None,
     timeout: int | None = None,
 ) -> dict[str, Any]:
@@ -71,6 +72,9 @@ def node(
         data.update(recognition(recognition_type, recognition_param))
     if action_type is not None:
         data.update(action(action_type, action_param))
+    # Sorting, scrolling and explicit wait nodes still need their own timing.
+    if read_only:
+        data.update(pre_delay=0, post_delay=0)
     if post_delay is not None:
         data["post_delay"] = post_delay
     if timeout is not None:
@@ -98,6 +102,7 @@ def generate_pipeline() -> dict[str, Any]:
         action_param={"target": CREW_WAREHOUSE_ENTRY_TARGET},
         post_delay=600,
         next_node="AccountProfileRoleResonanceWarehouseReady",
+        on_error="StateRecoveryStart",
     )
     pipeline["AccountProfileRoleResonanceStartByOcr"] = node(
         "OCR",
@@ -109,12 +114,14 @@ def generate_pipeline() -> dict[str, Any]:
         action_param={"target": CREW_WAREHOUSE_ENTRY_TARGET},
         post_delay=600,
         next_node="AccountProfileRoleResonanceWarehouseReady",
+        on_error="StateRecoveryStart",
     )
     pipeline["AccountProfileRoleResonanceWarehouseReady"] = node(
         "OCR",
         "Custom",
         recognition_param={"expected": CREW_WAREHOUSE_TEXTS},
         action_param=custom_action("profile_crew_warehouse_ready"),
+        read_only=True,
         next_node="AccountProfileRoleResonanceSortReady001",
         on_error="AccountProfileRoleResonanceConfirmPopup",
     )
@@ -130,6 +137,7 @@ def generate_pipeline() -> dict[str, Any]:
         "Custom",
         recognition_param={"expected": CREW_WAREHOUSE_TEXTS},
         action_param=custom_action("profile_crew_warehouse_ready"),
+        read_only=True,
         next_node="AccountProfileRoleResonanceSortReady001",
     )
 
@@ -182,6 +190,7 @@ def generate_pipeline() -> dict[str, Any]:
                     "role_targets": [],
                 },
             ),
+            read_only=True,
             next_node=next_after_page,
             on_error=next_after_page,
             timeout=10000,
@@ -199,6 +208,7 @@ def generate_pipeline() -> dict[str, Any]:
                         "max_pages": CREW_SCAN_PAGE_COUNT,
                     },
                 ),
+                read_only=True,
                 next_node=scroll_node,
                 on_error="AccountProfileRoleResonanceComplete",
             )
@@ -218,12 +228,14 @@ def generate_pipeline() -> dict[str, Any]:
         "DirectHit",
         "Custom",
         action_param=custom_action("profile_role_resonance_complete", {"role_targets": []}),
-        next_node="AccountProfileRoleResonanceReturnHome",
+        read_only=True,
+        next_node=["AccountProfileRoleResonanceMainMapReady", "AccountProfileRoleResonanceReturnHome"],
     )
     pipeline["AccountProfileRoleResonanceReturnHome"] = node(
         "TemplateMatch",
         "Click",
         recognition_param={"template": "go_home.png", "roi": [154, 9, 89, 58], "threshold": 0.90},
+        timeout=2000,
         post_delay=300,
         next_node="AccountProfileRoleResonanceMainMapReady",
         on_error="AccountProfileRoleResonanceDone",
@@ -232,17 +244,19 @@ def generate_pipeline() -> dict[str, Any]:
         "TemplateMatch",
         "DoNothing",
         recognition_param={"template": "main_map.png", "threshold": 0.88},
+        timeout=1000,
+        read_only=True,
         next_node="AccountProfileRoleResonanceDone",
         on_error="AccountProfileRoleResonanceDone",
     )
-    pipeline["AccountProfileRoleResonanceDone"] = node("DirectHit", "DoNothing")
+    pipeline["AccountProfileRoleResonanceDone"] = node("DirectHit", "DoNothing", read_only=True)
     return pipeline
 
 
 def main() -> None:
     pipeline = generate_pipeline()
     PIPELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    PIPELINE_PATH.write_text(json.dumps(pipeline, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
+    PIPELINE_PATH.write_text(json.dumps(pipeline, ensure_ascii=False, indent=4) + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {PIPELINE_PATH} ({len(pipeline)} nodes)")
 
 

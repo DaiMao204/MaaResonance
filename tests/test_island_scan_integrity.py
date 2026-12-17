@@ -103,10 +103,146 @@ class IslandObservations(unittest.TestCase):
         for text in ("确认投资?", "消耗12000铁盟币", "消耗120000桦石", "消耗120000铁盟币并使用5桦石"):
             self.assertIsNone(island_invest_confirm_point([entry(text), button], 120_000))
         self.assertEqual(island_invest_confirm_point([entry("消耗120,000铁盟币"), button], 120_000), (850, 520))
+        for text in ("消耗12,0000铁盟币", "铁盟币：120，00", "消耗12.0.0K铁盟币"):
+            self.assertIsNone(island_invest_confirm_point([entry(text), button], 120_000))
+        self.assertEqual(island_invest_confirm_point([entry("铁盟币：120，000"), button], 120_000), (850, 520))
+
+    def test_payments_distinguish_punctuation_from_conflicting_prices(self):
+        button = entry("确定", 850, 520)
+        for text in ("消耗120000铁盟币，确认投资吗？", "确认投资，120,000铁盟币",
+                     "确定投资，120，000铁盟币。", "消耗铁盟币：120,000，是否继续？"):
+            with self.subTest(text=text):
+                self.assertEqual(island_invest_confirm_point([entry(text), button], 120_000), (850, 520))
+        quote = entry("消耗120,000铁盟币", 550, 320)
+        conflict = dict(entry("投资600000铁盟币", 710, 395), score=.10)
+        self.assertIsNone(island_invest_confirm_point([quote, conflict, button], 120_000))
+        self.assertIsNone(island_invest_confirm_point([conflict, button], 600_000))
+        self.assertEqual(island_invest_confirm_point([quote, dict(quote, score=.1), button], 120_000), (850, 520))
+        for fragments in (("消耗6", "120000铁盟币"), ("铁盟币：120000", ",000"),
+                          ("消耗60", "0000铁盟", "币"), ("消耗6O120000铁盟币",)):
+            self.assertIsNone(island_invest_confirm_point([*(entry(s) for s in fragments), button], 120_000))
+
+    def test_low_scores_and_conflicting_operating_metrics(self):
+        for text, x, field in (("500", 990, "ticket_price"), ("2%", 760, "share_ratio_pct"),
+                               ("5%", 1180, "tax_rate_pct")):
+            with self.subTest(field=field):
+                metric = entry(text, x, 230)
+                self.assertNotIn(field, parse_island_ops_overview([], [dict(metric, score=.1)], []))
+                self.assertIn(field, parse_island_ops_overview([], [dict(metric, score=.99)], []))
+                conflict = dict(entry("2,000" if x == 990 else "35%", x, 230), score=.1)
+                self.assertNotIn(field, parse_island_ops_overview([], [metric, conflict], []))
+
+    def test_split_ticket_price_never_authorizes_investment_from_the_suffix(self):
+        for left, right, expected in (("2,", "500", 2500), ("2，", "000", 2000), ("1", "，500", 1500)):
+            for score in (.98, .1, None):
+                with self.subTest(left=left, right=right, score=score):
+                    ticket = [entry(right, 999, 230), dict(entry(left, 965, 231), score=score)]
+                    ops = parse_island_ops_overview([], ticket, [])
+                    self.assertEqual(ops.get("ticket_price"), expected if score == .98 else None)
+
+    def test_interleaved_ocr_cannot_hide_a_conflicting_price_on_another_row(self):
+        low = dict(entry("消耗600000", 600, 320), score=.1)
+        good = entry("投资120000铁盟币", 710, 395)
+        currency = entry("铁盟币", 660, 319)
+        for fragments in ([low, good, currency], [currency, good, low]):
+            self.assertIsNone(island_invest_confirm_point([*fragments, entry("确认", 850, 530)], 120_000))
+        card = parse_island_invest_cards([
+            dict(entry("投资600000", 1100, 395), score=.1),
+            entry("获得20票价奖励", 1150, 432), entry("铁盟币", 1160, 395), entry("120000", 1162, 649),
+        ])[0]
+        self.assertIsNone(card["tap_point"])
+        self.assertEqual(card["cost_coins"], 0)
+
+    def test_fullwidth_grouping_survives_accounting(self):
+        for separator in (",", "，"):
+            value = f"120{separator}000"
+            self.assertEqual(parse_island_main_hud([], [], [], ticket_entries=[
+                entry("资材券：" + value)])["material_tickets"], 120_000)
+            self.assertEqual(parse_island_main_hud([], [entry("今日收益" + value)], [])["today_revenue_coins"], 120_000)
+            for text in ("当前收益" + value, "税后分成）" + value, "当前收益：" + value):
+                self.assertEqual(parse_island_ops_overview([], [], [entry(text)])["pending_revenue_coins"], 120_000)
+        self.assertNotIn("pending_revenue_coins", parse_island_ops_overview([], [], [entry("当前收益120，00")]))
+
+    def test_expansion_never_uses_a_partial_or_conflicting_quote(self):
+        header = [entry("海岛扩建"), entry("是否确认解锁02号岛?"), entry("需求：海岛LV6")]
+        buttons = [entry("确认", 960, 545)]
+        for text in ("15.2M/600K", "15.2M/600,000", "15,200,000/600,000", "15，200，000/600，000"):
+            modal = parse_island_expand_modal(header + [entry(text, 510), entry("70,000/6,000", 770)], buttons)
+            self.assertEqual((modal["have_coins"], modal["cost_coins"]), (15_200_000, 600_000), text)
+            self.assertEqual((modal["have_tickets"], modal["cost_tickets"]), (70_000, 6000), text)
+            self.assertFalse(evaluate_island_expand_safe(
+                modal, current_level=14, live_coins=None, live_tickets=None, reserve_coins=15_000_000,
+            )[0], text)
+        for quotes in ([entry("16M/600,00", 510)], [entry("16M/600.0.0", 510)], [entry("16M/60O,000", 510)],
+                       [entry("16M/600K", 510), entry("16M/600", 510)], [entry("16M/600,000/100", 510)]):
+            modal = parse_island_expand_modal(header + quotes + [entry("70K/6K", 770)], buttons)
+            self.assertFalse(evaluate_island_expand_safe(
+                modal, current_level=14, live_coins=None, live_tickets=None, reserve_coins=15_000_000,
+            )[0], quotes)
 
 
 @unittest.skipIf(action is None, "requires MaaFramework")
 class IslandActionIntegrity(unittest.TestCase):
+    def test_investment_requires_trusted_ocr_before_click_and_on_each_receipt(self):
+        from maa.define import OCRResult, Rect
+
+        def replay(bad_node, score, extra=()):
+            def recognize(name, frame, overrides):
+                def row(txt, x, y):
+                    confidence = score if name == bad_node and not extra else .98
+                    return OCRResult(Rect(x - 10, y - 10, 20, 20), confidence, txt)
+
+                if "Cards" in name:
+                    rows = [row("投资120,000铁盟币 获得20票价奖励", 1152, 395), row("120，000", 1162, 649)]
+                elif name.startswith("InvConf"):
+                    rows = [row("消耗120,000铁盟币", 530, 340), row("确定", 850, 520)]
+                else:
+                    values = {
+                        "OpsMetrics": "500", "InvRem": "剩余投资次数2", "InvCoins": "20,000,000",
+                        "InvAfterCoins0": "19,880,000", "InvAfterRem0": "剩余投资次数1",
+                        "InvAfterCoins1": "19,760,000", "InvAfterRem1": "剩余投资次数0",
+                    }
+                    rows = [row(values[name], 990, 230)] if name in values else []
+                if extra and name == bad_node:
+                    rows.extend(OCRResult(Rect(x - 10, y - 10, 20, 20), score, t) for t, x, y in extra)
+                # Real recognition details may retain rejected candidates in all_results.
+                filtered = [e for e in rows if (e.score or 0) >= 0.5]
+                return SimpleNamespace(all_results=rows, filtered_results=filtered, hit=bool(filtered),
+                                       best_result=filtered[0] if filtered else None)
+
+            state = action._IslandExecState()
+            with (
+                patch.object(action, "is_stopping", return_value=False),
+                patch.object(action, "safe_screencap", return_value=object()),
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "poll_screen", return_value=(object(), True, False)),
+                patch.object(action, "_ensure_on_island_main", return_value=True),
+                patch.object(action, "dismiss_reward_popup_if_present"),
+                patch.object(action, "tap_point", return_value=True) as tap,
+            ):
+                action._scan_and_maybe_claim_ops(SimpleNamespace(run_recognition=recognize), "",
+                    claim_revenue=False, auto_invest=True, reserve_coins=15_000_000, state=state)
+                calls = [c.args[1] for c in tap.call_args_list]
+                return (sum(n.startswith("ExecInv") for n in calls),
+                        sum(n.startswith("InvConfirm") for n in calls), state.invest_spent_coins)
+
+        self.assertEqual(replay(None, .98), (2, 2, 240_000))
+        for node, x, expected in (("InvCards", 1152, (0, 0, 0)), ("InvConf0", 630, (1, 0, 0))):
+            for extra in ((("投资600000铁盟币", x, 396),), (("石", x + 30, 442), ("另需5桦", x, 440))):
+                for score in (.1, .98):
+                    with self.subTest(node=node, extra=extra, score=score):
+                        self.assertEqual(replay(node, score, extra), expected)
+        self.assertEqual(replay("InvCards", .1, (("600000", 1152, 650),)), (0, 0, 0))
+        for node, expected in (
+            ("OpsMetrics", (0, 0, 0)),
+            ("InvCoins", (0, 0, 0)), ("InvCards", (0, 0, 0)), ("InvRem", (0, 0, 0)),
+            ("InvConf0", (1, 0, 0)), ("InvAfterCoins0", (1, 1, 0)),
+            ("InvAfterRem0", (1, 1, 0)), ("InvAfterCards0", (1, 1, 120_000)),
+        ):
+            for score in (.1, None):
+                with self.subTest(node=node, score=score):
+                    self.assertEqual(replay(node, score), expected)
+
     def test_live_maa_ocr_results_keep_optional_confidence_for_battle_cost(self):
         from maa.define import OCRResult, Rect
         from maa_resonance.logic.planning.island_scanner import is_free_island_formation_entries
@@ -197,18 +333,24 @@ class IslandActionIntegrity(unittest.TestCase):
         self.assertFalse(resolve_island_runtime_config(action._resolve_plan_params(context, argv)).enabled_modules)
 
     def test_public_entry_returns_failure_without_loading_an_account(self):
-        for started_on_island in (True, False):
+        for started_on_island, result in (
+            (True, (False, "unknown", {}, "drawer_uid_unreadable")),
+            (False, (False, "unknown", {}, "drawer_uid_unreadable")),
+            (True, (True, "12O456789", {}, "ok")),
+        ):
             with (
-                self.subTest(started_on_island=started_on_island),
+                self.subTest(started_on_island=started_on_island, result=result),
                 patch.object(action, "_resolve_plan_params", return_value={"exec_mode": "plan_only"}),
                 patch.object(action, "safe_screencap", return_value=object()),
                 patch.object(action, "_is_on_island_main", return_value=started_on_island),
-                patch.object(action, "_navigate_lobby_to_island", return_value=(False, "unknown", {}, "drawer_uid_unreadable")) as nav,
+                patch.object(action, "_navigate_lobby_to_island", return_value=result) as nav,
+                patch.object(action, "_return_to_lobby_from_island") as finish,
                 patch.object(action, "load_merged_module_snapshot") as load,
                 patch.object(action, "save_account_snapshot_sections") as save,
             ):
                 self.assertFalse(action.IslandPlanScanAction().run(None, None).success)
                 nav.assert_called_once()
+                finish.assert_not_called()
                 load.assert_not_called()
                 save.assert_not_called()
         pipeline = Path(__file__).resolve().parents[1] / "assets/resource/base/pipeline/daily/island_plan.json"
@@ -252,7 +394,9 @@ class IslandActionIntegrity(unittest.TestCase):
                 scope.enter_context(patch.object(action, name, return_value=value))
             expand = scope.enter_context(patch.object(action, "_scan_and_maybe_expand_island",
                                                        return_value={"unlocked_islands": 4}))
+            finish = scope.enter_context(patch.object(action, "_return_to_lobby_from_island", return_value=True))
             self.assertTrue(action.IslandPlanScanAction().run(None, None).success)
+            finish.assert_called_once_with(None, "IslandPlanFinishLobby")
             self.assertIsNone(expand.call_args.kwargs["live_coins"])
             self.assertIsNone(expand.call_args.kwargs["live_tickets"])
             self.assertFalse(expand.call_args.kwargs["allow_execute"])
@@ -286,13 +430,18 @@ class IslandActionIntegrity(unittest.TestCase):
                  entry("70K/6K", 770, 350), entry("需求：海岛LV6")]
         buttons = [entry("取消", 320, 545), entry("确认", 960, 545)]
         for after_frame, after_tickets, expected in ((None, [], 0), (frame, [], 0),
-                (frame, [entry("70000")], 0), (frame, [entry("64000")], 1)):
-            def observe(_, image, name, roi):
+                (frame, [entry("70000")], 0), (frame, [entry("64000")], 1),
+                (frame, [entry("64,000")], 1), (frame, [entry("64，000")], 1),
+                (frame, [entry("，000", 924, 74), entry("64", 878, 75)], 1),
+                (frame, [entry("64,", 878, 74), entry("000", 924, 74)], 1),
+                (frame, [entry("64", 878, 74), entry("000", 924, 74)], 0),
+                (frame, [entry("64，00")], 0)):
+            def observe(_, image, name, roi, *, include_score=False):
                 if name.endswith("ExpModal"):
-                    return modal
+                    return [dict(e, score=.98) for e in modal]
                 if name.endswith("ExpBtns"):
-                    return buttons
-                return after_tickets if name.endswith("ExpAfterTickets") else []
+                    return [dict(e, score=.98) for e in buttons]
+                return [dict(e, score=.98) for e in after_tickets] if name.endswith("ExpAfterTickets") else []
 
             state = action._IslandExecState()
             with (
@@ -311,6 +460,38 @@ class IslandActionIntegrity(unittest.TestCase):
                 self.assertEqual(state.islands_expanded, expected)
                 self.assertEqual(state.expand_spent_coins, 600_000 * expected)
                 self.assertEqual(state.expand_spent_tickets, 6000 * expected)
+
+    def test_expansion_cancel_on_low_reserve_or_weak_quote(self):
+        for value, score, authorized, fragment in (
+            ("15.2M/600,000", .98, False, ""), ("15.2M/600，000", .98, False, ""),
+            ("16M/600,00", .98, False, ""), ("16M/600K", .1, False, ""),
+            ("16M/600K", None, False, ""), ("16M/600，000", .98, True, ""),
+            ("15.2M/600", .98, False, ",000"), ("15.2M/600", .98, False, "，000"),
+            ("15.2M/600", .98, False, "K"), ("15.2M/60", .98, False, "0000"),
+        ):
+            def read(_, image, name, roi, *, include_score=False):
+                if name == "ExpModal":
+                    return [entry("海岛扩建"), entry("是否确认解锁02号岛?"), entry("需求：海岛LV6"),
+                            dict(entry(value, 510, 350), score=score), dict(entry("70K/6K", 770, 350), score=.98),
+                            dict(entry(fragment, 599, 352), score=.1)]
+                if name == "ExpBtns":
+                    return [dict(entry("确认", 960, 545), score=.98)]
+                return []
+
+            with (
+                self.subTest(value=value, score=score, fragment=fragment),
+                patch.object(action, "poll_screen", return_value=(object(), True, False)),
+                patch.object(action, "safe_screencap", return_value=None),
+                patch.object(action, "_ensure_on_island_main", return_value=True),
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "dismiss_reward_popup_if_present"),
+                patch.object(action, "tap_point", return_value=True) as tap,
+                patch.object(action, "ocr_roi", side_effect=read),
+            ):
+                action._scan_and_maybe_expand_island(None, "", allow_execute=True, current_level=14,
+                    live_coins=None, live_tickets=70_000, reserve_coins=15_000_000, state=action._IslandExecState())
+                self.assertEqual([c.args[1] for c in tap.call_args_list],
+                                 ["OpenExp", "ExpConfirm" if authorized else "ExpGuardCancel"])
 
     def test_unknown_screen_sends_no_back_but_known_subpages_can_return(self):
         for visible, should_return in (({}, False), ({"Trash": "海岛垃圾产出总览"}, True),
@@ -349,11 +530,22 @@ class IslandActionIntegrity(unittest.TestCase):
             tap.assert_not_called()
 
     def test_claim_requires_an_observed_decrease(self):
-        for after, expected in (([], 0), ([entry("当前收益1000000")], 0), ([entry("当前收益0")], 1_000_000)):
-            def observe(_, frame, name, roi):
+        for after, expected in (([], 0), ([entry("当前收益1000000")], 0), ([entry("当前收益0")], 1_000_000),
+                                ([entry("当前收益120，000")], 880_000),
+                                ([entry("，000", 1028, 650), entry("当前收益120", 940, 650)], 880_000),
+                                ([entry("当前收益120", 940, 650), dict(entry("，000", 1028, 650), score=.1)], 0),
+                                ([entry("当前收益120，")], 0),
+                                ([dict(entry("当前收益0"), score=.1)], 0),
+                                ([dict(entry("当前收益0"), score=None)], 0),
+                                ([entry("当前收益0"), dict(entry("当前收益150"), score=.1)], 0)):
+            def observe(_, frame, name, roi, *, include_score=False):
                 if "OpsFooter" in name:
-                    return [entry("当前收益1000000")]
-                return after if "OpsAfterFoot" in name else []
+                    self.assertTrue(include_score)
+                    return [dict(entry("当前收益1,000,000"), score=.98)]
+                if "OpsAfterFoot" in name:
+                    self.assertTrue(include_score)
+                    return [{"score": .98, **e} for e in after]
+                return []
 
             state = action._IslandExecState()
             with (
@@ -382,7 +574,8 @@ class IslandActionIntegrity(unittest.TestCase):
                 patch.object(action, "sleep_with_stop", return_value=True),
                 patch.object(action, "dismiss_reward_popup_if_present"),
                 patch.object(action, "tap_point", return_value=True) as tap,
-                patch.object(action, "ocr_roi", side_effect=lambda c, f, n, r: modal if "InvConf" in n else []),
+                patch.object(action, "ocr_roi", side_effect=lambda c, f, n, r, **kw:
+                             [dict(e, score=.98) for e in modal] if "InvConf" in n else []),
             ):
                 action._maybe_exec_island_invest(None, "T", ops_data={"ticket_price": 500},
                     invest_data={"invest_remaining": 1, "invested_total": 0, "cards": [card], "live_coins": 20_000_000},

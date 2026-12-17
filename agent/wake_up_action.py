@@ -54,6 +54,16 @@ def _is_adb_controller(context: Context) -> bool:
     return "adb" in cls_name
 
 
+def _clear_lobby(entries: list[dict[str, Any]]) -> bool:
+    """A lobby label can still show through a login reward or a modal."""
+    # The normal train durability display can contain a bare percentage.
+    if is_android_launcher(entries) or is_loading_screen(entries, include_progress=False):
+        return False
+    return choose_wake_up_action(
+        entries, auto_confirm_small_update=False, allow_subpage_back=False, allow_blind_dismiss=False,
+    )["action"] == "wait"
+
+
 def run_wake_up_to_lobby(
     context: Context,
     *,
@@ -78,11 +88,8 @@ def run_wake_up_to_lobby(
         if img is None:
             return False
 
-    if is_lobby(context, f"{prefix}InitLobby", img):
-        print("[WakeUp] 当前已在列车大厅，直接进入后续日常。", flush=True)
-        return True
-
-    if _is_adb_controller(context) and auto_launch_adb:
+    initial_lobby = is_lobby(context, f"{prefix}InitLobby", img)
+    if not initial_lobby and _is_adb_controller(context) and auto_launch_adb:
         full_entries = ocr_roi(context, img, f"{prefix}InitFull", [0, 0, 1280, 720])
         if not is_game_screen_entries(full_entries):
             print("[WakeUp] 检测到 ADB 未处于游戏画面，尝试拉起《雷索纳斯》...", flush=True)
@@ -115,12 +122,17 @@ def run_wake_up_to_lobby(
                 return False
             continue
 
-        if is_lobby(context, f"{prefix}L{step}", img):
+        lobby_visible = is_lobby(context, f"{prefix}L{step}", img)
+        full_entries = ocr_roi(context, img, f"{prefix}Full{step}", [0, 0, 1280, 720])
+        if lobby_visible and _clear_lobby(full_entries):
             # Wait briefly once to catch delayed login/monthly-card overlays right after entering lobby.
             if not sleep_with_stop(context, 1.2):
                 return False
             verify_img = safe_screencap(context)
-            if verify_img is not None and is_lobby(context, f"{prefix}LVerify{step}", verify_img):
+            if (verify_img is not None
+                    and is_lobby(context, f"{prefix}LVerify{step}", verify_img)
+                    and not is_drawer(context, f"{prefix}DVerify{step}", verify_img)[0]
+                    and _clear_lobby(ocr_roi(context, verify_img, f"{prefix}VerifyFull{step}", [0, 0, 1280, 720]))):
                 print("[WakeUp] 已稳定停在列车大厅。", flush=True)
                 return True
             unknown_streak = 0
@@ -130,7 +142,6 @@ def run_wake_up_to_lobby(
             last_action = None
             continue
 
-        full_entries = ocr_roi(context, img, f"{prefix}Full{step}", [0, 0, 1280, 720])
         if is_android_launcher(full_entries):
             print("[WakeUp] 仍在安卓桌面，停止唤醒。", flush=True)
             return False
@@ -155,6 +166,9 @@ def run_wake_up_to_lobby(
         if action == "stop_auth":
             print("[WakeUp] 检测到账号登录/验证码/实名界面，已安全停止等待人工处理。", flush=True)
             return False
+        if action == "stop_download_failed":
+            print("[WakeUp] 游戏资源下载失败，已停止。请检查网络、存储空间和游戏目录写入权限。", flush=True)
+            return False
         if action == "stop_unknown_download":
             print("[WakeUp] 无法确认资源更新包大小，请手动检查后继续。", flush=True)
             return False
@@ -172,13 +186,9 @@ def run_wake_up_to_lobby(
                 nav_streak = 0
             else:
                 unknown_streak += 1
-            if not allow_blind_dismiss and unknown_streak >= 4 and return_to_lobby(
-                context,
-                f"{prefix}TryBack{step}",
-                max_steps=2,
-                dismiss_point=WAKEUP_POPUP_SAFE_POINT,
-            ):
-                return True
+            if not allow_blind_dismiss and unknown_streak >= 4:
+                print("[WakeUp] 连续无法识别当前页面，已关闭陌生弹窗处理，停止等待人工确认。", flush=True)
+                return False
             if not sleep_with_stop(context, 2.0):
                 return False
             continue
@@ -189,6 +199,9 @@ def run_wake_up_to_lobby(
             blind_attempts += 1
             nav_streak = 0
         elif action in ("dismiss_popup", "dismiss_news"):
+            if lobby_visible and dismiss_streak >= 4:
+                print("[WakeUp] 大厅仍有遮罩，停止重复点击。", flush=True)
+                return False
             dismiss_streak += 1
             blind_attempts = 0
             nav_streak = 0
@@ -227,7 +240,9 @@ def run_wake_up_to_lobby(
                 max_steps=2,
                 dismiss_point=WAKEUP_POPUP_SAFE_POINT,
             ):
-                return True
+                # The fallback only checks lobby markings. Verify the next frame here.
+                unknown_streak = 0
+                dismiss_streak = 0
 
     print("[WakeUp] 超时未能确认到达列车大厅。", flush=True)
     return False

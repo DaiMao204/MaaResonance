@@ -77,12 +77,13 @@ class TradeRuntimeFixTest(unittest.TestCase):
         self.assertFalse(trade._manual_two_city_product_scan_buy_lot_plausible(6, 65))
 
     def test_haggle_book_popup_respects_confirm_switch(self) -> None:
+        texts = ["是否使用再交涉请求书重新议价?", "2/1", "确认"]
         with ExitStack() as stack:
             ocr = stack.enter_context(
                 patch.object(
                     trade,
                     "_manual_two_city_ocr_entries",
-                    return_value=(True, [], ["是否使用再交涉请求书重新议价?", "2/1", "确认"]),
+                    return_value=(True, [{"text": t} for t in texts], texts),
                 )
             )
             confirm = stack.enter_context(patch.object(trade, "_manual_two_city_click_ocr_text"))
@@ -102,12 +103,13 @@ class TradeRuntimeFixTest(unittest.TestCase):
         ocr.assert_called_once()
 
     def test_haggle_book_popup_stops_when_inventory_is_empty(self) -> None:
+        texts = ["是否使用再交涉请求书重新议价?", "0/1", "确认"]
         with ExitStack() as stack:
             stack.enter_context(
                 patch.object(
                     trade,
                     "_manual_two_city_ocr_entries",
-                    return_value=(True, [], ["是否使用再交涉请求书重新议价?", "0/1", "确认"]),
+                    return_value=(True, [{"text": t} for t in texts], texts),
                 )
             )
             confirm = stack.enter_context(patch.object(trade, "_manual_two_city_click_ocr_text"))
@@ -1278,7 +1280,7 @@ class TradeRuntimeFixTest(unittest.TestCase):
                     verified = state["buy_selection_verified_cargo_load"]
                     self.assertEqual((verified["used"], verified["capacity"]), (114, 950))
             ocr.return_value = (False, [], [])
-            self.assertTrue(verify.run(None, None))
+            self.assertFalse(verify.run(None, None))
 
     def test_select_buy_goods_handles_plus_misread_slash_and_capacity_mismatch_guard(self) -> None:
         leg = {

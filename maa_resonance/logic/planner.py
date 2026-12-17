@@ -54,6 +54,8 @@ CITY_NAME_ALIASES = {
     "\u4e03\u53f7\u81ea\u7531\u6e2f": "7\u53f7\u81ea\u7531\u6e2f",
 }
 WULINYUAN_CITY_NAME = "武林源"
+PRODUCT_SCAN_BUY_LOT_TRUST_RATIO = 3.0
+PRODUCT_SCAN_BUY_LOT_MIN_TRUST_RATIO = 0.5
 # Global safety switch. Task configuration can still disable 武林源 per run.
 WULINYUAN_TRADE_ENABLED = True
 WULINYUAN_CURRENCY_NAME = "交子"
@@ -116,6 +118,7 @@ class RoutePlanOptions:
     product_buy_lot_by_city: dict[str, dict[str, int]] | None = None
     use_default_product_unlock_status: bool = False
     use_columba_onegraph: bool = True
+    verified_buy_lot_cities: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -461,11 +464,15 @@ def fetch_market_data(
     return market
 
 
+class TradeMarketUnavailable(RuntimeError):
+    """No usable feed or cache. This says nothing about the margin of a loaded cart."""
+
+
 def load_trade_market_data() -> MarketData:
     try:
         return fetch_market_data(TRADE_MARKET_API_URL, refresh_cache=True)
     except (requests.RequestException, ValueError, TypeError, OverflowError, AttributeError) as exc:
-        raise RuntimeError(f"国服行情获取失败，且没有可用的行情缓存：{exc}") from exc
+        raise TradeMarketUnavailable(f"国服行情获取失败，且没有可用的行情缓存：{exc}") from exc
 
 
 def load_market_data_file(path: str | Path) -> MarketData:
@@ -765,6 +772,27 @@ def get_observed_product_buy_lot(options: RoutePlanOptions, city: str, product_n
     return lot if lot > 0 else None
 
 
+def product_buy_lot_trusted(observed: int, expected: int | None) -> bool:
+    if observed <= 0:
+        return False
+    if not expected or expected <= 0:
+        return True
+    return (
+        math.floor(expected * PRODUCT_SCAN_BUY_LOT_MIN_TRUST_RATIO) < observed
+        <= math.ceil(expected * PRODUCT_SCAN_BUY_LOT_TRUST_RATIO)
+    )
+
+
+def effective_product_buy_lot(
+    options: RoutePlanOptions, city: str, calculated: int | None, observed: int | None,
+) -> int | None:
+    """Use a complete exchange scan in either direction, never a partial cart delta."""
+    if not observed or normalize_city_name(city) not in options.verified_buy_lot_cities:
+        return calculated
+    # Apply the same plausibility bounds as the scanner to stored observations.
+    return observed if product_buy_lot_trusted(observed, calculated) else calculated
+
+
 def get_prestige_buy_more_percent(prestige: dict[str, Any], city: str) -> float:
     if normalize_city_name(city) == WULINYUAN_CITY_NAME:
         return 0.0
@@ -985,6 +1013,8 @@ def calculate_columba_price_items(
     to_city: str,
     options: RoutePlanOptions,
     bargain: BargainProfile,
+    *,
+    include_unprofitable: bool = False,
 ) -> list[dict[str, Any]]:
     roles = get_trade_roles(trade_data, options)
     events_config = get_events_config(trade_data, options)
@@ -1048,18 +1078,19 @@ def calculate_columba_price_items(
             # 游戏内成交价按整数展示与结算；这也和 columba-bot 的旧普通路径、
             # 特殊货币路径一致。当前 bot OneGraph 普通路径未取整，视为待对齐差异。
             single_profit = rounded_sell_price - rounded_buy_price
-            single_profit -= single_profit * sell_tax_rate
+            # Cart repricing also sees losses. A negative spread earns no tax credit.
+            single_profit -= max(0, single_profit) * sell_tax_rate
             single_profit -= rounded_buy_price * buy_tax_rate
             single_profit = js_round(single_profit)
-        if single_profit < options.min_profit:
+        if not include_unprofitable and single_profit < options.min_profit:
             continue
 
         calculated_buy_lot = calculate_product_buy_lot(trade_data, product, from_city, options)
         if calculated_buy_lot is None:
             continue
         observed_buy_lot = get_observed_product_buy_lot(options, from_city, product_name)
-        buy_lot = max(calculated_buy_lot, observed_buy_lot) if observed_buy_lot is not None else calculated_buy_lot
-        if buy_lot <= 0:
+        buy_lot = effective_product_buy_lot(options, from_city, calculated_buy_lot, observed_buy_lot)
+        if not buy_lot or buy_lot <= 0:
             continue
 
         items.append(
@@ -1071,6 +1102,12 @@ def calculate_columba_price_items(
                 "single_income": single_income,
                 "single_profit": single_profit,
                 "buy_lot": buy_lot,
+                "calculated_buy_lot": calculated_buy_lot,
+                "observed_buy_lot": observed_buy_lot,
+                "base_price": static_buy_price,
+                "buy_tax_rate": buy_tax_rate,
+                "sell_tax_rate": sell_tax_rate,
+                "special_currency_pair": special_currency_pair,
             }
         )
     return sorted(items, key=lambda item: item["single_profit"], reverse=True)
@@ -1097,7 +1134,10 @@ def calculate_columba_combinations(
     candidates = [
         RouteModel.PurchaseCandidate(
             name=item["name"], base_lot=item["buy_lot"], single_profit=item["single_profit"],
+            calculated_buy_lot=item.get("calculated_buy_lot"), observed_buy_lot=item.get("observed_buy_lot"),
             buy_price=js_round(item["buy_price"]), sell_price=js_round(item["sell_price"]),
+            base_price=item["base_price"], buy_tax_rate=item["buy_tax_rate"],
+            sell_tax_rate=item["sell_tax_rate"], special_currency_pair=item["special_currency_pair"],
         )
         for item in price_items
     ]

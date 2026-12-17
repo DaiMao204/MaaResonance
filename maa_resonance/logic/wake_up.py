@@ -52,6 +52,11 @@ def _download_prompt(entries: list[dict[str, Any]]) -> str | None:
     return text[match.end():].upper().replace("，", ",") if match else None
 
 
+def _download_failed(entries: list[dict[str, Any]]) -> bool:
+    text = "".join(_clean(e.get("text")) for e in entries if isinstance(e, dict))
+    return "下载失败" in text and ("重试" in text or "存储空间" in text)
+
+
 def parse_resource_download_mb(entries: list[dict[str, Any]]) -> float | None:
     """Read the complete size. An unreadable prompt is never a zero-byte update."""
     prompt = _download_prompt(entries)
@@ -95,7 +100,7 @@ def is_title_start_screen(entries: list[dict[str, Any]]) -> bool:
     )
 
 
-def is_loading_screen(entries: list[dict[str, Any]]) -> bool:
+def is_loading_screen(entries: list[dict[str, Any]], *, include_progress: bool = True) -> bool:
     """Return True when a loading progress bar or percentage overlay is active."""
     texts = [_clean(e.get("text")) for e in entries if isinstance(e, dict)]
     if any(
@@ -104,7 +109,37 @@ def is_loading_screen(entries: list[dict[str, Any]]) -> bool:
         for kw in ("正在加载", "正在检查", "正在检测", "正在连接", "正在进入", "资源解压", "请稍作等待", "请稍候", "形态场")
     ):
         return True
-    return any(re.fullmatch(r"\d{1,3}(?:\.\d+)?%", t) for t in texts)
+    return include_progress and any(re.fullmatch(r"\d{1,3}(?:\.\d+)?%", t) for t in texts)
+
+
+def _popup_lines(entries: list[dict[str, Any]]) -> list[str]:
+    """Join adjacent fragments of one dismissal prompt, never distant HUD labels."""
+    lines: list[list[tuple[int, int, str]]] = []
+    for e in entries:
+        center = _entry_center(e)
+        if center is None:
+            continue
+        x, y = center
+        for line in lines:
+            if abs(y - line[0][1]) <= 12:
+                line.append((x, y, _clean(e.get("text"))))
+                break
+        else:
+            lines.append([(x, y, _clean(e.get("text")))])
+    joined = []
+    for line in lines:
+        if len(line) < 2:
+            continue
+        ordered = sorted(line)
+        previous_x, _, previous_text = ordered[0]
+        joined.append(previous_text)
+        for x, _, text in ordered[1:]:
+            if x - previous_x > 36 + 16 * (len(previous_text) + len(text)):
+                joined.append(text)
+            else:
+                joined[-1] += text
+            previous_x, previous_text = x, text
+    return joined
 
 
 def is_android_launcher(entries: list[dict[str, Any]]) -> bool:
@@ -134,7 +169,7 @@ def is_game_screen_entries(entries: list[dict[str, Any]]) -> bool:
         "作战终端",
         "RESONANCESOLSTICE",
     )
-    return any(m in t for t in texts for m in game_markers) or is_loading_screen(entries)
+    return any(m in t for t in texts for m in game_markers) or is_loading_screen(entries) or _download_failed(entries)
 
 
 def is_subpage_screen(entries: list[dict[str, Any]]) -> bool:
@@ -184,6 +219,9 @@ def choose_wake_up_action(
     if is_login_auth_blocker(full_entries):
         return {"action": "stop_auth", "point": None}
 
+    if _download_failed(full_entries):
+        return {"action": "stop_download_failed", "point": None}
+
     dl_mb = parse_resource_download_mb(full_entries)
     if dl_mb is None and _download_prompt(full_entries) is not None:
         return {"action": "stop_unknown_download", "point": None}
@@ -213,6 +251,7 @@ def choose_wake_up_action(
         return {"action": "tap_title", "point": WAKEUP_TITLE_TAP_POINT}
 
     texts = [_clean(e.get("text")) for e in full_entries if isinstance(e, dict)]
+    texts.extend(_popup_lines(full_entries))
     if any(
         kw in t
         for t in texts

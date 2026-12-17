@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from maa_resonance.logic.consumption_ocr import trusted_entry
+
 # ---------------------------------------------------------------------------
 # 1280x720 ROIs and reference tap coordinates (verified on real screenshots)
 # ---------------------------------------------------------------------------
@@ -55,7 +57,8 @@ CHECKIN_GENERIC_BTN_ROI: tuple[int, int, int, int] = (260, 220, 1000, 480)
 # Mail
 MAIL_BOTTOM_ROI: tuple[int, int, int, int] = (680, 625, 500, 85)
 MAIL_CLAIM_ALL_ROI: tuple[int, int, int, int] = (930, 625, 250, 85)
-MAIL_CLAIM_ALL_FALLBACK: tuple[int, int] = (1068, 667)
+MAIL_STATUS_ROI: tuple[int, int, int, int] = (1045, 75, 174, 540)
+_MAIL_CLAIM_LABELS = ("一键领取", "键领取", "全部领取")
 
 # Dispatch (派遣委托)
 DISPATCH_HEADER_ROI: tuple[int, int, int, int] = (390, 0, 260, 80)
@@ -263,17 +266,52 @@ def has_reward_popup_entries(
 
 def is_mail_screen_entries(bottom_entries: list[dict[str, Any]]) -> bool:
     """Return True when the Mail screen bottom bar ('一键领取' / '删除已读') is visible."""
-    texts = [_clean(e.get("text")) for e in bottom_entries if isinstance(e, dict)]
-    return any("一键领取" in t or "删除已读" in t for t in texts)
+    return any(
+        isinstance(e, dict) and trusted_entry(e) and _clean(e.get("text")) in (*_MAIL_CLAIM_LABELS, "删除已读")
+        for e in bottom_entries
+    )
 
 
 def find_mail_claim_all_point(bottom_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """Find '一键领取' button center in Mail; tolerates dropped leading character and excludes '删除已读'."""
-    return _find_entry_center(
-        bottom_entries,
-        ("一键领取", "键领取", "全部领取"),
-        excluded_keywords=("删除",),
-    )
+    """Only accept a recognized claim control inside the right-hand button."""
+    x, y, w, h = MAIL_CLAIM_ALL_ROI
+    for entry in bottom_entries:
+        if not isinstance(entry, dict) or not trusted_entry(entry) or _clean(entry.get("text")) not in _MAIL_CLAIM_LABELS:
+            continue
+        center = _entry_center(entry)
+        if center and x <= center[0] < x + w and y <= center[1] < y + h:
+            return center
+    return None
+
+
+def drawer_mail_badge(image: Any) -> bool | None:
+    """A blank or shifted drawer must never count as an envelope without a dot."""
+    patch = _slice_720(image, 4, 477, 79, 546)
+    if patch is None or patch.ndim != 3 or patch.shape[2] < 3:
+        return None
+    b, g, r = patch[:, :, :3].astype(np.float32).transpose(2, 0, 1)
+    if np.mean((r > 160) & (r - g > 60) & (r - b > 60)) >= 0.003:
+        return True
+    blue = np.mean((b > 160) & (b - r > 55))
+    white = np.mean((r > 205) & (g > 205) & (b > 205))
+    return False if blue >= 0.35 and white >= 0.05 else None
+
+
+def mail_attachment_state(entries: list[dict[str, Any]]) -> str:
+    """Classify the four visible attachment slots, without inferring missing rows."""
+    claimed = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or not trusted_entry(entry):
+            continue
+        text = _clean(entry.get("text"))
+        if text in ("未领取", "待领取", "可领取", "领取"):
+            return "pending"
+        center = _entry_center(entry)
+        if text == "已领取" and center and 1060 <= center[0] <= 1200:
+            for y in (140, 280, 420, 560):
+                if abs(center[1] - y) <= 40:
+                    claimed.add(y)
+    return "claimed" if len(claimed) == 4 else "unknown"
 
 
 def is_dispatch_screen_entries(header_entries: list[dict[str, Any]]) -> bool:
@@ -472,7 +510,7 @@ def is_battle_pass_screen_entries(
 
 
 def parse_battle_pass_title(title_entries: list[dict[str, Any]]) -> str:
-    """Extract the active Battle Pass season title (e.g. '自箱庭来') from PASS_TITLE_ROI."""
+    """Leave an uncertain title blank so the caller can read the same page again."""
     ignored = ("环游手册", "进阶无垠手册", "剩余时间")
     parts: list[str] = []
     for entry in title_entries:
@@ -481,6 +519,19 @@ def parse_battle_pass_title(title_entries: list[dict[str, Any]]) -> str:
         cleaned = _clean(entry.get("text"))
         if not cleaned or any(kw in cleaned for kw in ignored):
             continue
+        # During entry animation the OCR fallback can return the entire crop
+        # as its box and confidently read only the visible suffix (尽童话).
+        # Wait for localized text before using the name to identify a page.
+        if _entry_box(entry) == PASS_TITLE_ROI:
+            return ""
+        # A single weak fragment can change the page identity. Do not keep a
+        # partial name or compare it with the names of previously visited pages.
+        if "score" in entry:
+            try:
+                if not 0.90 <= float(entry["score"]) <= 1.0:
+                    return ""
+            except (TypeError, ValueError):
+                return ""
         parts.append(cleaned)
     return "".join(parts)
 
@@ -579,7 +630,7 @@ def find_battle_pass_claim_all_point(claim_all_entries: list[dict[str, Any]]) ->
     return _find_entry_center(
         claim_all_entries,
         ("一键领取", "键领取", "全部领取", "部领取", "一键领", "键领", "领取"),
-        excluded_keywords=("购买", "进阶", "等级", "已领取", "已领"),
+        exact=True,
     )
 
 

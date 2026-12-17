@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import ast
 import copy
+import re
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+
+from maa_resonance.logic.numeric_ocr import normalize_ratio
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "agent" / "profile_prestige_action.py"
@@ -30,11 +33,16 @@ def _load_sell_actions(state: dict) -> dict:
         "_manual_two_city_ocr_entries",
         "_manual_two_city_entry_matches",
         "_manual_two_city_texts_contain",
+        "_manual_two_city_trade_side",
+        "_manual_two_city_sell_inventory",
+        "_manual_two_city_cargo_capacity",
         "_manual_two_city_click",
     }
-    constants = {"SELL_CART_SELECTED_ROI", "MANUAL_TWO_CITY_TASK_ENTRY"}
+    constants = {"SELL_CART_SELECTED_ROI", "MANUAL_TWO_CITY_TASK_ENTRY", "BUY_PAGE_READY_TEXTS"}
     namespace = {
         "CustomAction": object,
+        "re": re,
+        "normalize_ratio": normalize_ratio,
         "clean_text": lambda text: str(text or "").strip(),
         "time": SimpleNamespace(sleep=Mock()),
         "_manual_two_city_state": lambda: state,

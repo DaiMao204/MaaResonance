@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import ast
+import json
 import time
 import traceback
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+
+from maa_resonance.logic.numeric_ocr import normalize_number, parse_amount, unique_value
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "agent" / "profile_prestige_action.py"
@@ -18,7 +21,11 @@ def _load_trade_actions(state: dict) -> dict:
         "_manual_two_city_active_leg",
         "_manual_two_city_legs",
         "_manual_two_city_detect_current_city",
+        "_manual_two_city_trade_amount",
+        "_manual_two_city_sell_wallet",
         "_manual_two_city_set_active_leg_by_city",
+        "_manual_two_city_next_leg_index",
+        "_int_param",
         "_manual_two_city_next_leg_after_current",
         "_manual_two_city_run_mode",
         "_manual_two_city_until_fatigue_exhausted",
@@ -28,6 +35,12 @@ def _load_trade_actions(state: dict) -> dict:
         "_manual_two_city_clear_buy_selection_state",
         "_manual_two_city_texts_contain",
         "_manual_two_city_refresh_market_before_buy",
+        "_manual_two_city_opening_transfer_allowed",
+        "_manual_two_city_market_current",
+        "_manual_two_city_check_destination",
+        "_manual_two_city_trade_side",
+        "_manual_two_city_destination_status",
+        "_manual_two_city_destination_profile",
         "_manual_two_city_recalculate_at_station",
         "_manual_two_city_calculate_params_from_state",
         "_manual_two_city_current_task_entry",
@@ -54,6 +67,9 @@ def _load_trade_actions(state: dict) -> dict:
     tree = ast.parse(SOURCE.read_text(encoding="utf-8-sig"), filename=str(SOURCE))
     namespace = {
         "CustomAction": object,
+        "parse_amount": parse_amount,
+        "normalize_number": normalize_number,
+        "unique_value": unique_value,
         "_manual_two_city_state": lambda: state,
         "time": time,
         "traceback": traceback,
@@ -63,7 +79,10 @@ def _load_trade_actions(state: dict) -> dict:
         "_trade_market_log_suffix": lambda result: "",
         "_argv_param": lambda argv: argv.params,
         "_ocr_texts": lambda argv: argv.texts,
+        "_verified_city_title": lambda detail: detail,
         "_ocr_entries": lambda argv: [],
+        "_ocr_entries_from_detail": lambda *args, **kw: [],
+        "parse_trade_tax_rate": lambda texts: None,
         "clean_text": lambda text: str(text).strip(),
         "normalize_city_name": lambda city: str(city).strip(),
         "load_city_names": lambda: ["岚心城", "海角城"],
@@ -119,7 +138,7 @@ class TradeSellResumeRegressionTest(unittest.TestCase):
         self.trade = _load_trade_actions(self.state)
 
     def _action(self, name: str, city: str = "", source: str = "main_map") -> bool:
-        argv = SimpleNamespace(params={"source": source}, texts=["访问城市", city] if city else [])
+        argv = SimpleNamespace(params={"source": source}, texts=["访问城市", city] if city else [], reco_detail=city)
         return self.trade[name]().run(None, argv)
 
     def _resume_sell(self, city: str, source: str = "main_map") -> None:
@@ -177,7 +196,23 @@ class TradeSellResumeRegressionTest(unittest.TestCase):
         self.assertNotIn("pre_buy_cleanup", self.state)
         self.assertEqual(self.trade["_manual_two_city_leg_run_marker"](), self.old_marker)
         self.assertEqual(self.trade["_manual_two_city_buy_book_usage"](), self.old_usage)
-        self.trade["_manual_two_city_click_ocr_text"].assert_called_once()
+        self.trade["_manual_two_city_click_ocr_text"].assert_not_called()
+
+    def test_cleanup_settlement_exits_to_exchange_menu_without_tapping_sell_tab(self) -> None:
+        self.state.update(pre_buy_cleanup=True, active_leg_index=0, current_city="岚心城")
+        self.trade["_manual_two_city_click_ocr_text"].side_effect = AssertionError("not on sell tab")
+        self.assertTrue(self._action("ManualTwoCityBusinessAfterSellAction"))
+        path = SOURCE.parents[1] / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json"
+        nodes = json.loads(path.read_text(encoding="utf8"))
+        dispatch = nodes["ManualTwoCityBusinessAfterSell"]["next"]
+        self.assertEqual(dispatch[:3], ["ManualTwoCityBusinessBuyPageReady",
+                                       "ManualTwoCityBusinessCloseSellPageForNextLeg",
+                                       "ManualTwoCityBusinessOpenBuyPage"])
+        param = nodes[dispatch[2]]["recognition"]["param"]
+        self.assertEqual(param["expected"], "我要买")
+        x, y, w, h = param["roi"]
+        self.assertTrue(x <= 810 < x + w and y <= 324 < y + h)
+        self.assertEqual((self.state["active_leg_index"], self.state["trade_phase"]), (0, "buy"))
 
     def test_buy_and_startup_select_the_leg_that_buys_in_current_city(self) -> None:
         for phase in ("buy", ""):

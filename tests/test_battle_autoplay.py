@@ -228,13 +228,22 @@ class BattleAutoplayLogicTest(unittest.TestCase):
             frame[28:54, 114:138, :] = 245
         return frame
 
+    def test_native_auto_shifted_by_pause_icon_uses_same_point_for_read_and_tap(self):
+        path = Path(__file__).parent / "fixtures/numeric_ocr/battle_controls.npz"
+        with np.load(path, allow_pickle=False) as images:
+            for key, on in (("trialresume", False), ("live9", True)):
+                self.assertEqual(baa.native_auto_button_point(images[key]), (158, 43))
+                self.assertEqual(baa.is_native_auto_enabled(images[key]), on)
+        self.assertEqual(baa.native_auto_button_point(self._make_hud_frame(native_auto_on=True)), (126, 42))
+
     def test_native_auto_survives_cutscene_and_requires_multiframe_off_confirm(self) -> None:
         hud_on = self._make_hud_frame(native_auto_on=True)
         hud_off = self._make_hud_frame(native_auto_on=False)
         cutscene = np.zeros((720, 1280, 3), dtype=np.uint8)
+        victory = cutscene.copy()
 
         # 1. Active native-auto survives 4 cutscene frames (~1.8s) without exiting or tapping (126, 42).
-        frames_cutscene = iter([hud_on] + [cutscene] * 4 + [hud_on] + [cutscene] * 12)
+        frames_cutscene = iter([hud_on] + [cutscene] * 4 + [hud_on, victory])
         taps: list[tuple[str, tuple[int, int]]] = []
         now = [0.0]
 
@@ -251,7 +260,9 @@ class BattleAutoplayLogicTest(unittest.TestCase):
 
         ctx = SimpleNamespace(
             tasker=SimpleNamespace(stopping=False, controller=None),
-            run_recognition=lambda *_a, **_kw: SimpleNamespace(hit=False),
+            run_recognition=lambda name, image, override: SimpleNamespace(
+                hit=False, raw_detail={"bottom_texts": ["作战胜利"] if image is victory else []}
+            ),
             run_action=fake_run_action,
         )
         argv = SimpleNamespace(
@@ -267,7 +278,7 @@ class BattleAutoplayLogicTest(unittest.TestCase):
         self.assertEqual(taps, [])
 
         # 2. Single off-frame during HUD fade-in must NOT tap (126, 42) when native auto lights up next.
-        frames_fade = iter([hud_off, hud_on] + [cutscene] * 12)
+        frames_fade = iter([hud_off, hud_on, victory])
         now[0] = 0.0
         with patch("agent.battle_autoplay_action.safe_screencap", side_effect=lambda _c: next(frames_fade, cutscene)), patch(
             "agent.battle_autoplay_action.sleep_with_stop", side_effect=fake_sleep
@@ -278,7 +289,7 @@ class BattleAutoplayLogicTest(unittest.TestCase):
         self.assertEqual(taps, [])
 
         # 3. Three consecutive stable bright-HUD off-frames -> taps (126, 42) once and stands by.
-        frames_confirm = iter([hud_off, hud_off, hud_off, hud_on] + [cutscene] * 12)
+        frames_confirm = iter([hud_off, hud_off, hud_off, hud_on, victory])
         now[0] = 0.0
         with patch("agent.battle_autoplay_action.safe_screencap", side_effect=lambda _c: next(frames_confirm, cutscene)), patch(
             "agent.battle_autoplay_action.sleep_with_stop", side_effect=fake_sleep

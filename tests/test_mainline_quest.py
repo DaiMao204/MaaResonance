@@ -153,6 +153,54 @@ class MainlineNavigationActionTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(offline_agent_import())
 
+    def test_after_10_3_agency_menu_only_returns_to_verified_lobby(self):
+        from agent import mainline_quest_action as mainline
+
+        # Replayed from the regular agency menu in 贡露城 after 10-3.
+        rows = [
+            {"text": label, "box": box, "score": 0.94}
+            for label, box in (
+                ("铁安局", [901, 150, 128, 56]), ("贡露城", [926, 214, 75, 28]),
+                ("驱逐任务", [788, 309, 88, 29]), ("悬赏任务", [788, 391, 90, 33]),
+                ("案件处理", [792, 477, 86, 29]), ("赴命奖章兑换", [748, 562, 170, 32]),
+                ("交谈", [790, 644, 50, 32]),
+            )
+        ]
+        frame = np.full((720, 1280, 3), 30, dtype=np.uint8)
+        frame[15:55, 20:145] = 240
+        frame[31:39, 70:95] = 10
+        frame[15:55, 160:235] = 240
+        argv = SimpleNamespace(image=frame)
+        analyze = mainline.MainlineAgencyHomeRecognition().analyze
+        with (patch.object(mainline, "ocr_roi", return_value=rows) as read,
+              patch.object(mainline, "_detect_quest_icon", return_value=None) as book):
+            self.assertEqual(analyze(None, argv), (196, 34, 4, 4))
+            book.return_value = {"box": (1168, 602, 46, 46)}
+            self.assertIsNone(analyze(None, argv))
+            book.return_value = None
+            for alternate in (
+                rows[:-1], rows[1:], rows[:-1] + [dict(rows[-1], score=0.4)],
+                rows[:-1] + [dict(rows[-1], text="10-3特别代表")],
+                rows + [dict(rows[-1], text="10-2谈判")],
+                rows + [dict(rows[-1], text="取消")],
+                rows[:-1] + [dict(rows[-1], box=[250, 397, 252, 27])],
+            ):
+                read.return_value = alternate
+                self.assertIsNone(analyze(None, argv))
+            read.return_value = rows
+            frame[:80, 160:235] = 30
+            self.assertIsNone(analyze(None, argv))
+
+        nodes = json.loads(MAINLINE_PIPELINE_PATH.read_text(encoding="utf-8"))
+        order = nodes["MainlineAdvanceLoop"]["next"]
+        self.assertLess(order.index("MainlineChapterMenu"), order.index("MainlineAgencyHome"))
+        home = nodes["MainlineAgencyHome"]
+        self.assertEqual(home["custom_recognition"], "mainline_agency_home")
+        self.assertEqual(home["custom_action"], "guarded_click")
+        self.assertEqual(home["next"], ["MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"])
+        self.assertEqual(home["on_error"], ["MainlineAdvanceUnknownStop"])
+        self.assertTrue(all(nodes[n]["custom_action"] == "mainline_lobby_advance_action" for n in home["next"]))
+
     def test_pc_preflight_uses_shared_frame_check(self):
         from agent import mainline_quest_action as mainline
 

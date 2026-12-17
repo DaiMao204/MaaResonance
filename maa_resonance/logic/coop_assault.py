@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from maa_resonance.logic.numeric_ocr import parse_fraction, unique_value
+
 COOP_HOME_ENTER_ROI: tuple[int, int, int, int] = (740, 540, 480, 110)
 COOP_HOME_ENTER_FALLBACK: tuple[int, int] = (975, 595)
 COOP_REMAINING_ROI: tuple[int, int, int, int] = (990, 15, 260, 60)
@@ -75,27 +77,38 @@ def _entry_center(entry: dict[str, Any]) -> tuple[int, int] | None:
 
 
 def parse_coop_remaining_attempts(entries: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """Parse remaining challenge count such as '5/5' or '进入挑战5/5' (ignoring calendar dates like '11/16')."""
-    candidates: list[tuple[int, int, int]] = []
+    """Read only the top-right counter or the labeled home challenge button.
+
+    Boss progress (1/4) and dates are visible in the same frame. Keep both
+    scans of the counter, rejecting disagreements regardless of OCR order.
+    """
+    candidates = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
+        try:
+            if not 0.7 <= float(entry.get("score", 1)) <= 1:
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
         cleaned = _clean(entry.get("text")).translate(_DIGIT_CONFUSIONS)
-        if "/" not in cleaned or ":" in cleaned:
+        center = _entry_center(entry)
+        if "进入挑战" in cleaned:
+            if center and not (740 <= center[0] <= 1220 and 540 <= center[1] <= 650):
+                continue
+            cleaned = cleaned.partition("进入挑战")[2].strip("：:×")
+        elif "当前剩余讨伐次数" in cleaned:
+            if center and not (990 <= center[0] <= 1250 and 15 <= center[1] <= 75):
+                continue
+            cleaned = cleaned.partition("当前剩余讨伐次数")[2].strip("：:")
+        elif not center or not (1160 <= center[0] <= 1250 and 15 <= center[1] <= 75):
             continue
-        match = re.search(r"(\d{1,2})\s*/\s*(\d{1,2})", cleaned)
-        if not match:
-            continue
-        cur = int(match.group(1))
-        total = int(match.group(2))
-        if 3 <= total <= 10 and 0 <= cur <= total:
-            priority = 2 if ("挑战" in cleaned or "讨伐" in cleaned or re.fullmatch(r"\d{1,2}/\d{1,2}", cleaned)) else 1
-            candidates.append((priority, cur, total))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    _, cur, total = candidates[0]
-    return cur, total
+        pair = parse_fraction(cleaned, max_digits=1)
+        if pair is not None:
+            if pair[1] != 5 or pair[0] > pair[1]:
+                return None
+            candidates.append(pair)
+    return unique_value(candidates)
 
 
 def is_coop_home_entries(entries: list[dict[str, Any]]) -> bool:
@@ -132,7 +145,35 @@ def is_coop_boss_map_entries(entries: list[dict[str, Any]]) -> bool:
     return hits >= 2
 
 
-def parse_coop_boss_slots(full_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def has_coop_boss_lock(image: Any, slot: str) -> bool:
+    """Look for the white padlock with a dark keyhole on the dimmed boss sprite."""
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[:2] != (720, 1280):
+        return False
+    # Only inspect the avatar, not its name, HP, or the difficulty selection panel.
+    x = COOP_BOSS_SLOT_FALLBACKS[slot][0]
+    y = 300 if slot == "center" else 155
+    crop = image[y - 80:y + 80, x - 48:x + 48, :3]
+    white = (crop.min(axis=2) > 157) & (np.ptp(crop, axis=2) < 35)
+    dark = crop.mean(axis=2) < 137
+
+    def at(mask: np.ndarray, dx: int, dy: int) -> np.ndarray:
+        return mask[30 + dy:130 + dy, 20 + dx:76 + dx]
+
+    # Both sides of the body and its top bridge must surround a dark hole.
+    for scale in ((12, 8, 20), (9, 6, 15)):
+        side, bridge, arch = scale
+        matched = at(dark, 0, 0) & at(dark, 0, -bridge - 4)
+        for dx in (-side, side):
+            for dy in (-4, 0, 5):
+                matched &= at(white, dx, dy)
+        matched &= at(white, 0, -bridge + 1) & at(white, 0, -arch)
+        matched &= at(white, -4, -arch) & at(white, 4, -arch)
+        if matched.sum() >= 3:
+            return True
+    return False
+
+
+def parse_coop_boss_slots(full_entries: list[dict[str, Any]], image: Any = None) -> list[dict[str, Any]]:
     """Parse the left/center/right boss slots from full-screen OCR entries."""
     buckets: dict[str, list[tuple[dict[str, Any], tuple[int, int], str]]] = {
         "left": [],
@@ -165,6 +206,7 @@ def parse_coop_boss_slots(full_entries: list[dict[str, Any]]) -> list[dict[str, 
             continue
         defeated = any("已击杀" in t for _, _, t in items)
         repeatable = any("重复挑战" in t for _, _, t in items)
+        locked = any("未解锁" in t or "尚未开放" in t for _, _, t in items) or has_coop_boss_lock(image, slot_key)
         hp_pct: float | None = None
         name: str = slot_key
         tap_point = COOP_BOSS_SLOT_FALLBACKS[slot_key]
@@ -183,6 +225,8 @@ def parse_coop_boss_slots(full_entries: list[dict[str, Any]]) -> list[dict[str, 
                 name = cleaned
                 tap_point = (cx, max(220, cy - 60))
 
+        if hp_pct is None and name == slot_key and not defeated and not repeatable:
+            continue
         if hp_pct is not None and hp_pct <= 0.0:
             defeated = True
         slots.append(
@@ -191,6 +235,7 @@ def parse_coop_boss_slots(full_entries: list[dict[str, Any]]) -> list[dict[str, 
                 "name": name,
                 "hp_pct": hp_pct,
                 "defeated": defeated,
+                "locked": locked,
                 "repeatable": repeatable,
                 "tap_point": tap_point,
             }
@@ -203,13 +248,12 @@ def choose_coop_boss_slot(
     preference: str = "alive_first",
 ) -> dict[str, Any] | None:
     """Choose which boss slot to attack based on preference."""
+    slots = [s for s in slots if not s.get("locked")]
     if not slots:
         return None
     pref = str(preference or "alive_first").strip().lower()
     if pref in ("left", "center", "right"):
-        for slot in slots:
-            if slot.get("slot") == pref:
-                return slot
+        return next((s for s in slots if s["slot"] == pref), None)
 
     alive = [s for s in slots if not s.get("defeated") and (s.get("hp_pct") is None or s["hp_pct"] > 0.0)]
     if alive:

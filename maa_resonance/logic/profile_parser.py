@@ -36,6 +36,7 @@ CREW_CARD_AWAKE_FROM_ROW_Y = (-250, -55)
 CREW_TIGHT_RIGHT_BADGE_TEMPLATE_SIZE = (42, 80)
 CREW_TIGHT_BADGE_TEMPLATE_MATCH_MIN = 0.58
 CREW_TIGHT_BADGE_TEMPLATE_MATCH_MARGIN = 0.045
+CREW_CORNER_VOTE_WEIGHT = 10
 CREW_AWAKE_TEMPLATE_MATCH_MIN = 0.72
 CREW_AWAKE_TEMPLATE_MATCH_MARGIN = 0.008
 CREW_AWAKE_TEMPLATE_STRONG_MIN = 0.80
@@ -304,12 +305,7 @@ def crew_warehouse_readiness(
     header_hits = sum(1 for text in ("获取时间", "稀有度", "等级") if text in joined)
 
     names = tuple(role_names or load_role_names())
-    role_hits: set[str] = set()
-    normalized_texts = [normalize_role_text(text) for text in cleaned]
-    for role in names:
-        role_key = normalize_role_text(role)
-        if role_key and any(role_key in text for text in normalized_texts):
-            role_hits.add(role)
+    role_hits = {role for text in cleaned if (role := match_role_name(text, names))}
 
     lv_hits = sum(1 for text in cleaned if "LV" in text.upper() or re.search(r"等级\d+", text))
     star_hits = sum(1 for text in cleaned if "★" in text or "星级" in text)
@@ -819,6 +815,63 @@ def classify_crew_badge_crop(crop: Any) -> tuple[int, float, float] | None:
     return None
 
 
+@lru_cache(maxsize=2)
+def _crew_corner_templates(size: int) -> tuple[Any, ...] | None:
+    """Keep the full icon geometry, including its transparent outer padding."""
+    data = read_json(RESOURCES_PATH / "goods" / "CrewAwakeIconTemplates2026.json", {})
+    icons = data.get("icons", {}) if isinstance(data, dict) else {}
+    levels = sorted(ROLE_RESONANCE_LEVELS)
+    pixels, weights = [], []
+    for level in levels:
+        icon = _decode_png_pixels(icons.get(str(level), ""))
+        if icon is None:
+            return None
+        sample = _resize_nearest(icon, size, size).astype(np.float32)
+        pixels.append(sample[:, :, :3].mean(axis=2))
+        weights.append((sample[:, :, 3] / 255.0) ** 2)
+    mask = np.stack(weights)
+    mask /= np.maximum(mask.sum(axis=(1, 2), keepdims=True), 1)
+    gray = np.stack(pixels)
+    centered = gray - (gray * mask).sum(axis=(1, 2), keepdims=True)
+    norm = np.sqrt((centered ** 2 * mask).sum(axis=(1, 2), keepdims=True))
+    vectors = centered * mask / np.maximum(norm, 1)
+    return levels, vectors.reshape(len(levels), -1).T, mask.reshape(len(levels), -1).T
+
+
+def _match_crew_card_corner(image: Any, regions: dict[str, Any]) -> tuple[int, float, float] | None:
+    # The sparse search in the larger artwork can pick a different digit for
+    # a one-pixel name-box change. Test every offset around the card corner.
+    height, width = image.shape[:2]
+    sx, sy = width / 1280.0, height / 720.0
+    right = CREW_CARD_BASE_LEFTS[regions["column_index"]] + CREW_CARD_BASE_WIDTH
+    top = regions["row_y"] / sy - CREW_CARD_NAME_ROW_TO_TOP
+    x, y = round((right - 52) * sx), round((top - 8) * sy)
+    w, h = round(58 * sx), round(62 * sy)
+    if w < 24 or h < 24 or x < 0 or y < 0 or x + w > width or y + h > height:
+        return None
+    gray = _crop_to_gray(_resize_nearest(image[y:y + h, x:x + w], 58, 62))
+    if gray is None:
+        return None
+    scores = []
+    for size in (45, 46):
+        templates = _crew_corner_templates(size)
+        if templates is None:
+            return None
+        levels, vectors, mask = templates
+        windows = np.lib.stride_tricks.sliding_window_view(gray, (size, size)).reshape(-1, size * size)
+        # Alpha-weighted zero-mean correlation discounts bright portraits
+        # behind the glyph and compares all six levels at the same offsets.
+        variance = (windows ** 2) @ mask - (windows @ mask) ** 2
+        correlation = (windows @ vectors) / np.sqrt(np.maximum(variance, 1))
+        scores.append(correlation.max(axis=0))
+    scores = np.max(scores, axis=0)
+    best, second = np.argsort(scores)[-2:][::-1]
+    score, margin = float(scores[best]), float(scores[best] - scores[second])
+    if score >= 0.59 and margin >= 0.05:
+        return levels[best], score, margin
+    return None
+
+
 def _clip_box(x1: int, y1: int, x2: int, y2: int, width: int, height: int) -> tuple[int, int, int, int]:
     return max(0, x1), max(0, y1), min(width, x2), min(height, y2)
 
@@ -994,6 +1047,11 @@ def parse_role_badges_from_image(
 
     for regions in _role_badge_region_candidates(entries, role_names, image_width=width, image_height=height):
         role = regions["role"]
+        corner = _match_crew_card_corner(array, regions)
+        if corner is not None:
+            level = cap_role_resonance_level(role, corner[0])
+            result[role] = (level, CREW_CORNER_VOTE_WEIGHT) if weighted else level
+            continue
         x1, y1, x2, y2 = regions["tight"]
         search_x1, search_y1, search_x2, search_y2 = regions["awake"]
         full_x1, full_y1, full_x2, full_y2 = regions["full"]
@@ -1230,7 +1288,8 @@ def _role_match_keys_cached(role: str, role_names_key: tuple[str, ...]) -> tuple
     role = str(role or "").strip()
     if not role:
         return ()
-    keys = [clean_text(role), normalize_role_text(role)]
+    full_keys = (clean_text(role), normalize_role_text(role))
+    keys = list(full_keys)
     compact = role.replace("·", " ").replace("・", " ")
     for part in compact.split():
         part = clean_text(part)
@@ -1238,13 +1297,17 @@ def _role_match_keys_cached(role: str, role_names_key: tuple[str, ...]) -> tuple
             keys.append(part)
             keys.append(normalize_role_text(part))
 
-    role_set = {clean_text(item) for item in role_names_key}
+    # Check normalized forms too. The short form 马吉菈 of 马吉拉·星仪
+    # otherwise wins over 马吉拉 when the variant is listed first.
+    other_names = {
+        name for item in role_names_key if item != role
+        for name in (clean_text(item), normalize_role_text(item))
+    }
     safe_keys: list[str] = []
     for key in keys:
         if not key:
             continue
-        conflicts = [name for name in role_set if name != clean_text(role) and key in name]
-        if conflicts and key != clean_text(role):
+        if key not in full_keys and any(key in name for name in other_names):
             continue
         if key not in safe_keys:
             safe_keys.append(key)
@@ -1257,6 +1320,31 @@ def match_role_name(text: str, role_names: tuple[str, ...] | None = None) -> str
 
 
 @lru_cache(maxsize=8192)
+def _role_name_token(cleaned: str) -> str:
+    # OCR can join the level label to the card name, or vary its separator.
+    name = re.sub(r"(?:共振|等级):?\d+", "", cleaned)
+    name = re.sub(r"(?<=[\u3400-\u9fff])[.．·・•‧∙&＆](?=[\u3400-\u9fff])", "", name)
+    return normalize_role_text(name)
+
+
+def _role_key_score(cleaned: str, normalized: str, token: str, keys: tuple[str, ...]) -> float:
+    best = 0.0
+    for key in keys:
+        key_token = _role_name_token(key)
+        if cleaned == key or normalized == key or (token and token == key_token):
+            return 3.0 + len(key) * 0.01
+        # A catalog may only contain the base name. Never count a longer
+        # variant's badge for it, even if OCR dropped the middle dot.
+        if key_token and key_token in token and re.search(r"[\u3400-\u9fff]", token.replace(key_token, "", 1)):
+            continue
+        if key in cleaned or key in normalized:
+            best = max(best, 2.0 + len(key) * 0.01)
+        elif abs(len(key) - len(normalized)) <= 2:
+            best = max(best, SequenceMatcher(None, normalized, key).ratio())
+    return best
+
+
+@lru_cache(maxsize=8192)
 def _match_role_name_cached(text: str, role_names: tuple[str, ...]) -> str | None:
     cleaned = clean_text(text)
     normalized = normalize_role_text(text)
@@ -1265,20 +1353,14 @@ def _match_role_name_cached(text: str, role_names: tuple[str, ...]) -> str | Non
 
     best_role: str | None = None
     best_score = 0.0
+    token = _role_name_token(cleaned)
     for role in role_names:
-        keys = role_match_keys(role, role_names)
-        for key in keys:
-            if cleaned == key or normalized == key:
-                return role
-            if key in cleaned or key in normalized:
-                score = 2.0 + len(key) * 0.01
-            elif abs(len(key) - len(normalized)) <= 2:
-                score = SequenceMatcher(None, normalized, key).ratio()
-            else:
-                score = 0.0
-            if score > best_score:
-                best_role = role
-                best_score = score
+        score = _role_key_score(cleaned, normalized, token, role_match_keys(role, role_names))
+        if score >= 3.0:
+            return role
+        if score > best_score:
+            best_role = role
+            best_score = score
     if best_role and best_score >= 0.78:
         return best_role
     return None
@@ -1293,20 +1375,8 @@ def role_text_match_score(
     normalized = normalize_role_text(text)
     if not cleaned or not role:
         return 0.0
-    keys = role_match_keys(role, role_names)
-    for key in keys:
-        if cleaned == key or normalized == key:
-            return 3.0 + len(key) * 0.01
-    for key in keys:
-        if key and (key in cleaned or key in normalized):
-            return 2.0 + len(key) * 0.01
-    if len(cleaned) < 2:
-        return 0.0
-    best_score = 0.0
-    for key in keys:
-        if abs(len(key) - len(normalized)) <= 2:
-            best_score = max(best_score, SequenceMatcher(None, normalized, key).ratio())
-    return best_score
+    keys = role_match_keys(role, role_names or load_role_names())
+    return _role_key_score(cleaned, normalized, _role_name_token(cleaned), keys)
 
 
 def entry_resonance_level(text: str) -> int | None:
@@ -1521,6 +1591,11 @@ def resolve_resonance_votes(votes: list[int | tuple[int, int] | list[Any]]) -> i
     if not votes:
         return None
     normalized_votes = [normalize_resonance_vote(vote) for vote in votes]
+    # Adjacent pages can contain several copies of the same misaligned crop.
+    # Prefer a registered corner over repeated weak artwork matches.
+    registered = [vote for vote in normalized_votes if vote[1] == CREW_CORNER_VOTE_WEIGHT]
+    if registered:
+        normalized_votes = registered
     counts: Counter[int] = Counter()
     for level, weight in normalized_votes:
         counts[level] += weight
@@ -1604,7 +1679,9 @@ def threshold_map(city_name: str | None = None) -> dict[int, int]:
     result: dict[int, int] = {}
     for level, value in raw.items():
         try:
-            result[int(level)] = int(value)
+            # HomeStationFactory.repRewardList is indexed by rep_lv + 1.
+            # The first row (zero cumulative reputation) describes level 0.
+            result[int(level) - 1] = int(value)
         except (TypeError, ValueError):
             continue
     return result
@@ -1619,7 +1696,7 @@ def prestige_value_to_level(
     thresholds = threshold_map(city_name)
     if not thresholds:
         return None
-    level = 1
+    level = 0
     for candidate_level, required_value in sorted(thresholds.items()):
         if candidate_level > max_level:
             continue

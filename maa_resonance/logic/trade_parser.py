@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from .profile_parser import clean_text
+from .numeric_ocr import normalize_number, parse_percentage, unique_value
 
 
 PRODUCT_LOCKED_TEXTS = (
@@ -39,6 +40,10 @@ def match_trade_good(text: Any, targets: list[str]) -> str | None:
     for good, good_text in goods:
         if normalized == good_text:
             return good
+    # In the 720p bridge market the OCR drops the grass radical from 荚.
+    # Limit correction to this complete label and the actual city catalogue.
+    if normalized == "竹英鱼" and "竹荚鱼" in targets:
+        return "竹荚鱼"
     for good, good_text in sorted(goods, key=lambda item: len(item[1]), reverse=True):
         if good_text in normalized:
             return good
@@ -171,16 +176,16 @@ def parse_trade_good_buy_lot(
 def parse_trade_tax_rate(texts: list[str]) -> float | None:
     candidates: list[tuple[int, float, str]] = []
     for raw_text in texts:
-        text = clean_text(raw_text).replace("％", "%")
+        text = normalize_number(clean_text(raw_text))
         if not text:
             continue
         priority = 1 if "税率" in text else 0
-        for match in re.finditer(r"(\d{1,2}(?:\.\d{1,2})?)\s*%", text):
-            value = float(match.group(1)) / 100
-            if 0 <= value <= 1:
+        for match in re.finditer(r"(?<![\d.+-])\d{1,3}(?:\.\d{1,2})?%", text):
+            value = parse_percentage(match[0])
+            if value is not None:
                 candidates.append((priority, value, raw_text))
-        if "税率" in text and not candidates:
-            match = re.search(r"税率[^\d]*(\d{1,2}(?:\.\d{1,2})?)", text)
+        if "税率" in text and "%" not in text:
+            match = re.fullmatch(r"税率[:：]?(\d{1,2}(?:\.\d{1,2})?)", text)
             if match:
                 value = float(match.group(1))
                 if value > 1:
@@ -189,7 +194,8 @@ def parse_trade_tax_rate(texts: list[str]) -> float | None:
                     candidates.append((priority, value, raw_text))
     if not candidates:
         return None
-    return max(candidates, key=lambda item: item[0])[1]
+    top = max(item[0] for item in candidates)
+    return unique_value(value for priority, value, _ in candidates if priority == top)
 
 
 def visible_product_unlock_status(

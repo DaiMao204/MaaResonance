@@ -12,6 +12,7 @@ from maa_resonance.logic.planning.prison_planner import (
     PrisonPlanOptions,
     PrisonPlanReport,
     RAW_WORKSHOP_IDS,
+    has_workshop_evidence,
     recommended_dorm_and_workshop_count,
 )
 
@@ -30,6 +31,20 @@ class PrisonActionStep(BaseModel):
     estimated_tickets: int = 0
     reason: str = ""
     blocked_reason: str = ""
+    module_enabled: bool | None = None
+
+    def auto_module(self) -> str | None:
+        if self.action_type == "exchange_ticket_buy":
+            return "shop_recipes" if self.target == "研发配方" else "shop_items"
+        if self.action_type == "setting_check" and self.target == "财务中心":
+            return "finance_auto_refill"
+        if self.action_type in ("building_upgrade", "building_unlock"):
+            return "building_upgrade"
+        if self.action_type == "produce_good":
+            return "ws_start_prod"
+        if self.action_type in ("order_deliver", "order_delete_free", "raw_predeposit", "warehouse_coin_expand"):
+            return self.action_type
+        return None
 
 
 class PrisonActionOutcome(BaseModel):
@@ -63,6 +78,7 @@ class PrisonRunReceipt(BaseModel):
 
     mode: Literal["plan_only", "execute_safe_auto"]
     scope: str = "full_safe"
+    entry_coins_delta: int | None = None
     coins_before: int | None = None
     coins_after: int | None = None
     tickets_before: int | None = None
@@ -74,8 +90,20 @@ class PrisonRunReceipt(BaseModel):
     skipped: List[PrisonActionOutcome] = Field(default_factory=list)
     guard_aborts: List[PrisonActionOutcome] = Field(default_factory=list)
     upgraded_buildings: dict[str, int] = Field(default_factory=dict)
+    observed_raw_levels: dict[str, int] = Field(default_factory=dict)
     deposit_auto_refill_verified: Optional[bool] = None
+    exhausted_warehouses: list[str] = Field(default_factory=list)
+    predeposit_balances: dict[str, int | None] = Field(default_factory=dict)
     semi_auto_guides: List[SemiAutoGuideItem] = Field(default_factory=list)
+
+    def updated_building_levels(self, before: dict[str, int]) -> dict[str, int]:
+        """将升级次数计入初始等级，再与已实读的绝对等级核对，避免把同一次升级算两遍。"""
+        levels = dict(before)
+        for bid, delta in self.upgraded_buildings.items():
+            levels[bid] = levels.get(bid, 0) + delta
+        for bid, observed in self.observed_raw_levels.items():
+            levels[bid] = max(levels.get(bid, 0), observed)
+        return levels
 
 
 class PrisonExecutionPlan(BaseModel):
@@ -123,6 +151,8 @@ def build_prison_execution_plan(
     options: Optional[PrisonPlanOptions] = None,
     *,
     strategy_catalog: Optional[dict[str, Any]] = None,
+    scanned_shop_rows: Sequence[dict[str, Any]] = (),
+    receipt: PrisonRunReceipt | None = None,
 ) -> PrisonExecutionPlan:
     """将整顿中心规划结论转换为受铁盟币底线/零桦石/阶梯锁保护的执行清单。"""
     opts = options or PrisonPlanOptions()
@@ -135,8 +165,10 @@ def build_prison_execution_plan(
     sim_coins = int(snapshot.wallet.coins)
     reserve = max(0, int(opts.reserve_coins))
 
-    def _try_spend_coins(cost: int) -> bool:
+    def _try_spend_coins(cost: int, module: str | None = None) -> bool:
         nonlocal sim_coins
+        if module and prison_report.module_disabled(module):
+            return False
         spend = max(0, int(cost))
         if spend == 0:
             return True
@@ -158,7 +190,7 @@ def build_prison_execution_plan(
     ladder_cap, next_unlock_lv = recommended_dorm_and_workshop_count(prison.level, strategy)
 
     # ===================== 1. 造什么（建造 / 升级 / 设置）=====================
-    if confinement_lvl < 1:
+    if confinement_lvl < 1 and not has_workshop_evidence(prison):
         if prison.level >= 3:
             build_actions.append(
                 PrisonActionStep(
@@ -184,7 +216,7 @@ def build_prison_execution_plan(
                 )
             )
 
-    if infirmary_lvl < 1:
+    if infirmary_lvl < 1 and not has_workshop_evidence(prison):
         build_actions.append(
             PrisonActionStep(
                 category="build",
@@ -197,7 +229,7 @@ def build_prison_execution_plan(
             )
         )
 
-    if prison_report.phase == "rush_leveling":
+    if prison_report.phase == "rush_leveling" and 0 < research_lvl < prison.level:
         research_note = (
             f"阶段目标 LV{machine_req}（解锁全部原料车间与车间机器升级）"
             if research_lvl < machine_req
@@ -219,6 +251,7 @@ def build_prison_execution_plan(
             ),
         )
 
+    if prison_report.phase == "rush_leveling" and 0 < power_lvl < prison.level:
         power_free = max(0, int(prison.power_max) - int(prison.power_used))
         can_power = sim_coins > reserve
         _append_step(
@@ -239,6 +272,8 @@ def build_prison_execution_plan(
     # 4 个原料车间逐一查下一级精确费用并扣减模拟余额
     unlocked_raw_names: list[str] = []
     for idx, raw_id in enumerate(RAW_WORKSHOP_IDS):
+        if raw_id in prison_report.unverified_raw_workshops:
+            continue
         info = building_catalog.get(raw_id) if isinstance(building_catalog.get(raw_id), dict) else {}
         name = str(info.get("name") or raw_id)
         req_research = int(info.get("unlock_research_level") or 0)
@@ -285,7 +320,7 @@ def build_prison_execution_plan(
 
         act_type = "building_upgrade" if cur_lvl >= 1 else "building_unlock"
         verb = "升级" if cur_lvl >= 1 else "建造"
-        if _try_spend_coins(next_cost):
+        if _try_spend_coins(next_cost, "building_upgrade"):
             build_actions.append(
                 PrisonActionStep(
                     category="build",
@@ -320,7 +355,7 @@ def build_prison_execution_plan(
             PrisonActionStep(
                 category="build",
                 action_type="building_unlock",
-                title=f"补开宿舍/生产车间至 {ladder_cap} 套并清理区域",
+                title=f"核实宿舍/生产车间数量后按需补开，上限 {ladder_cap} 套",
                 target="宿舍与生产车间阶梯",
                 allowed=True,
                 priority=48,
@@ -367,11 +402,11 @@ def build_prison_execution_plan(
                 PrisonActionStep(
                     category="build",
                     action_type="setting_check",
-                    title=f"在「转运中心」绑定锚点：{' / '.join(desired_anchors)}",
+                    title=f"在「转运中心」核实并按需绑定锚点：{' / '.join(missing_anchors)}",
                     target="转运中心",
                     allowed=True,
                     priority=54,
-                    reason=f"当前缺 {'、'.join(missing_anchors)}；既可顺路带囚犯，也供毕业期卖高价货。",
+                    reason=f"目前未记录 {'、'.join(missing_anchors)}，绑定后可顺路带囚犯和卖货。",
                 )
             )
     else:
@@ -575,9 +610,18 @@ def build_prison_execution_plan(
             )
 
     # 已解锁原料车间预存铁盟币
-    predeposit_amt = int(prison_report.recommended_raw_predeposit)
+    target = int(prison_report.recommended_raw_predeposit)
     for rank, raw_name in enumerate(unlocked_raw_names):
-        if _try_spend_coins(predeposit_amt):
+        predeposit_amt = target
+        if receipt and raw_name in receipt.predeposit_balances:
+            balance = receipt.predeposit_balances[raw_name]
+            if balance is None or balance >= target / 2 or any(
+                item.action_type == "raw_predeposit" and item.target == raw_name
+                for item in (*receipt.executed, *receipt.skipped)
+            ):
+                continue
+            predeposit_amt = max(0, target - balance)
+        if _try_spend_coins(predeposit_amt, "raw_predeposit"):
             do_actions.append(
                 PrisonActionStep(
                     category="do",
@@ -608,7 +652,10 @@ def build_prison_execution_plan(
 
     # ===================== 3. 买什么（扩仓 / 工票商店 / 原料采购站）=====================
     coin_expand_cost = 10_000
-    if _try_spend_coins(coin_expand_cost):
+    exhausted = prison_report.warehouses_exhausted or (
+        receipt is not None and {"原料仓库扩容", "成品仓库扩容"}.issubset(receipt.exhausted_warehouses)
+    )
+    if not exhausted and _try_spend_coins(coin_expand_cost, "warehouse_coin_expand"):
         buy_actions.append(
             PrisonActionStep(
                 category="buy",
@@ -633,7 +680,7 @@ def build_prison_execution_plan(
                 allowed=False,
                 priority=15,
                 estimated_coins=coin_expand_cost,
-                blocked_reason=f"触及铁盟币保留底线（{reserve:,}），暂缓扩仓。",
+                blocked_reason="两仓本次可购买容量均为 0。" if exhausted else f"触及铁盟币保留底线（{reserve:,}），暂缓扩仓。",
             ),
         )
 
@@ -670,6 +717,13 @@ def build_prison_execution_plan(
     tickets = int(prison.work_tickets)
     if prison_report.phase == "rush_leveling":
         can_recipe = tickets >= 100 and sim_coins > reserve
+        unavailable = bool(scanned_shop_rows) and not any(
+            row.get("base_good_name") and not row.get("locked") and int(row.get("remaining") or 0) > 0
+            and int(row.get("ticket_cost") or 0) <= tickets
+            and int(row.get("coin_cost") or 0) <= sim_coins - reserve
+            for row in scanned_shop_rows
+        )
+        can_recipe = can_recipe and not unavailable
         _append_step(
             buy_actions,
             blocked_actions,
@@ -681,7 +735,9 @@ def build_prison_execution_plan(
                 allowed=can_recipe,
                 priority=20,
                 reason="解锁高星黑月高效货配方（非直接卖货，专供冲级交黑月单）。",
-                blocked_reason="" if can_recipe else f"工票或可用资金不足（当前工票 {tickets:,}）。",
+                blocked_reason="当前扫描页没有可兑换的研发配方。" if unavailable else (
+                    "" if can_recipe else f"工票或可用资金不足（当前工票 {tickets:,}）。"
+                ),
             ),
         )
 
@@ -752,6 +808,22 @@ def build_prison_execution_plan(
                 )
             )
 
+    if prison_report.enabled_modules is not None:
+        for step in (*do_actions, *buy_actions, *build_actions):
+            module = step.auto_module()
+            if not module:
+                continue
+            step.module_enabled = not prison_report.module_disabled(module)
+            if not step.module_enabled:
+                if step.allowed:
+                    blocked_actions.append(step)
+                step.allowed = False
+                step.blocked_reason = {
+                    "warehouse_coin_expand": "本次未启用铁盟币扩容。",
+                    "order_deliver": "本次未启用交付，保留订单。",
+                    "order_delete_free": "本次未启用免费删单，保留订单。",
+                }.get(module, "本次未启用此模块。")
+
     return PrisonExecutionPlan(
         uid=prison_report.uid,
         phase=prison_report.phase,
@@ -792,10 +864,8 @@ def build_semi_auto_guidance(
         for o in skipped
         if o.action_type in ("produce_good", "raw_start_production")
     ]
-    truly_no_idle = any(
-        any(kw in o.detail for kw in ("请先选择生产人员", "空闲", "暂无空闲"))
-        for o in prod_skips
-    )
+    truly_no_idle = any(any(kw in o.detail for kw in ("没有空闲", "暂无空闲", "无剩余空闲")) for o in prod_skips)
+    unverified_staffing = [o.target for o in prod_skips if "未核实新增配员" in o.detail]
     lack_materials = any("原料不足" in o.detail for o in prod_skips)
     if prisoner_gap >= 4 or truly_no_idle or lack_materials:
         reasons: list[str] = []
@@ -808,12 +878,13 @@ def build_semi_auto_guidance(
 
         farm_tips = [t for t in prison_report.prisoner_farming_recommendations if not str(t).startswith("当前在监")]
         steps: list[str] = [
-            "狱内「办理入住」（仅物理停靠云岫桥基地时可提交）、原料/生产车间配员与设组长已由脚本自动接管，无需回整顿中心手工调整。",
+            f"{'、'.join(unverified_staffing)}未能确认新增配员，请先核实可用人手和筛选条件。"
+            if unverified_staffing else "办理入住需物理停靠云岫桥基地，可开启自动接管，配员和开工结果以本次回执为准。",
         ]
         if farm_tips:
             steps.append(f"若要加快扩编，请在整顿中心外使用澄明度/扫荡刷本抓囚：{'；'.join(farm_tips[:2])}。")
         else:
-            steps.append("可在外部刷每日材料本或活动本补抓囚犯后再跑一趟，脚本会自动办理入住并上工。")
+            steps.append("可在每日材料本或活动本补抓囚犯后再运行一次。")
 
         guides.append(
             SemiAutoGuideItem(
@@ -862,7 +933,7 @@ def build_semi_auto_guidance(
                 title=f"转运中心绑定城市锚点：{' / '.join(desired_anchors)}",
                 why_manual="城市锚点选择需一次性下拉绑定，人工设好后即长期生效，供带囚犯与毕业高价出货。",
                 steps=[
-                    f"进总览右翼「转运中心」，绑定推荐锚点城市：{' / '.join(desired_anchors)}（当前缺 {'、'.join(missing_anchors)}）。",
+                    f"进总览右翼「转运中心」核实未记录的锚点（{'、'.join(missing_anchors)}），尚未绑定时再设置。",
                 ],
             )
         )
@@ -871,10 +942,10 @@ def build_semi_auto_guidance(
     if run_receipt is not None:
         failed_outcomes = [o for o in skipped if o.status == "failed"]
         unlock_fallbacks = [
-            o for o in skipped if o.action_type == "building_unlock"
+            o for o in skipped if o.action_type == "building_unlock" and "已升级" not in o.detail
         ]
         order_del_fallbacks = [
-            o for o in skipped if o.action_type == "order_delete_free"
+            o for o in skipped if o.action_type == "order_delete_free" and "已关闭" not in o.detail
         ]
         if unlock_fallbacks:
             targets = "、".join(dict.fromkeys(o.target for o in unlock_fallbacks))
@@ -918,10 +989,15 @@ def build_semi_auto_guidance(
 
     # 4. 桦石护栏触发或低余电说明
     has_blocked_huashi = any(g.status == "blocked_by_guardrail" for g in prison_report.guarded_huashi_actions)
-    if guard_aborts or (prison_report.phase == "rush_leveling" and int(prison_report.power_free) < 2000 and has_blocked_huashi):
+    huashi_guards = [
+        g for g in guard_aborts
+        if g.action_type == "power_center_guard" or "huashi" in g.action_type or "桦石" in g.detail
+    ]
+    if huashi_guards or (prison_report.phase == "rush_leveling" and prison_report.power_max > 0
+                         and int(prison_report.power_free) < 2000 and has_blocked_huashi):
         abort_desc = (
-            f"本次护栏已拦截：{', '.join(g.target for g in guard_aborts)}"
-            if guard_aborts
+            f"本次护栏已拦截：{', '.join(g.target for g in huashi_guards)}"
+            if huashi_guards
             else f"当前余电仅 {int(prison_report.power_free):,}，已屏蔽 3,500 桦石安装电机选项"
         )
         guides.append(

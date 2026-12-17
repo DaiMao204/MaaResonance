@@ -25,6 +25,7 @@ from maa_resonance.logic.auto_shop import (
     compute_rule_remaining_quota,
     compute_shop_config_hash,
     compute_shop_next_run,
+    exchange_balance_after,
     format_shop_buy_rules,
     format_timestamp,
     load_auto_shop_state,
@@ -255,6 +256,11 @@ class AutoShopLogicTest(unittest.TestCase):
         self.assertEqual(parse_compact_number("150万"), 1500000)
 
         self.assertEqual(parse_exchange_cost_pair("30.3k/150"), (30300, 150))
+        for text in ("5，000/5，000", "5 000 / 5 000", "5000/5k"):
+            self.assertEqual(parse_exchange_cost_pair(text), (5000, 5000))
+        for text in ("5000/5,00", "5000/5 00", "5000/5.000", "5000/5，", "5000/5k?", "5000/0",
+                     "5000/I", "5000/1 100/?", "5000/1 100/10 000", "5000/1 100/0"):
+            self.assertEqual(parse_exchange_cost_pairs(text), [], msg=text)
         self.assertEqual(
             parse_exchange_cost_pairs("2.1k/300 30.3k/1.5k 33.6m/1m"),
             [(2100, 300), (30300, 1500), (33600000, 1000000)],
@@ -294,6 +300,30 @@ class AutoShopLogicTest(unittest.TestCase):
         _paint_bgr(img, 835, 136, 875, 154, (45, 140, 235))  # orange ribbon (BGR)
         _paint_bgr(img, 835, 184, 875, 202, (50, 175, 225))  # yellow glow (BGR)
         self.assertEqual(classify_fuming_medal_slot(img, cost_gold), "gold_medal")
+
+    def test_emulator_shop_balance_and_fuming_item_identity(self):
+        # Scored OCR from the 1280x720 shop replays. The first 一 was read as
+        # a hyphen on one frame. It must keep the same key on the next scan.
+        self.assertEqual(parse_hq_balances([
+            {"text": "H", "box": [830, 98, 25, 30], "score": 0.353},
+            {"text": "6994071", "box": [855, 100, 92, 31], "score": 1.0},
+            {"text": "15179900890", "box": [1011, 104, 136, 25], "score": 1.0},
+        ]), {"ticket": 6994071, "gold": 15179900890})
+        img = np.full((720, 1280, 3), 28, dtype=np.uint8)
+        _paint_bgr(img, 825, 557, 865, 582, (220, 120, 70))
+        _paint_bgr(img, 825, 606, 865, 628, (190, 80, 140))
+        for name in ("-般武装改造凭证", "一般武装改造凭证"):
+            row, = parse_exchange_shop_rows([
+                {"text": name + "×1", "box": [634, 634, 151, 23], "score": 0.97},
+                {"text": "95.3k/50", "box": [819, 634, 71, 20], "score": 0.999},
+                {"text": "当日剩余5次", "box": [1142, 633, 96, 25], "score": 0.999},
+            ], img, classify_medal=True)
+            self.assertEqual((row["name"], row["period"], row["remaining"]), ("一般武装改造凭证", "daily", 5))
+            self.assertEqual(row["costs"], [{"balance": 95300, "unit_cost": 50, "medal": "purple_medal"}])
+            self.assertEqual(exchange_balance_after(row, [row], "purple_medal"), "95.3k")
+            self.assertIsNone(exchange_balance_after(row, [row], "gold_medal"))
+        self.assertFalse(shop_item_name_matches("-般武装改造凭证", "特殊武装改造特许"))
+        self.assertEqual(normalize_shop_item_name("-般其他商品"), "-般其他商品")
 
     def test_hq_cards_exchange_rows_and_confirm_popup_parsers(self) -> None:
         img = np.full((720, 1280, 3), 28, dtype=np.uint8)
@@ -672,7 +702,8 @@ class AutoShopLogicTest(unittest.TestCase):
                     )
                     res2 = action.run(ctx, argv_esc)
 
-                self.assertTrue(getattr(res2, "success", True))
+                self.assertFalse(res2.success)
+                self.assertFalse(state_path.exists())
                 self.assertTrue(any("CancelCurrency" in n for n in tapped_names))
                 self.assertFalse(any("Confirm" in n for n in tapped_names))
 
@@ -1053,6 +1084,7 @@ class AutoShopLogicTest(unittest.TestCase):
                 result, _, taps, confirmations = self._replay_purchase("chamber", 99, 45, costs=mileage, fault=fault)
                 self.assertEqual(confirmations, [])
                 self.assertEqual(result[1], [])
+                self.assertFalse(result[0])
                 if fault == "modal":
                     self.assertFalse(result[0])
                 else:
@@ -1070,6 +1102,7 @@ class AutoShopLogicTest(unittest.TestCase):
                 result, _, _, confirmations = self._replay_purchase("hq", 5, 50, fault=fault)
                 self.assertEqual(confirmations, [])
                 self.assertEqual(result[1], [])
+                self.assertFalse(result[0])
         _, _, _, confirmations = self._replay_purchase("hq", 5, 50, price=lambda q: q * 10)
         self.assertEqual(confirmations, [(5, 50)])
 
@@ -1083,9 +1116,11 @@ class AutoShopLogicTest(unittest.TestCase):
             _, _, _, confirmations = self._replay_purchase("fuming", 5, 75, costs=costs)
             self.assertEqual(confirmations, [(2, 2)])
         for costs in ([gold, dict(purple, medal="unknown")], [purple, purple], [dict(gold, balance=None)]):
-            _, _, _, confirmations = self._replay_purchase("fuming", 5, 0, costs=costs)
+            result, _, _, confirmations = self._replay_purchase("fuming", 5, 0, costs=costs)
+            self.assertFalse(result[0])
             self.assertFalse(confirmations)
-        _, _, _, confirmations = self._replay_purchase("fuming", 5, 0, costs=[gold, purple], allow_gold=False)
+        result, _, _, confirmations = self._replay_purchase("fuming", 5, 0, costs=[gold, purple], allow_gold=False)
+        self.assertTrue(result[0])
         self.assertFalse(confirmations)
 
     def test_fuming_reads_grouped_cost_text_and_rejects_missing_second_price(self) -> None:

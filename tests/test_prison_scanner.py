@@ -555,7 +555,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 fake_img = np.zeros((720, 1280, 3), dtype=np.uint8)
                 tapped_points: list[tuple[str, tuple[int, int]]] = []
 
-                def fake_ocr(_ctx, _img, node_name: str, _roi):
+                def fake_ocr(_ctx, _img, node_name: str, _roi, *, include_score=False):
                     if node_name.endswith(("InitTop", "TopBar", "ShopPreTop", "OrdPreTop")) or "BackTop" in node_name:
                         return [
                             {"text": "整顿中心 LV7", "box": [370, 20, 120, 28]},
@@ -589,10 +589,11 @@ class PrisonPlanActionTests(unittest.TestCase):
                             {"text": "成品仓库 0/250", "box": [640, 130, 160, 28]},
                         ]
                     if "WhTop" in node_name:
+                        self.assertTrue(include_score)
                         return [
-                            {"text": "铁盟币 31,641,061", "box": [520, 22, 180, 28]},
-                            {"text": "桦石 14,880", "box": [780, 22, 120, 28]},
-                            {"text": "工票 7,500", "box": [980, 22, 120, 28]},
+                            {"text": "铁盟币 31,641,061", "box": [520, 22, 180, 28], "score": .99},
+                            {"text": "桦石 14,880", "box": [780, 22, 120, 28], "score": .99},
+                            {"text": "工票 7,500", "box": [980, 22, 120, 28], "score": .99},
                         ]
                     if "OrdChk" in node_name or "OrdHdr" in node_name:
                         return [{"text": "黑月服装订单站", "box": [120, 25, 220, 32]}]
@@ -625,6 +626,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 with (
                     patch.object(ppa, "ROOT_PATH", tmp_root),
                     patch.object(ppa, "_navigate_lobby_to_prison", return_value=(True, "8820083699", {}, "ok_drawer")),
+                    patch.object(ppa, "_return_prison_to_lobby", return_value=True) as finish,
                     patch.object(ppa, "safe_screencap", return_value=fake_img),
                     patch.object(ppa, "ocr_roi", side_effect=fake_ocr),
                     patch.object(ppa, "tap_point", side_effect=fake_tap),
@@ -635,6 +637,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 ):
                     result = ppa.PrisonPlanScanAction().run(ctx, argv)
 
+                finish.assert_called_once_with(ctx, "PrisonPlanFinishLobby")
                 self.assertTrue(result.success)
                 # 确认只点过 仓库 / 订单 / 返回，绝无升级/消费动作
                 tap_names = [name for name, _pt in tapped_points]
@@ -684,7 +687,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                            "auto_open_report": False, "diag_export_mode": "log"}
                 ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), get_node_data=lambda _n: None)
 
-                def ocr(_ctx, _img, name, _roi):
+                def ocr(_ctx, _img, name, _roi, *, include_score=False):
                     if "Top" in name:
                         return [{"text": "整顿中心 LV7", "box": [370, 20, 120, 28]}]
                     if "Dock" in name:
@@ -746,6 +749,7 @@ class PrisonPlanActionTests(unittest.TestCase):
     def test_lobby_and_subpage_recovery_send_no_input_on_blank_frames(self) -> None:
         with offline_agent_import():
             import agent.prison_plan_action as ppa
+        from agent import planning_lobby
         from agent.utils import lobby_nav
         ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
         for brightness in (0, 255):
@@ -755,6 +759,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 patch.object(ppa, "safe_screencap", return_value=frame),
                 patch.object(ppa, "ocr_roi", return_value=[]),
                 patch.object(ppa, "tap_point") as prison_tap,
+                patch.object(planning_lobby, "sleep_with_stop", return_value=True),
                 patch.object(lobby_nav, "safe_screencap", return_value=frame),
                 patch.object(lobby_nav, "ocr_roi", return_value=[]),
                 patch.object(lobby_nav, "tap_point") as lobby_tap,
@@ -799,12 +804,14 @@ class PrisonPlanActionTests(unittest.TestCase):
                         "_navigate_lobby_to_prison",
                         return_value=(False, "8820083699", {"clarity_estimate": 57, "coins": 31_771_061, "huashi": 14_880}, "not_at_yunxiuqiao"),
                     ),
+                    patch.object(ppa, "_return_prison_to_lobby") as finish,
                     patch.object(ppa, "_open_report_in_browser", return_value=True),
                     redirect_stdout(buf),
                 ):
                     result = ppa.PrisonPlanScanAction().run(ctx, SimpleNamespace(custom_action_param="{}"))
 
                 self.assertFalse(result.success)
+                finish.assert_not_called()
                 planning = tmp_root / "config" / "planning"
                 self.assertEqual(list(planning.glob("latest_report*")), [])
                 self.assertEqual(list(planning.glob("prison_state*")), [])
@@ -850,7 +857,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                         entered_prison["value"] = True
                     return True
 
-                def fake_ocr(_ctx, _img, node_name: str, _roi):
+                def fake_ocr(_ctx, _img, node_name: str, _roi, *, include_score=False):
                     if node_name.endswith("InitTop") or node_name.endswith("InitDock"):
                         return [{"text": "桥梁管理中心"}]
                     if not entered_prison["value"]:
@@ -962,7 +969,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                         in_orders_screen["value"] = False
                     return True
 
-                def fake_ocr(_ctx, _img, node_name: str, _roi):
+                def fake_ocr(_ctx, _img, node_name: str, _roi, *, include_score=False):
                     if node_name.endswith(("InitTop", "TopBar")) or "Top" in node_name:
                         return [
                             {"text": "LV7", "box": [432, 13, 42, 30]},
@@ -1026,6 +1033,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 with (
                     patch.object(ppa, "ROOT_PATH", tmp_root),
                     patch.object(ppa, "_navigate_lobby_to_prison", return_value=(True, "8820083699", {}, "ok_drawer")),
+                    patch.object(ppa, "_return_prison_to_lobby", return_value=True),
                     patch.object(ppa, "safe_screencap", return_value=fake_img),
                     patch.object(ppa, "ocr_roi", side_effect=fake_ocr),
                     patch.object(ppa, "tap_point", side_effect=fake_tap),
@@ -1095,7 +1103,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                         stage_a["phase"] = "overview"
                     return True
 
-                def fake_ocr_a(_ctx, _img, node_name: str, _roi):
+                def fake_ocr_a(_ctx, _img, node_name: str, _roi, *, include_score=False):
                     ph = stage_a["phase"]
                     if node_name.endswith("InitTop") or node_name.endswith("InitDock") or node_name.endswith("InitBreakout"):
                         return [{"text": "桥梁管理中心"}] if not node_name.endswith("InitBreakout") else []
@@ -1145,7 +1153,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 saved_a = json.loads((tmp_root / "config" / "planning" / "prison_state_8820083699.json").read_text(encoding="utf-8"))
                 self.assertEqual(saved_a["prison"]["level"], 8)
 
-            # 3) 启动画面本身即停在越狱报告弹窗 -> 原地关闭并进入扫描，无需绕回大厅
+            # 3) 从越狱报告弹窗起步，关闭后核对账号并重新进场，收尾仍须回厅。
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_root = Path(tmp_dir)
                 acc_dir = tmp_root / "config" / "accounts"
@@ -1164,7 +1172,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                         stage_b["phase"] = "overview"
                     return True
 
-                def fake_ocr_b(_ctx, _img, node_name: str, _roi):
+                def fake_ocr_b(_ctx, _img, node_name: str, _roi, *, include_score=False):
                     if stage_b["phase"] == "breakout":
                         if "InitBreakout" in node_name:
                             return [{"text": "整顿中心"}, {"text": "越狱报告"}]
@@ -1190,7 +1198,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                 with (
                     patch.object(ppa, "ROOT_PATH", tmp_root),
                     patch.object(ppa, "_navigate_lobby_to_prison", return_value=(True, "8820083699", {}, "ok_drawer")),
-                    patch.object(ppa, "return_to_lobby", side_effect=AssertionError("原地关弹窗即可，不应退回大厅")),
+                    patch.object(ppa, "_return_prison_to_lobby", return_value=True) as finish,
                     patch.object(ppa, "safe_screencap", return_value=fake_img),
                     patch.object(ppa, "ocr_roi", side_effect=fake_ocr_b),
                     patch.object(ppa, "tap_point", side_effect=fake_tap_b),
@@ -1202,6 +1210,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                     res_b = ppa.PrisonPlanScanAction().run(ctx_b, SimpleNamespace(custom_action_param="{}"))
 
                 self.assertTrue(res_b.success)
+                finish.assert_called_once_with(ctx_b, "PrisonPlanFinishLobby")
                 self.assertIn(("PrisonPlanInitBreakoutDismiss", PRISON_BREAKOUT_DISMISS_POINT), taps_b)
                 saved_b = json.loads((tmp_root / "config" / "planning" / "prison_state_8820083699.json").read_text(encoding="utf-8"))
                 self.assertEqual(saved_b["prison"]["level"], 8)
@@ -1252,7 +1261,7 @@ class PrisonPlanActionTests(unittest.TestCase):
                         stage["phase"] = "overview"
                     return True
 
-                def fake_ocr(_ctx, _img, node_name: str, _roi):
+                def fake_ocr(_ctx, _img, node_name: str, _roi, *, include_score=False):
                     ph = stage["phase"]
                     if node_name.endswith(("InitTop", "InitDock", "InitBreakout", "InitReward", "InitTip")):
                         return [{"text": "桥梁管理中心"}] if node_name.endswith(("InitTop", "InitDock")) else []

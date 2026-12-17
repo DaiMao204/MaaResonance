@@ -31,6 +31,7 @@ from maa_resonance.logic.activity_hub import (
     is_category_expanded,
     list_category_card_labels,
 )
+from maa_resonance.logic.consumption_ocr import trusted_entry
 from maa_resonance.logic.daily_routine import (
     ACTIVITY_CARD_BOTTOM_ROI,
     ACTIVITY_CHEST_MILESTONES,
@@ -65,8 +66,8 @@ from maa_resonance.logic.daily_routine import (
     LOBBY_REVENUE_PILL_ROI,
     LOBBY_RIGHT_MID_ROI,
     MAIL_BOTTOM_ROI,
-    MAIL_CLAIM_ALL_FALLBACK,
     MAIL_CLAIM_ALL_ROI,
+    MAIL_STATUS_ROI,
     PASS_BOTTOM_TABS_ROI,
     PASS_CLAIM_ALL_ROI,
     PASS_DAILY_TAB_FALLBACK,
@@ -93,6 +94,7 @@ from maa_resonance.logic.daily_routine import (
     REWARD_POPUP_TOP_SAFE_POINT,
     TOP_BACK_POINT,
     TOP_HOME_POINT,
+    drawer_mail_badge,
     find_all_players_tab_point,
     find_battle_pass_claim_all_point,
     find_battle_pass_daily_tab_point,
@@ -144,6 +146,7 @@ from maa_resonance.logic.daily_routine import (
     is_ribbon_checkin_screen_entries,
     is_tiger_wealth_ranking_entries,
     is_top_home_button_visible,
+    mail_attachment_state,
     parse_battle_pass_title,
     parse_daily_activity_score,
     parse_like_progress,
@@ -166,6 +169,9 @@ def _ocr_roi(
     node_name: str,
     roi: tuple[int, int, int, int],
 ) -> list[dict[str, Any]]:
+    if roi in (PASS_TITLE_ROI, MAIL_BOTTOM_ROI, MAIL_CLAIM_ALL_ROI, MAIL_STATUS_ROI,
+               DISPATCH_CLAIM_BTN_ROI, DISPATCH_REPORT_BTN_ROI):
+        return ocr_roi(context, image, node_name, roi, include_score=True)
     return ocr_roi(context, image, node_name, roi)
 
 
@@ -291,7 +297,31 @@ def _open_drawer(context: Context, prefix: str) -> tuple[Any | None, list[dict[s
 
 @AgentServer.custom_action("daily_routine_mail")
 class DailyRoutineMailAction(CustomAction):
-    """Open Mail from the drawer, tap '一键领取', dismiss popup, and return to lobby."""
+    """Check attachment state, then claim once if needed and check for a receipt."""
+
+    def _check_claim(self, context: Context, prefix: str, *, pending: bool) -> bool:
+        def receipt(frame: Any, index: int) -> bool:
+            title = ocr_roi(context, frame, f"{prefix}RewardTitle{index}", REWARD_POPUP_TITLE_ROI, include_score=True)
+            return any(trusted_entry(e) and re.sub(r"\s+", "", str(e.get("text"))) == "获得物品" for e in title)
+
+        img, received, aborted = _poll_screen(context, receipt, initial_delay=0.7, interval=0.4, max_checks=3)
+        if aborted:
+            return False
+        if received:
+            print("[DailyRoutine] 邮箱已确认「获得物品」回执。", flush=True)
+            return _dismiss_reward_popup_if_present(context, f"{prefix}AfterClaim", img)
+
+        bottom = _ocr_roi(context, img, f"{prefix}AfterBottom", MAIL_BOTTOM_ROI)
+        if is_mail_screen_entries(bottom):
+            state = mail_attachment_state(_ocr_roi(context, img, f"{prefix}AfterRows", MAIL_STATUS_ROI))
+            if state == "claimed":
+                print("[DailyRoutine] 可见邮件均显示已领取，未见本次新增奖励回执。", flush=True)
+                return True
+            if state == "unknown" and not pending:
+                print("[DailyRoutine] 已检查邮箱，未见新增奖励回执，附件状态未能完整读取。", flush=True)
+                return True
+        print("[DailyRoutine] 未见邮箱奖励回执，也未能确认待领附件已处理。", flush=True)
+        return False
 
     @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
@@ -304,42 +334,66 @@ class DailyRoutineMailAction(CustomAction):
             _return_to_lobby(context, f"{prefix}Abort")
             return CustomAction.RunResult(success=False)
 
-        mail_entered = False
+        # The button stays bright even with all attachments claimed. Require
+        # independent evidence from the drawer and all four visible rows to skip.
+        badge = drawer_mail_badge(img)
+        pending = badge is True
+
+        def inspect_mail(frame: Any, index: int) -> tuple[str, tuple[int, int] | None] | None:
+            nonlocal pending
+            tag = f"{attempt}_{index}"
+            bottom = _ocr_roi(context, frame, f"{prefix}Bottom{tag}", MAIL_BOTTOM_ROI)
+            if not is_mail_screen_entries(bottom):
+                return None
+            state = mail_attachment_state(_ocr_roi(context, frame, f"{prefix}Rows{tag}", MAIL_STATUS_ROI))
+            pending = pending or state == "pending"
+            if state == "claimed" and badge is False and not pending:
+                return "skip", None
+            claim_pt = find_mail_claim_all_point(bottom) or find_mail_claim_all_point(
+                _ocr_roi(context, frame, f"{prefix}ClaimBtn{tag}", MAIL_CLAIM_ALL_ROI)
+            )
+            if claim_pt and (pending or state == "claimed" or index >= 2):
+                return "claim", claim_pt
+            return ("missing", None) if index == 3 else None
+
         for attempt in range(2):
             if not _tap_point(context, f"{prefix}RailMail{attempt}", DRAWER_MAIL_ICON_POINT):
                 return CustomAction.RunResult(success=False)
-            img, matched, aborted = _poll_screen(
+
+            img, result, aborted = _poll_screen(
                 context,
-                lambda frame, idx, _att=attempt: is_mail_screen_entries(
-                    _ocr_roi(context, frame, f"{prefix}Bottom{_att}_{idx}", MAIL_BOTTOM_ROI)
-                ),
+                inspect_mail,
                 initial_delay=1.0,
                 interval=0.5,
                 max_checks=4,
             )
             if aborted:
                 return CustomAction.RunResult(success=False)
-            if matched:
-                mail_entered = True
+            if result or not _is_drawer(context, f"{prefix}RetryDrawer{attempt}", img)[0]:
                 break
 
-        if not mail_entered:
+        if not result:
             print("[DailyRoutine] 未识别到邮箱底部操作栏，跳过邮箱领取。", flush=True)
             _return_to_lobby(context, f"{prefix}Back")
             return CustomAction.RunResult(success=False)
 
-        claim_entries = _ocr_roi(context, img, f"{prefix}ClaimBtn", MAIL_CLAIM_ALL_ROI)
-        claim_pt = find_mail_claim_all_point(claim_entries) or MAIL_CLAIM_ALL_FALLBACK
+        decision, claim_pt = result
+        if decision == "skip":
+            print("[DailyRoutine] 邮箱无红点，四封可见邮件均已领取，跳过一键领取。", flush=True)
+            returned = _return_to_lobby(context, f"{prefix}Done")
+            return CustomAction.RunResult(success=returned and not _is_stopping(context))
+        if claim_pt is None:
+            print("[DailyRoutine] 未能确认邮箱「一键领取」按钮，未点击。", flush=True)
+            _return_to_lobby(context, f"{prefix}Back")
+            return CustomAction.RunResult(success=False)
         if not _tap_point(context, f"{prefix}ClaimAll", claim_pt):
             return CustomAction.RunResult(success=False)
-        if not sleep_with_stop(context, 1.0):
+        print("[DailyRoutine] 已点击邮箱「一键领取」，正在核对结果。", flush=True)
+        checked = self._check_claim(context, prefix, pending=pending)
+        if _is_stopping(context):
             return CustomAction.RunResult(success=False)
-        if not _dismiss_reward_popup_if_present(context, f"{prefix}AfterClaim"):
-            return CustomAction.RunResult(success=False)
-
-        print("[DailyRoutine] 邮箱「一键领取」已执行完毕。", flush=True)
         returned = _return_to_lobby(context, f"{prefix}Done")
-        return CustomAction.RunResult(success=returned and not _is_stopping(context))
+        return CustomAction.RunResult(success=checked and returned and not _is_stopping(context))
 
 
 
@@ -388,79 +442,96 @@ class DailyRoutineDispatchAction(CustomAction):
             _return_to_lobby(context, f"{prefix}NotDispatch")
             return CustomAction.RunResult(success=False)
 
-        claimed_or_reassigned = False
-        for step in range(4):
-            if pending_img is not None:
-                img = pending_img
-                pending_img = None
-            else:
-                img = safe_screencap(context)
-                if img is None:
-                    return CustomAction.RunResult(success=False)
+        def _unverified(reason: str) -> CustomAction.RunResult:
+            print(f"[DailyRoutine] {reason}，未确认派遣处理完成。", flush=True)
+            if not _is_stopping(context):
+                _return_to_lobby(context, f"{prefix}Unverified")
+            return CustomAction.RunResult(success=False)
 
-            report_entries = _ocr_roi(context, img, f"{prefix}Report{step}", DISPATCH_REPORT_TITLE_ROI)
-            if is_dispatch_report_entries(report_entries):
-                btn_entries = _ocr_roi(context, img, f"{prefix}ReportBtns{step}", DISPATCH_REPORT_BTN_ROI)
-                action_pt = find_dispatch_report_action_point(btn_entries, reassign=reassign)
-                if action_pt is None:
-                    action_pt = (795, 641) if reassign else (501, 640)
-                if not _tap_point(context, f"{prefix}ReportAct{step}", action_pt):
-                    return CustomAction.RunResult(success=False)
-                if not sleep_with_stop(context, 1.1):
-                    return CustomAction.RunResult(success=False)
-                if not _dismiss_reward_popup_if_present(context, f"{prefix}ReportDismiss{step}"):
-                    return CustomAction.RunResult(success=False)
-                claimed_or_reassigned = True
-                action_label = "再次委托" if reassign else "关闭报告"
-                print(f"[DailyRoutine] 派遣委托报告已处理：{action_label}。", flush=True)
-                continue
+        def _claim_point(frame: Any, tag: str) -> tuple[int, int] | None:
+            entries = _ocr_roi(context, frame, f"{prefix}{tag}", DISPATCH_CLAIM_BTN_ROI)
+            return find_dispatch_claim_button_point([e for e in entries if trusted_entry(e)])
 
-            header_entries = _ocr_roi(context, img, f"{prefix}Header{step}", DISPATCH_HEADER_ROI)
-            if not is_dispatch_screen_entries(header_entries):
-                if claimed_or_reassigned:
-                    if not sleep_with_stop(context, 0.55):
+        def _after_claim(frame: Any, idx: int) -> str | None:
+            kind = _check_dispatch_open(frame, idx)
+            if kind == "report":
+                return kind
+            # 部分领取会直接回列表。等待切页，不能在旧领取按钮上连续点击。
+            if kind == "dispatch" and idx > 0 and not _claim_point(frame, f"AfterClaim{team}_{idx}"):
+                return kind
+            return None
+
+        action_label = "再次委托" if reassign else "关闭"
+
+        def _report_point(frame: Any, idx: int) -> tuple[int, int] | None:
+            if idx and _check_dispatch_open(frame, idx) != "report":
+                return None
+            entries = _ocr_roi(context, frame, f"{prefix}ReportBtns{team}_{idx}", DISPATCH_REPORT_BTN_ROI)
+            buttons = [e for e in entries if trusted_entry(e)
+                       and re.sub(r"\s+", "", str(e.get("text"))) == action_label]
+            return find_dispatch_report_action_point(buttons, reassign=reassign)
+
+        # 当前委托队伍上限为三队。选择卡片、领取、处理报告和验证返回属于同一队。
+        for team in range(3):
+            if open_kind == "dispatch":
+                claim_pt = _claim_point(pending_img, f"ClaimBtn{team}")
+                if claim_pt is None:
+                    strip = _ocr_roi(context, pending_img, f"{prefix}Strip{team}", DISPATCH_CARD_STRIP_ROI)
+                    card_pt = find_completed_dispatch_card_point(strip)
+                    if card_pt is None:
+                        if team == 0:
+                            print("[DailyRoutine] 派遣委托当前无可领取项，跳过。", flush=True)
+                        break
+                    if not _tap_point(context, f"{prefix}SelectCard{team}", card_pt):
                         return CustomAction.RunResult(success=False)
-                    retry_img = safe_screencap(context)
-                    if retry_img is None:
+                    _, claim_pt, aborted = _poll_screen(
+                        context,
+                        lambda frame, idx: _claim_point(frame, f"ClaimRetry{team}_{idx}")
+                        if _check_dispatch_open(frame, idx) == "dispatch" else None,
+                        initial_delay=0.75, interval=0.4, max_checks=3,
+                    )
+                    if aborted:
                         return CustomAction.RunResult(success=False)
-                    retry_rep = _ocr_roi(context, retry_img, f"{prefix}ReportRetry{step}", DISPATCH_REPORT_TITLE_ROI)
-                    retry_hdr = _ocr_roi(context, retry_img, f"{prefix}HeaderRetry{step}", DISPATCH_HEADER_ROI)
-                    if is_dispatch_report_entries(retry_rep) or is_dispatch_screen_entries(retry_hdr):
-                        pending_img = retry_img
-                        continue
-                    break
-                print("[DailyRoutine] 未能确认派遣委托界面，已停止领取。", flush=True)
-                _return_to_lobby(context, f"{prefix}LostDispatch")
+                    if not claim_pt:
+                        return _unverified("已完成的委托卡片未显示领取奖励按钮")
+                if not _tap_point(context, f"{prefix}Claim{team}", claim_pt):
+                    return CustomAction.RunResult(success=False)
+                pending_img, open_kind, aborted = _poll_screen(
+                    context, _after_claim, initial_delay=1.15, interval=0.45, max_checks=3,
+                )
+                if aborted:
+                    return CustomAction.RunResult(success=False)
+                if not open_kind:
+                    return _unverified("领取后仍未看到报告或更新后的派遣列表")
+                if open_kind == "dispatch":
+                    continue
+
+            # 报告标题可能比按钮先出现，只点击实际读出的目标按钮。
+            action_pt = _report_point(pending_img, 0)
+            if action_pt is None:
+                _, action_pt, aborted = _poll_screen(
+                    context, lambda frame, idx: _report_point(frame, idx + 1),
+                    initial_delay=0.4, interval=0.4, max_checks=2,
+                )
+                if aborted:
+                    return CustomAction.RunResult(success=False)
+                if not action_pt:
+                    return _unverified("委托报告目标按钮未读清")
+            if not _tap_point(context, f"{prefix}ReportAct{team}", action_pt):
                 return CustomAction.RunResult(success=False)
-
-            claim_entries = _ocr_roi(context, img, f"{prefix}ClaimBtn{step}", DISPATCH_CLAIM_BTN_ROI)
-            claim_pt = find_dispatch_claim_button_point(claim_entries)
-
-            if claim_pt is None:
-                strip_entries = _ocr_roi(context, img, f"{prefix}Strip{step}", DISPATCH_CARD_STRIP_ROI)
-                card_pt = find_completed_dispatch_card_point(strip_entries)
-                if card_pt is not None:
-                    if not _tap_point(context, f"{prefix}SelectCard{step}", card_pt):
-                        return CustomAction.RunResult(success=False)
-                    if not sleep_with_stop(context, 0.75):
-                        return CustomAction.RunResult(success=False)
-                    img = safe_screencap(context)
-                    if img is None:
-                        return CustomAction.RunResult(success=False)
-                    claim_entries = _ocr_roi(context, img, f"{prefix}ClaimRetry{step}", DISPATCH_CLAIM_BTN_ROI)
-                    claim_pt = find_dispatch_claim_button_point(claim_entries)
-
-            if claim_pt is not None:
-                if not _tap_point(context, f"{prefix}Claim{step}", claim_pt):
-                    return CustomAction.RunResult(success=False)
-                if not sleep_with_stop(context, 1.15):
-                    return CustomAction.RunResult(success=False)
-                claimed_or_reassigned = True
-                continue
-
-            if not claimed_or_reassigned:
-                print("[DailyRoutine] 派遣委托当前无可领取项，跳过。", flush=True)
-            break
+            if not sleep_with_stop(context, 1.1):
+                return CustomAction.RunResult(success=False)
+            if not _dismiss_reward_popup_if_present(context, f"{prefix}ReportDismiss{team}"):
+                return CustomAction.RunResult(success=False)
+            pending_img, open_kind, aborted = _poll_screen(
+                context, lambda frame, idx: "dispatch" if _check_dispatch_open(frame, idx) == "dispatch" else None,
+                initial_delay=0, interval=0.45, max_checks=3,
+            )
+            if aborted:
+                return CustomAction.RunResult(success=False)
+            if not open_kind:
+                return _unverified("委托报告操作后未回到派遣列表")
+            print(f"[DailyRoutine] 已点击「{action_label}」并返回派遣列表。", flush=True)
 
         returned = _return_to_lobby(context, f"{prefix}Done")
         return CustomAction.RunResult(success=returned and not _is_stopping(context))
@@ -790,6 +861,21 @@ class DailyRoutineBattlePassAction(CustomAction):
         bottom = _ocr_roi(context, image, f"{prefix}Bot", PASS_BOTTOM_TABS_ROI)
         return is_battle_pass_screen_entries(header, bottom)
 
+    def _read_pass_title(self, context: Context, prefix: str, image: Any) -> tuple[Any, str]:
+        """Retry uncertain OCR on fresh frames before touching any tabs or sidebar cards."""
+        for attempt in range(3):
+            tag = f"{prefix}Retry{attempt}" if attempt else prefix
+            if attempt:
+                if not sleep_with_stop(context, 0.25):
+                    return None, ""
+                image = safe_screencap(context)
+                if image is None or not self._is_on_pass_screen(context, tag, image):
+                    return None, ""
+            title = parse_battle_pass_title(_ocr_roi(context, image, tag, PASS_TITLE_ROI))
+            if title:
+                return image, title
+        return image, ""
+
     def _claim_claim_all_loop(self, context: Context, prefix: str, *, max_rounds: int = 2) -> bool:
         """Click bottom-right '一键领取' up to max_rounds. Returns (False only on stop)."""
         for step in range(max_rounds):
@@ -910,9 +996,11 @@ class DailyRoutineBattlePassAction(CustomAction):
             _return_to_lobby(context, f"{prefix}NotPass")
             return CustomAction.RunResult(success=False)
 
-        title_0 = parse_battle_pass_title(_ocr_roi(context, img, f"{prefix}Title0", PASS_TITLE_ROI))
+        img, title_0 = self._read_pass_title(context, f"{prefix}Title0", img)
+        if img is None:
+            return CustomAction.RunResult(success=False)
         visited_titles: set[str] = {title_0} if title_0 else set()
-        if not self._claim_current_pass(context, f"{prefix}_P0", title_0 or "Pass1"):
+        if not self._claim_current_pass(context, f"{prefix}_P0", title_0 or "第1本（名称未确认）"):
             return CustomAction.RunResult(success=False)
 
         prev_img = safe_screencap(context)
@@ -1000,11 +1088,15 @@ class DailyRoutineBattlePassAction(CustomAction):
                     left_pass_screen = True
                     break
 
-                new_title = parse_battle_pass_title(
-                    _ocr_roi(context, new_img, f"{prefix}Title{loop_idx}_{attempt_idx}", PASS_TITLE_ROI)
+                new_img, new_title = self._read_pass_title(
+                    context, f"{prefix}Title{loop_idx}_{attempt_idx}", new_img
                 )
-                switched = (bool(new_title) and not is_battle_pass_title_visited(new_title, visited_titles)) or (
-                    not new_title and images_differ_in_roi(prev_img, new_img, PASS_TITLE_ROI, threshold=15.0)
+                if new_img is None:
+                    return CustomAction.RunResult(success=False)
+                # A tap on the last card can leave the page unchanged even when
+                # OCR invents another title. Require a visual change as well.
+                switched = not is_battle_pass_title_visited(new_title, visited_titles) and images_differ_in_roi(
+                    prev_img, new_img, PASS_TITLE_ROI, threshold=8.0 if new_title else 15.0
                 )
                 if switched:
                     break

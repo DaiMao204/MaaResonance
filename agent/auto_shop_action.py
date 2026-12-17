@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from maa.agent.agent_server import AgentServer
 from maa.context import Context
 from maa.custom_action import CustomAction
 
-from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
+from agent.consumption_ocr import ocr_roi
+from agent.utils.action_helpers import parse_action_param, poll_screen, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import dismiss_reward_popup_if_present, is_stopping, open_drawer, return_to_lobby
 from agent.utils.network_guard import request_task_stop, retry_on_network_restart
@@ -19,6 +20,7 @@ from agent.utils.mall_nav import (
     select_mall_tab,
 )
 from maa_resonance.logic.auto_shop import (
+    CHAMBER_QUANTITY_ROI,
     DEFAULT_AUTO_SHOP_STATE_PATH,
     DEFAULT_CHAMBER_ITEMS,
     DEFAULT_CHAMBER_RESERVE,
@@ -40,21 +42,26 @@ from maa_resonance.logic.auto_shop import (
     compute_rule_remaining_quota,
     compute_shop_config_hash,
     compute_shop_next_run,
+    current_hq_purchases,
+    exchange_balance_after,
     format_shop_buy_rules,
     format_timestamp,
     load_auto_shop_state,
+    parse_chamber_minimum,
     parse_exchange_shop_rows,
     parse_hq_balances,
     parse_hq_shop_cards,
     parse_reserve_amount,
     parse_shop_confirm_popup,
     plan_affordable_quantity,
+    record_shop_receipt,
     resolve_shop_buy_rules,
     save_auto_shop_state,
     shop_item_name_matches,
     should_run_shop,
     update_shop_schedule_state,
 )
+from maa_resonance.logic.consumption_ocr import trusted_entry
 from maa_resonance.logic.daily_routine import (
     DRAWER_CLOSE_POINT,
     REWARD_POPUP_TITLE_ROI,
@@ -93,10 +100,18 @@ def _resolve_shop_params(context: Context, argv: Any) -> dict[str, Any]:
     return merged
 
 
-def _confirm_shop_receipt(context: Context, prefix: str, item: dict[str, Any], quantity: int, shop_kind: str) -> bool:
+ReceiptWriter = Callable[[str, dict[str, Any], int, str, int | None], dict[str, Any] | None]
+
+
+def _confirm_shop_receipt(
+    context: Context, prefix: str, item: dict[str, Any], quantity: int, shop_kind: str,
+    *, write_receipt: ReceiptWriter | None = None, total_price: int | None = None,
+) -> bool:
+    stock_rows: list[dict[str, Any]] = []
+
     def receipt(frame: Any, index: int) -> str | None:
         title = ocr_roi(context, frame, f"{prefix}Title{index}", REWARD_POPUP_TITLE_ROI)
-        if any("获得物品" in str(e.get("text") or "").replace(" ", "") for e in title):
+        if any(trusted_entry(e) and "获得物品" in str(e.get("text") or "").replace(" ", "") for e in title):
             return "reward"
         remaining = item.get("remaining")
         if not isinstance(remaining, int) or remaining < quantity:
@@ -111,6 +126,7 @@ def _confirm_shop_receipt(context: Context, prefix: str, item: dict[str, Any], q
             if (row["name"], row["period"], row.get("currency")) != (item["name"], item["period"], item.get("currency")):
                 continue
             if row.get("remaining") == remaining - quantity or (row["sold_out"] and remaining == quantity):
+                stock_rows.extend(rows)
                 return "stock"
         return None
 
@@ -121,9 +137,35 @@ def _confirm_shop_receipt(context: Context, prefix: str, item: dict[str, Any], q
     if aborted or not received:
         print("[AutoShop] 已提交付款，但未能确认获得物品，停止采购以便核对。", flush=True)
         return False
-    return received == "stock" or dismiss_reward_popup_if_present(
+    # A subsequent dialog dismissal or a later order may fail or restart.
+    # Commit the verified receipt before issuing another input.
+    saved = None
+    if write_receipt:
+        try:
+            saved = write_receipt(shop_kind, item, quantity, received, total_price)
+        except OSError as exc:
+            print(f"[AutoShop] 已确认购买 {item['name']} × {quantity}，保存回执失败，停止采购。{exc}", flush=True)
+            return False
+    if received != "stock" and not dismiss_reward_popup_if_present(
         context, prefix, image=frame, dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
-    )
+    ):
+        return False
+    if shop_kind != "hq" and saved and saved.get("quoted_costs"):
+        # A missing/rounded shelf reading must never lead to resubmission.
+        # The next normal state save will include the post-receipt observation.
+        rows = stock_rows
+        if received == "reward" and (shelf := safe_screencap(context)) is not None:
+            entries = ocr_roi(context, shelf, f"{prefix}BalanceAfter", EXCHANGE_LIST_ROI)
+            rows = parse_exchange_shop_rows(entries, shelf, classify_medal=shop_kind == "fuming")
+        for quote in saved["quoted_costs"]:
+            currency = quote["currency"]
+            before = quote.get("balance_before_text")
+            after = exchange_balance_after(item, rows, currency)
+            quote["balance_after_text"] = after
+            unit = {"mileage": "里程", "purple_medal": "蓝带紫章", "gold_medal": "橙带金章"}.get(currency, currency)
+            print(f"[AutoShop] {item['name']} × {quantity} 标价 {quote['total_price']} {unit}，"
+                  f"货架余额显示 {before or '未读取'} → {after or '未读取'}。", flush=True)
+    return True
 
 
 def _wait_popup(
@@ -166,6 +208,40 @@ def _verified_popup_quantity(
     if currency is not None and popup.get("currency") != currency:
         return None
     return quantity
+
+
+def _recheck_chamber_minimum(
+    context: Context, prefix: str, popup: dict[str, Any], row: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Recover a missing fraction only from a fresh, independently verified minimum."""
+    stock = row.get("remaining")
+    quote = (row["costs"][0]["unit_cost"], 1)
+    if (
+        not isinstance(stock, int) or stock < 1
+        or popup.get("invalid_quantity") or not popup.get("minimum_visible")
+        or popup.get("chamber_quote") != quote
+        or popup["item_name"] != row["name"]
+    ):
+        return popup
+    if not tap_point(context, f"{prefix}Minimum", popup["min_pt"]) or not sleep_with_stop(context, 0.45):
+        return None
+    frame = safe_screencap(context)
+    if frame is None:
+        return None
+    entries = ocr_roi(context, frame, f"{prefix}VerifyPopup", SHOP_POPUP_ROI)
+    refreshed = parse_shop_confirm_popup(entries, frame, shop_kind="chamber")
+    if refreshed is None:
+        return None
+    maximum = parse_chamber_minimum(ocr_roi(context, frame, f"{prefix}VerifyQty", CHAMBER_QUANTITY_ROI))
+    # The pressed 最少 button can fade to 最. Its label only authorizes the
+    # preceding tap, while the fresh quantity, quote and stock verify the result.
+    if (
+        maximum != stock or refreshed["item_name"] != row["name"]
+        or refreshed.get("invalid_quantity") or refreshed.get("chamber_quote") != quote
+        or refreshed.get("cur_qty") not in (None, 1) or refreshed.get("max_qty") not in (None, maximum)
+    ):
+        return dict(refreshed, cur_qty=None)
+    return dict(refreshed, cur_qty=1, max_qty=maximum)
 
 
 def _adjust_popup_quantity(
@@ -275,7 +351,8 @@ def _step_shop_scroll(
         return False, scroll_pos
     if not sleep_with_stop(context, 0.7):
         return False, scroll_pos
-    next_pos = scroll_pos + 1 if direction == "down" else max(0, scroll_pos - 1)
+    # Position zero is the first observed page, which can be mid-list.
+    next_pos = scroll_pos + 1 if direction == "down" else scroll_pos - 1
     return True, next_pos
 
 
@@ -299,6 +376,8 @@ def _run_black_moon_hq(
     ticket_reserve: int,
     *,
     submitted_orders: list[str] | None = None,
+    write_receipt: ReceiptWriter | None = None,
+    confirmed: dict[tuple[str, str, str], int] | None = None,
 ) -> tuple[bool, list[str], set[str], bool]:
     """Execute priority purchases inside '总部商店'.
 
@@ -338,7 +417,7 @@ def _run_black_moon_hq(
     seen_sold_out_keys: set[tuple[str, str, str]] = set()
     seen_page_hint: dict[tuple[str, str, str], int] = {}
     scroll_pos = 0
-    at_top = True
+    at_top = False
     at_bottom = False
 
     for rule_idx, rule in enumerate(active_rules):
@@ -367,6 +446,7 @@ def _run_black_moon_hq(
             expected_currency=expected_currency,
         )
         rule_done = False
+        rule_matched = False
 
         for direction in directions:
             if rule_done:
@@ -382,14 +462,17 @@ def _run_black_moon_hq(
                     ocr_roi(context, img, f"{prefix}R{rule_idx}Grid{page_step}", HQ_GRID_ROI),
                     img,
                 )
+                if not cards:
+                    print("[AutoShop] 黑月总部列表读取中断，本次检查未完成。", flush=True)
+                    return False, bought_logs, matched_periods, partial_due_to_budget
                 sig = tuple((c["name"], c["period"]) for c in cards)
                 if page_step > 0 and sig == prev_sig:
                     if direction == "down":
                         at_bottom = True
-                        scroll_pos = max(0, scroll_pos - 1)
+                        scroll_pos -= 1
                     else:
                         at_top = True
-                        scroll_pos = 0
+                        scroll_pos += 1
                     break
                 prev_sig = sig
 
@@ -406,6 +489,7 @@ def _run_black_moon_hq(
                         continue
                     if card["currency"] != expected_currency:
                         continue
+                    rule_matched = True
                     key = (card["name"], card["period"], card["currency"])
                     matched_periods.add(card["period"])
                     if key in settled_keys:
@@ -425,6 +509,7 @@ def _run_black_moon_hq(
                         rule,
                         remaining=card.get("remaining"),
                         limit_total=card.get("limit_total"),
+                        confirmed=(confirmed or {}).get(key, 0),
                     )
                     if allowed_qty is not None and allowed_qty <= 0:
                         print(
@@ -439,7 +524,8 @@ def _run_black_moon_hq(
 
                     cur_balance = bal.get(expected_currency)
                     if cur_balance is None:
-                        continue
+                        print(f"[AutoShop] 黑月总部「{card['name']}」余额未读清，本次检查未完成。", flush=True)
+                        return False, bought_logs, matched_periods, partial_due_to_budget
                     est_unit = card.get("unit_cost") or 1
                     if card.get("unit_cost") and cur_balance - est_unit < reserve:
                         print(
@@ -460,12 +546,8 @@ def _run_black_moon_hq(
                     if pop_aborted:
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     if popup is None:
-                        print(f"[AutoShop] 黑月总部点击「{card['name']}」未弹出确认窗，跳过。", flush=True)
-                        settled_keys.add(key)
-                        if rule.period is not None:
-                            rule_done = True
-                            break
-                        continue
+                        print(f"[AutoShop] 黑月总部「{card['name']}」未识别到购买确认窗，停止采购。", flush=True)
+                        return False, bought_logs, matched_periods, partial_due_to_budget
 
                     if not shop_item_name_matches(popup["item_name"], rule.item_name):
                         print(
@@ -474,11 +556,7 @@ def _run_black_moon_hq(
                         )
                         tap_point(context, f"{prefix}CancelMismatch{rule_idx}", popup["cancel_pt"])
                         sleep_with_stop(context, 0.55)
-                        settled_keys.add(key)
-                        if rule.period is not None:
-                            rule_done = True
-                            break
-                        continue
+                        return False, bought_logs, matched_periods, partial_due_to_budget
 
                     if popup["currency"] != expected_currency:
                         print(
@@ -487,19 +565,17 @@ def _run_black_moon_hq(
                         )
                         tap_point(context, f"{prefix}CancelCurrency{rule_idx}", popup["cancel_pt"])
                         sleep_with_stop(context, 0.55)
-                        settled_keys.add(key)
-                        if rule.period is not None:
-                            rule_done = True
-                            break
-                        continue
+                        return False, bought_logs, matched_periods, partial_due_to_budget
 
                     unit_cost = card.get("unit_cost") or popup.get("price") or 0
                     max_qty = popup.get("max_qty") or card.get("remaining") or 1
                     desired_qty = min(max_qty, allowed_qty) if allowed_qty is not None else max_qty
                     target_qty = plan_affordable_quantity(cur_balance, reserve, unit_cost, desired_qty)
                     if target_qty <= 0:
-                        tap_point(context, f"{prefix}CancelReserve{rule_idx}", popup["cancel_pt"])
-                        sleep_with_stop(context, 0.55)
+                        if not tap_point(context, f"{prefix}CancelReserve{rule_idx}", popup["cancel_pt"]):
+                            return False, bought_logs, matched_periods, partial_due_to_budget
+                        if not sleep_with_stop(context, 0.55) or unit_cost <= 0:
+                            return False, bought_logs, matched_periods, partial_due_to_budget
                         partial_due_to_budget = True
                         settled_keys.add(key)
                         if rule.period is not None:
@@ -523,7 +599,8 @@ def _run_black_moon_hq(
                     for dec_try in range(13):
                         final_qty = _verified_popup_quantity(adjusted, rule.item_name, expected_currency)
                         total_price = adjusted.get("price")
-                        if final_qty != expected_qty or not isinstance(total_price, int) or total_price <= 0:
+                        valid_quote = final_qty == expected_qty and isinstance(total_price, int) and total_price > 0
+                        if not valid_quote:
                             break
                         if cur_balance - total_price >= reserve:
                             verified = True
@@ -544,6 +621,9 @@ def _run_black_moon_hq(
                             return False, bought_logs, matched_periods, partial_due_to_budget
                         if not sleep_with_stop(context, 0.55):
                             return False, bought_logs, matched_periods, partial_due_to_budget
+                        if not valid_quote:
+                            print(f"[AutoShop] 黑月总部「{card['name']}」未能核实购买数量或价格，停止采购。", flush=True)
+                            return False, bought_logs, matched_periods, partial_due_to_budget
                         partial_due_to_budget = True
                         settled_keys.add(key)
                         if rule.period is not None:
@@ -557,7 +637,10 @@ def _run_black_moon_hq(
                         submitted_orders.append(f"黑月总部 {card['name']} × {final_qty}")
                     if not sleep_with_stop(context, 0.95):
                         return False, bought_logs, matched_periods, partial_due_to_budget
-                    if not _confirm_shop_receipt(context, f"{prefix}AfterBuy{rule_idx}", card, final_qty, "hq"):
+                    if not _confirm_shop_receipt(
+                        context, f"{prefix}AfterBuy{rule_idx}", card, final_qty, "hq",
+                        write_receipt=write_receipt, total_price=total_price,
+                    ):
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     bought_logs.append(f"{card['name']}({card['period']})x{final_qty}@{total_price}")
                     if final_qty < desired_qty:
@@ -593,6 +676,13 @@ def _run_black_moon_hq(
                     at_top = False
                 else:
                     at_bottom = False
+            else:
+                print("[AutoShop] 黑月总部达到翻页上限，本次检查未完成。", flush=True)
+                return False, bought_logs, matched_periods, partial_due_to_budget
+
+        if not rule_matched:
+            print(f"[AutoShop] 黑月总部未核实「{rule.raw}」的商品、周期和货币，本次检查未完成。", flush=True)
+            return False, bought_logs, matched_periods, partial_due_to_budget
 
     return True, bought_logs, matched_periods, partial_due_to_budget
 
@@ -606,6 +696,7 @@ def _run_exchange_shop(
     shop_kind: str,
     allow_gold_medal: bool = False,
     submitted_orders: list[str] | None = None,
+    write_receipt: ReceiptWriter | None = None,
 ) -> tuple[bool, list[str], set[str], bool]:
     """Execute priority exchanges inside Fuming Shop or Chamber Mileage Exchange."""
     if not rules:
@@ -638,7 +729,7 @@ def _run_exchange_shop(
     seen_sold_out_keys: set[tuple[str, str]] = set()
     seen_page_hint: dict[tuple[str, str], int] = {}
     scroll_pos = 0
-    at_top = True
+    at_top = False
     at_bottom = False
 
     for rule_idx, rule in enumerate(rules):
@@ -657,6 +748,7 @@ def _run_exchange_shop(
             at_bottom=at_bottom,
         )
         rule_done = False
+        rule_matched = False
 
         for direction in directions:
             if rule_done:
@@ -672,14 +764,17 @@ def _run_exchange_shop(
                     img,
                     classify_medal=classify_medal,
                 )
+                if not rows:
+                    print(f"[AutoShop] {shop_kind} 列表读取中断，本次检查未完成。", flush=True)
+                    return False, bought_logs, matched_periods, partial_due_to_budget
                 sig = tuple((r["name"], r["period"]) for r in rows)
                 if page_step > 0 and sig == prev_sig:
                     if direction == "down":
                         at_bottom = True
-                        scroll_pos = max(0, scroll_pos - 1)
+                        scroll_pos -= 1
                     else:
                         at_top = True
-                        scroll_pos = 0
+                        scroll_pos += 1
                     break
                 prev_sig = sig
 
@@ -694,6 +789,7 @@ def _run_exchange_shop(
                 for row in rows:
                     if not _rule_matches_item(rule, row["name"], row["period"]):
                         continue
+                    rule_matched = True
                     key = (row["name"], row["period"])
                     matched_periods.add(row["period"])
                     if key in settled_keys:
@@ -710,16 +806,13 @@ def _run_exchange_shop(
                         continue
 
                     costs = row.get("costs") or []
-                    if not costs:
-                        continue
-                    if shop_kind == "fuming" and not allow_gold_medal:
-                        if len(costs) != 1 or costs[0]["medal"] != "purple_medal":
-                            settled_keys.add(key)
-                            if rule.period is not None:
-                                rule_done = True
-                                break
-                            continue
-                    if shop_kind == "chamber" and len(costs) != 1:
+                    affordable = affordable_exchange_quantity(
+                        costs, reserve, shop_kind=shop_kind, allow_gold_medal=allow_gold_medal
+                    )
+                    if affordable is None:
+                        print(f"[AutoShop] {shop_kind}「{row['name']}」未能核实兑换价格或币种，停止兑换。", flush=True)
+                        return False, bought_logs, matched_periods, partial_due_to_budget
+                    if not allow_gold_medal and any(c["medal"] == "gold_medal" for c in costs):
                         settled_keys.add(key)
                         if rule.period is not None:
                             rule_done = True
@@ -739,13 +832,10 @@ def _run_exchange_shop(
                         continue
 
                     # The shelf may omit the limit. The modal supplies the actual maximum.
-                    affordable = affordable_exchange_quantity(
-                        costs, reserve, shop_kind=shop_kind, allow_gold_medal=allow_gold_medal
-                    )
                     if affordable <= 0:
                         print(
                             f"[AutoShop] {shop_kind} 跳过「{row['name']}」({row['period']}): "
-                            f"无法核实全部兑换货币满足保留下限 {reserve}。",
+                            f"可用余额不足或将低于保留下限 {reserve}。",
                             flush=True,
                         )
                         partial_due_to_budget = True
@@ -761,11 +851,8 @@ def _run_exchange_shop(
                     if pop_aborted:
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     if popup is None:
-                        settled_keys.add(key)
-                        if rule.period is not None:
-                            rule_done = True
-                            break
-                        continue
+                        print(f"[AutoShop] {shop_kind}「{row['name']}」未识别到兑换确认窗，停止兑换。", flush=True)
+                        return False, bought_logs, matched_periods, partial_due_to_budget
 
                     if not shop_item_name_matches(popup["item_name"], rule.item_name):
                         print(
@@ -774,12 +861,13 @@ def _run_exchange_shop(
                         )
                         tap_point(context, f"{prefix}CancelMismatch{rule_idx}", popup["cancel_pt"])
                         sleep_with_stop(context, 0.55)
-                        settled_keys.add(key)
-                        if rule.period is not None:
-                            rule_done = True
-                            break
-                        continue
+                        return False, bought_logs, matched_periods, partial_due_to_budget
 
+                    recheck = shop_kind == "chamber" and popup.get("cur_qty") is None and popup.get("max_qty") is None
+                    if recheck:
+                        popup = _recheck_chamber_minimum(context, f"{prefix}R{rule_idx}", popup, row)
+                        if popup is None:
+                            return False, bought_logs, matched_periods, partial_due_to_budget
                     max_qty = popup.get("max_qty") or row.get("remaining") or 1
                     desired_qty = min(max_qty, allowed_qty) if allowed_qty is not None else max_qty
                     target_qty = min(affordable, desired_qty)
@@ -794,17 +882,14 @@ def _run_exchange_shop(
                     if adjusted is None:
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     final_qty = _verified_popup_quantity(adjusted, rule.item_name)
-                    if final_qty != target_qty:
-                        if not tap_point(context, f"{prefix}CancelMismatch{rule_idx}", adjusted["cancel_pt"]):
-                            return False, bought_logs, matched_periods, partial_due_to_budget
-                        if not sleep_with_stop(context, 0.55):
-                            return False, bought_logs, matched_periods, partial_due_to_budget
-                        partial_due_to_budget = True
-                        settled_keys.add(key)
-                        if rule.period is not None:
-                            rule_done = True
-                            break
-                        continue
+                    if final_qty != target_qty or (recheck and (
+                        adjusted.get("chamber_quote") != (costs[0]["unit_cost"] * target_qty, target_qty)
+                        or adjusted.get("max_qty") != max_qty or adjusted.get("item_name") != row["name"]
+                    )):
+                        tap_point(context, f"{prefix}CancelMismatch{rule_idx}", adjusted["cancel_pt"])
+                        sleep_with_stop(context, 0.55)
+                        print(f"[AutoShop] {shop_kind}「{row['name']}」未能核实兑换数量，停止兑换。", flush=True)
+                        return False, bought_logs, matched_periods, partial_due_to_budget
                     if not tap_point(context, f"{prefix}ConfirmR{rule_idx}", adjusted["confirm_pt"]):
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     if submitted_orders is not None:
@@ -812,7 +897,10 @@ def _run_exchange_shop(
                         submitted_orders.append(f"{shop_label} {row['name']} × {final_qty}")
                     if not sleep_with_stop(context, 0.95):
                         return False, bought_logs, matched_periods, partial_due_to_budget
-                    if not _confirm_shop_receipt(context, f"{prefix}AfterBuy{rule_idx}", row, final_qty, shop_kind):
+                    if not _confirm_shop_receipt(
+                        context, f"{prefix}AfterBuy{rule_idx}", row, final_qty, shop_kind,
+                        write_receipt=write_receipt,
+                    ):
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     bought_logs.append(f"{row['name']}({row['period']})x{final_qty}")
                     if final_qty < desired_qty:
@@ -848,6 +936,13 @@ def _run_exchange_shop(
                     at_top = False
                 else:
                     at_bottom = False
+            else:
+                print(f"[AutoShop] {shop_kind} 达到翻页上限，本次检查未完成。", flush=True)
+                return False, bought_logs, matched_periods, partial_due_to_budget
+
+        if not rule_matched:
+            print(f"[AutoShop] {shop_kind} 未核实「{rule.raw}」的商品和周期，本次检查未完成。", flush=True)
+            return False, bought_logs, matched_periods, partial_due_to_budget
 
     return True, bought_logs, matched_periods, partial_due_to_budget
 
@@ -995,10 +1090,22 @@ class AutoShopRunAction(CustomAction):
             return CustomAction.RunResult(success=closed and sleep_with_stop(context, 0.7))
 
         state_dirty = False
+        confirmed_orders = 0
+
+        def save_receipt(kind: str, item: dict[str, Any], qty: int, evidence: str, total: int | None) -> dict[str, Any]:
+            nonlocal confirmed_orders
+            key = {"hq": "black_moon_hq", "chamber": "chamber_mileage", "fuming": "fuming"}[kind]
+            receipt = record_shop_receipt(state, uid, key, datetime.now(), item, qty, evidence, total)
+            save_auto_shop_state(DEFAULT_AUTO_SHOP_STATE_PATH, state)
+            confirmed_orders += 1
+            print(f"[AutoShop] 已保存购买回执 {item['name']} × {qty}（{evidence}）。", flush=True)
+            return receipt
 
         def failed() -> CustomAction.RunResult:
             if state_dirty:
                 save_auto_shop_state(DEFAULT_AUTO_SHOP_STATE_PATH, state)
+            if len(submitted_orders) == confirmed_orders and not is_stopping(context):
+                return_to_lobby(context, f"{prefix}Abort", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
             return CustomAction.RunResult(success=False)
 
         if run_hq or run_fuming:
@@ -1021,6 +1128,8 @@ class AutoShopRunAction(CustomAction):
                     ticket_rules,
                     hq_ticket_reserve,
                     submitted_orders=submitted_orders,
+                    write_receipt=save_receipt,
+                    confirmed=current_hq_purchases(state, uid, now),
                 )
                 if not ok:
                     return failed()
@@ -1049,6 +1158,7 @@ class AutoShopRunAction(CustomAction):
                     shop_kind="fuming",
                     allow_gold_medal=fuming_allow_gold,
                     submitted_orders=submitted_orders,
+                    write_receipt=save_receipt,
                 )
                 if not ok:
                     return failed()
@@ -1079,6 +1189,7 @@ class AutoShopRunAction(CustomAction):
                     chamber_reserve,
                     shop_kind="chamber",
                     submitted_orders=submitted_orders,
+                    write_receipt=save_receipt,
                 )
                 if not ok:
                     return failed()

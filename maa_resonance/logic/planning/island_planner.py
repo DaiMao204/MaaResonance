@@ -17,6 +17,7 @@ class IslandPlanOptions(BaseModel):
 
     reserve_coins: int = 15_000_000
     prefer_fish_farming: bool = False
+    trash_collection_blocked: bool = False
 
 
 class IslandStayDimension(BaseModel):
@@ -68,6 +69,7 @@ class IslandActionOutcome(BaseModel):
 class IslandRunReceipt(BaseModel):
     """单趟海岛自动执行全量回执。"""
 
+    interrupted_reason: str = ""
     exec_mode: str = "plan_only"
     auto_scope: str = "daily_fast"
     coins_before: int | None = None
@@ -89,15 +91,32 @@ class IslandRunReceipt(BaseModel):
     islands_expanded: int = 0
     expand_spent_coins: int = 0
     expand_spent_tickets: int = 0
+    battle_rewards: list[dict[str, int]] = Field(default_factory=list)
     executed: list[IslandActionOutcome] = Field(default_factory=list)
     skipped: list[IslandActionOutcome] = Field(default_factory=list)
     guard_aborts: list[IslandActionOutcome] = Field(default_factory=list)
 
 
     def token_balance_summary(self) -> str:
-        tickets = "未读" if self.tickets_after is None else f"{self.tickets_after:,}"
-        shells = "未读" if self.shells_after is None else f"{self.shells_after:,}"
+        def balance(before: int | None, after: int | None) -> str:
+            if after is not None:
+                return f"{after:,}"
+            return "未读" if before is None else f"入场 {before:,}（结束未读）"
+
+        tickets = balance(self.tickets_before, self.tickets_after)
+        shells = balance(self.shells_before, self.shells_after)
         return f"资材券 {tickets} · 贝币 {shells}"
+
+    def battle_reward_summary(self) -> str:
+        labels = {"coins": "铁盟币", "tickets": "资材券", "shells": "贝币", "visitors": "游客"}
+        return " · ".join(
+            f"{label} +{sum(row.get(key, 0) for row in self.battle_rewards):,}"
+            for key, label in labels.items() if any(key in row for row in self.battle_rewards)
+        )
+
+
+def _trash_storage_label(stored: int, capacity: int) -> str:
+    return f"{stored}/{capacity}" if capacity > 0 else f"{stored}（容量未读）"
 
 
 class IslandPlanReport(BaseModel):
@@ -112,12 +131,13 @@ class IslandPlanReport(BaseModel):
     trash_station_level: int = 1
     stability_current: int = 0
     stability_max: int = 200
-    active_monsters: int = 0
+    active_monsters: int | None = None
     cleanliness_pct: int = 100
     trash_rate_per_hour: int = 0
     trash_blocks_stored: int = 0
     trash_blocks_cap: int = 0
     visitors_current: int = 0
+    total_visitors: int | None = None
     visitors_capacity: int = 0
     reported_stay_days: float = 1.0
     stay_breakdown: IslandStayBreakdown = Field(default_factory=IslandStayBreakdown)
@@ -126,19 +146,35 @@ class IslandPlanReport(BaseModel):
     tax_rate_pct: float = 5.0
     invested_total: int = 0
     invest_remaining: int = 0
-    pending_revenue_coins: int = 0
+    pending_revenue_coins: int | None = None
     today_revenue_coins: int = 0
     material_tickets: int = 0
     shell_coins: int = 0
-    volleyball_coins: int = 0
-    coins_total: int = 0
+    volleyball_coins: int | None = 0
+    coins_total: int | None = 0
     reserve_coins: int = 15_000_000
-    spendable_coins: int = 0
+    spendable_coins: int | None = 0
     daily_actions: list[IslandRecommendation] = Field(default_factory=list)
     construction_milestones: list[IslandRecommendation] = Field(default_factory=list)
     graduated_checklist: list[IslandRecommendation] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
+
+    @property
+    def total_visitors_label(self) -> str:
+        return f"{self.total_visitors:,}" if self.total_visitors is not None else "未核实"
+
+    @property
+    def trash_storage_label(self) -> str:
+        return _trash_storage_label(self.trash_blocks_stored, self.trash_blocks_cap)
+
+    @property
+    def pending_revenue_label(self) -> str:
+        return "未读" if self.pending_revenue_coins is None else f"{self.pending_revenue_coins:,} 币"
+
+    @property
+    def monster_count_label(self) -> str:
+        return "怪物数量未读" if self.active_monsters is None else f"怪×{self.active_monsters}"
 
     @property
     def island_count_label(self) -> str:
@@ -292,7 +328,7 @@ def plan_island(
     warnings: list[str] = []
 
     # 1. 日常零风险动作（过渡期与毕业期共用）
-    if island.pending_revenue_coins > 0:
+    if island.pending_revenue_coins is not None and island.pending_revenue_coins > 0:
         daily_actions.append(
             IslandRecommendation(
                 category="daily",
@@ -306,23 +342,28 @@ def plan_island(
             IslandRecommendation(
                 category="daily",
                 priority="optional",
-                title="检查并收取营运收益",
-                reason="当前待领为 0 或未刷新；日常运行顺路核验营运概览。",
+                title="核实营运收益" if island.pending_revenue_coins is None else "暂无待领营运收益",
+                reason="未读清待领金额，请核对营收概览。" if island.pending_revenue_coins is None else "当前待领金额为 0。",
             )
         )
 
-    if island.trash_blocks_stored > 0 or island.cleanliness_pct < 100 or island.trash_pending_raw >= 100:
+    if opts.trash_collection_blocked:
+        daily_actions.append(IslandRecommendation(
+            category="daily", priority="blocker", title="核实压缩垃圾暂存区容量",
+            reason="本次收取被容量限制拦截，请先核实暂存空间，再尝试收取。",
+        ))
+    elif island.trash_blocks_stored > 0 or island.cleanliness_pct < 100 or island.trash_pending_raw >= 100:
         over_cap = island.trash_blocks_cap > 0 and island.trash_blocks_stored > island.trash_blocks_cap
         daily_actions.append(
             IslandRecommendation(
                 category="daily",
                 priority="blocker" if over_cap else "high",
-                title=f"一键收取海岛垃圾块（{island.trash_blocks_stored}/{max(1, island.trash_blocks_cap)}）",
+                title=f"一键收取海岛垃圾块 · {_trash_storage_label(island.trash_blocks_stored, island.trash_blocks_cap)}",
                 reason="点底栏扫帚进垃圾站后仅点右下角【一键收取】（直接收进火车暂存区），严禁点左侧一键处理；超48小时会降清洁度。",
             )
         )
 
-    if island.stability_current < island.stability_max or island.active_monsters > 0:
+    if island.active_monsters:
         rem = max(0, island.stability_max - island.stability_current)
         daily_actions.append(
             IslandRecommendation(
@@ -457,14 +498,16 @@ def plan_island(
     )
 
     # 4. 风险与大坑显式提醒
-    if island.cleanliness_pct < 100 or (
+    if opts.trash_collection_blocked:
+        warnings.append("压缩垃圾暂存区容量不足，本次未能收取，未使用付费处理。")
+    elif island.cleanliness_pct < 100 or (
         island.trash_blocks_cap > 0 and island.trash_blocks_stored >= island.trash_blocks_cap
     ):
         warnings.append(
-            f"海岛垃圾暂存已达 {island.trash_blocks_stored}/{max(1, island.trash_blocks_cap)}（清洁度 {island.cleanliness_pct}%），"
+            f"海岛垃圾暂存 {_trash_storage_label(island.trash_blocks_stored, island.trash_blocks_cap)}，清洁度 {island.cleanliness_pct}%，"
             "超 48 小时未清理会大幅降低海岛清洁度与游客收益，请优先运行【一键收取】。"
         )
-    if island.active_monsters > 0 and island.stability_current < island.stability_max:
+    if island.active_monsters and island.stability_current < island.stability_max:
         warnings.append(
             f"岛上当前滞留 {island.active_monsters} 只入侵生物（稳定 {island.stability_current}/{island.stability_max}），"
             "超 48 小时未清理将触发游客收益下降；打完总计 200 波后永久不再刷新。"
@@ -497,6 +540,7 @@ def plan_island(
         trash_blocks_stored=island.trash_blocks_stored,
         trash_blocks_cap=island.trash_blocks_cap,
         visitors_current=island.visitors_current,
+        total_visitors=island.total_visitors,
         visitors_capacity=island.visitors_capacity,
         reported_stay_days=island.avg_stay_days,
         stay_breakdown=stay_bd,
@@ -530,11 +574,12 @@ def format_island_plan_markdown(
         "",
         f"- **当前阶段**：{report.stage_label}",
         f"- **海岛等级 / 岛屿**：LV{report.island_level} · {report.island_count_label} · 木屋 LV{report.cabin_level}/6",
-        f"- **稳定与垃圾**：稳定 {report.stability_current}/{report.stability_max}（活跃怪 ×{report.active_monsters}） · "
-        f"垃圾站 LV{report.trash_station_level}（{report.trash_rate_per_hour}/h · 暂存 {report.trash_blocks_stored}/{report.trash_blocks_cap}）",
+        f"- **累计游客**：{report.total_visitors_label}",
+        f"- **稳定与垃圾**：稳定 {report.stability_current}/{report.stability_max}（{report.monster_count_label}） · "
+        f"垃圾站 LV{report.trash_station_level}（{report.trash_rate_per_hour}/h · 暂存 {report.trash_storage_label}）",
         f"- **营运与币**：分成 {report.share_ratio_pct:.1f}% / 票价 {report.ticket_price} / 税率 {report.tax_rate_pct:.1f}% "
-        f"· 估算游玩 {report.stay_breakdown.estimated_stay_days:.1f} 天（实显 {report.reported_stay_days:.1f} 天）",
-        f"- **最近记录的海岛代币**：资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,} · 排球奖币 {report.volleyball_coins:,}",
+        f"· 估算游玩 {report.stay_breakdown.estimated_stay_days:.1f} 天（实显 {report.reported_stay_days:.1f} 天） · 待领 {report.pending_revenue_label}",
+        f"- **最近记录的海岛代币**：资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,} · 排球奖币 {format(report.volleyball_coins, ',') if report.volleyball_coins is not None else '未读'}",
     ]
     if receipt is not None:
         lines.extend(
@@ -557,6 +602,11 @@ def format_island_plan_markdown(
             )
         if stage3a_parts:
             lines.append(f"- 建设投资：{' · '.join(stage3a_parts)}")
+        if receipt.battle_reward_summary():
+            lines.append(f"- 已读到的战斗奖励 {receipt.battle_reward_summary()}")
+        for item in receipt.skipped:
+            if item.stage in {"collect_trash", "auto_expand", "claim_revenue"}:
+                lines.append(f"- {item.target} · {item.detail}")
     lines.extend(["", "## 立刻可做的日常动作"])
     for item in report.daily_actions:
         lines.append(f"- **[{item.priority}] {item.title}**：{item.reason}")
@@ -581,8 +631,8 @@ def format_island_mxu_summary(
     tokens = receipt.token_balance_summary() if receipt is not None else f"资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,}"
     lines = [
         f"海岛 LV{report.island_level} · {report.stage_label} · {report.island_count_label} · 木屋LV{report.cabin_level}",
-        f"稳定 {report.stability_current}/{report.stability_max}（怪×{report.active_monsters}）· 垃圾 {report.trash_blocks_stored}/{report.trash_blocks_cap} · 游玩{report.stay_breakdown.estimated_stay_days:.1f}天",
-        f"{tokens} · 待领 {report.pending_revenue_coins:,}币",
+        f"稳定 {report.stability_current}/{report.stability_max}（{report.monster_count_label}）· 垃圾 {report.trash_storage_label} · 游玩{report.stay_breakdown.estimated_stay_days:.1f}天",
+        f"{tokens} · 待领 {report.pending_revenue_label}",
     ]
     if receipt is not None and receipt.exec_mode == "execute_safe_auto":
         receipt_line = (
@@ -595,10 +645,20 @@ def format_island_mxu_summary(
         if receipt.islands_expanded > 0:
             receipt_line += f" / 扩建{receipt.islands_expanded}"
         lines.append(receipt_line)
+        for item in receipt.skipped:
+            if item.stage == "collect_trash" and "未能收取" in item.detail:
+                lines.append(item.detail)
+                break
+        for item in receipt.skipped:
+            if item.action_type == "invest_requires_city":
+                lines.append(item.detail)
+                break
     else:
         lines.append("当前为只读体检模式；可开启自动执行零风险海岛日常。")
-    if report.construction_milestones:
+    if receipt is not None and receipt.interrupted_reason:
+        lines.append(receipt.interrupted_reason)
+    elif report.construction_milestones:
         lines.append(f"建设重点：{report.construction_milestones[0].title}")
     if issue_bundle_path:
         lines.append(f"排错包：{str(issue_bundle_path).split('/')[-1].split(chr(92))[-1]}")
-    return "\n".join(lines[:6])
+    return "\n".join(lines[:7])

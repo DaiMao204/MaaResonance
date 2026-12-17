@@ -194,16 +194,36 @@ def enter_current_city_chamber_exchange(context: Context, prefix: str) -> tuple[
     if not tap_point(context, f"{prefix}TapVisitCity", visit_pt):
         return False, "stopped"
 
-    def _check_city_loaded(frame: Any, idx: int) -> list[dict[str, Any]] | None:
+    city_seen = False
+
+    def _find_chamber(frame: Any, idx: int) -> tuple[int, int] | None:
+        nonlocal city_seen
         entries = ocr_roi(context, frame, f"{prefix}City{idx}", CITY_LANDMARKS_ROI)
-        texts = [_clean_text(e.get("text")) for e in entries if isinstance(e, dict)]
-        if any(kw in t for t in texts for kw in ("商会", "交易所", "铁安局", "市政厅")):
-            return entries
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            text = _clean_text(entry.get("text"))
+            # 进城首帧可能只有交易所和半个「商会」。其他地标只用于超时后判断是否进城。
+            if any(kw in text for kw in ("交易所", "铁安局", "市政厅")):
+                city_seen = True
+            if "商会" not in text:
+                continue
+            city_seen = True
+            center = _entry_center(entry)
+            if center is None:
+                continue
+            box = entry.get("box")
+            if isinstance(box, (list, tuple)) and len(box) >= 4:
+                try:
+                    return center[0], min(680, int(box[1]) + int(box[3]) + 55)
+                except (TypeError, ValueError):
+                    continue
+            return center[0], min(680, center[1] + 55)
         return None
 
-    _city_img, city_entries, aborted = poll_screen(
+    _city_img, chamber_pt, aborted = poll_screen(
         context,
-        _check_city_loaded,
+        _find_chamber,
         initial_delay=1.3,
         interval=0.5,
         max_checks=4,
@@ -212,25 +232,9 @@ def enter_current_city_chamber_exchange(context: Context, prefix: str) -> tuple[
     )
     if aborted:
         return False, "stopped"
-    if not city_entries:
+    if not city_seen:
         return_to_lobby(context, f"{prefix}CityMissBack")
         return False, "city_unverified"
-
-    chamber_pt: tuple[int, int] | None = None
-    for entry in city_entries:
-        if not isinstance(entry, dict):
-            continue
-        if "商会" in _clean_text(entry.get("text")):
-            box = entry.get("box")
-            if isinstance(box, (list, tuple)) and len(box) >= 4:
-                cx = int(round(int(box[0]) + int(box[2]) / 2.0))
-                cy = min(680, int(round(int(box[1]) + int(box[3]) + 55)))
-                chamber_pt = (cx, cy)
-                break
-            center = _entry_center(entry)
-            if center is not None:
-                chamber_pt = (center[0], min(680, center[1] + 55))
-                break
     if chamber_pt is None:
         return_to_lobby(context, f"{prefix}NoChamberBack")
         return False, "no_chamber"

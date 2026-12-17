@@ -204,19 +204,22 @@ class InputGuardAndClarityRetryTest(unittest.TestCase):
             {"text": "使用仙人掌能量跳糖", "box": [495, 300, 180, 29]},
             {"text": "取消", "box": [324, 567, 50, 31]},
             {"text": "最少", "box": [364, 461, 48, 31]},
+            {"text": "1/10", "box": [605, 461, 70, 31]},
             {"text": "当前澄明度", "box": [453, 406, 85, 22]},
+            {"text": "19/290", "box": [600, 406, 85, 22]},
             {"text": "确认", "box": [958, 566, 52, 32]},
         ]
 
-    def test_clarity_recover_retries_missed_confirm_without_double_counting(self) -> None:
+    def test_clarity_recover_waits_for_delayed_receipt_without_resubmitting(self) -> None:
         cr._CLARITY_USED_BY_TASK.clear()
         taps: list[tuple[str, tuple[int, int]]] = []
         screens = iter(
             [
                 self._clarity_select_screen(),  # initial scan
                 self._clarity_confirm_popup(),  # popup after tapping card
-                self._clarity_confirm_popup(),  # after 1st confirm missed!
-                [{"text": "已恢复", "box": [540, 320, 120, 35]}],  # after 2nd confirm succeeded!
+                self._clarity_confirm_popup(),  # server response still pending
+                self._clarity_confirm_popup(),
+                [{"text": "已恢复", "box": [540, 320, 120, 35]}],
                 [{"text": "前往作战", "box": [940, 520, 120, 40]}],  # after closing notice
             ]
         )
@@ -254,9 +257,9 @@ class InputGuardAndClarityRetryTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(cr._CLARITY_USED_BY_TASK[9901].get("candy"), 1)
         confirm_taps = [name for name, _pt in taps if "Confirm" in name]
-        self.assertEqual(len(confirm_taps), 2)
+        self.assertEqual(len(confirm_taps), 1)
 
-    def test_clarity_recover_aborts_and_cancels_after_3_missed_confirms(self) -> None:
+    def test_clarity_recover_stops_after_timeout_and_blocks_a_second_attempt(self) -> None:
         cr._CLARITY_USED_BY_TASK.clear()
         taps: list[tuple[str, tuple[int, int]]] = []
         screens = iter(
@@ -294,16 +297,21 @@ class InputGuardAndClarityRetryTest(unittest.TestCase):
             task_detail=SimpleNamespace(task_id=9902),
         )
 
-        with patch("agent.utils.input_guard.wait_mouse_button_released", return_value=True), patch(
-            "agent.clarity_recovery_action.sleep_with_stop", return_value=True
+        with (
+            patch.object(cr, "_PENDING_RECOVERY_TASKS", set()),
+            patch("agent.utils.input_guard.wait_mouse_button_released", return_value=True),
+            patch("agent.clarity_recovery_action.sleep_with_stop", return_value=True),
         ):
             ok = cr.ClarityRecoveryAction().run(ctx, argv)
+            self.assertIn(9902, cr._PENDING_RECOVERY_TASKS)
+            self.assertFalse(cr.ClarityRecoveryAction().run(ctx, argv))
+            self.assertIsNone(cr.ClarityRecoveryExhausted().analyze(ctx, argv))
 
         self.assertFalse(ok)
         self.assertEqual(cr._CLARITY_USED_BY_TASK[9902].get("candy", 0), 0)
         confirm_taps = [name for name, _pt in taps if "Confirm" in name]
         cancel_taps = [name for name, _pt in taps if "AbortCancel" in name]
-        self.assertEqual(len(confirm_taps), 3)
+        self.assertEqual(len(confirm_taps), 1)
         self.assertEqual(len(cancel_taps), 1)
 
     def test_win32_bg_controller_detection_and_cache(self) -> None:

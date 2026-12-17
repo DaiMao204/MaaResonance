@@ -152,10 +152,88 @@ class DailyRoutineLogicTest(unittest.TestCase):
         self.assertEqual(find_mail_claim_all_point(bottom), (1068, 668))
         # Must never select 删除已读 when 一键领取 is missing.
         self.assertIsNone(find_mail_claim_all_point([{"text": "删除已读", "box": [770, 655, 86, 27]}]))
+        self.assertIsNone(find_mail_claim_all_point([{"text": "一键领取", "box": [770, 655, 86, 27]}]))
+        self.assertIsNone(find_mail_claim_all_point([{"text": "不可一键领取", "box": [1026, 653, 84, 29]}]))
+        self.assertIsNone(find_mail_claim_all_point([{"text": "删除已读一键领取", "box": [770, 655, 340, 27]}]))
 
         self.assertTrue(has_reward_popup_entries([{"text": "获得物品", "box": [592, 93, 168, 48]}]))
         self.assertTrue(has_reward_popup_entries([], [{"text": "触碰空白区域退出", "box": [601, 673, 109, 19]}]))
         self.assertFalse(has_reward_popup_entries([{"text": "每日活跃", "box": [405, 38, 92, 34]}]))
+
+    def test_mail_claim_uses_drawer_badge_all_rows_and_receipt(self) -> None:
+        with _real_maa_resource() as Resource:
+            if Resource is None:
+                self.skipTest("maafw is not installed")
+            import agent.daily_routine_action as dra
+
+        # In the Dec 17 capture the claim button is bright even with all four
+        # rows marked claimed. The old lobby probe saw only the bottom two.
+        drawer = np.zeros((720, 1280, 3), dtype=np.uint8)
+        drawer[477:546, 4:79] = (210, 96, 42)
+        drawer[499:525, 20:60] = 245
+        notified = drawer.copy()
+        notified[491:499, 56:64] = (25, 30, 236)
+        self.assertIs(dra.drawer_mail_badge(drawer), False)
+        self.assertIs(dra.drawer_mail_badge(notified), True)
+        self.assertIsNone(dra.drawer_mail_badge(np.zeros_like(drawer)))
+        rows = [{"text": "已领取", "box": [1097, y, 65, 25]} for y in (127, 267, 404, 547)]
+        pending = [{"text": "未领取", "box": [1097, 127, 65, 25]}, *rows[1:]]
+        delete = [{"text": "删除已读", "box": [771, 656, 84, 25]}]
+        button = [{"text": "一键领取", "box": [1025, 655, 83, 27]}]
+        self.assertEqual(dra.mail_attachment_state(rows[2:] * 2), "unknown")
+        self.assertEqual(dra.mail_attachment_state(pending), "pending")
+
+        def replay(icon, before, *, button_visible=True, after=None, reward=False):
+            clicks = []
+            title_reads = 0
+
+            def recognize(name, image, override):
+                nonlocal title_reads
+                roi = tuple(override[name]["roi"])
+                result = []
+                if roi == dra.MAIL_BOTTOM_ROI:
+                    result = delete + (button if button_visible else [])
+                elif roi == dra.MAIL_STATUS_ROI:
+                    result = after if clicks and after is not None else before
+                elif roi == dra.REWARD_POPUP_TITLE_ROI:
+                    title_reads += 1
+                    if reward and title_reads == 2:
+                        result = [{"text": "获得物品", "box": [592, 93, 168, 48]}]
+                return SimpleNamespace(all_results=result)
+
+            def tap(_ctx, name, pt):
+                if "RailMail" not in name:
+                    clicks.append(pt)
+                return True
+
+            ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_recognition=recognize)
+            argv = SimpleNamespace(node_name="DailyPrepMailStep", custom_action_param={})
+            with (
+                patch.object(dra, "_open_drawer", return_value=(icon, [])),
+                patch.object(dra, "safe_screencap", return_value=drawer),
+                patch.object(dra, "_tap_point", side_effect=tap),
+                patch.object(dra, "sleep_with_stop", return_value=True),
+                patch.object(dra, "_dismiss_reward_popup_if_present", return_value=True) as dismiss,
+                patch.object(dra, "_return_to_lobby", return_value=True) as home,
+                patch("builtins.print") as log,
+            ):
+                result = dra.DailyRoutineMailAction().run(ctx, argv)
+            home.assert_called_once()
+            self.assertEqual(dismiss.call_count, int(reward))
+            self.assertEqual("已确认「获得物品」" in str(log.call_args_list), reward)
+            return result.success, clicks
+
+        clicked = [(1066, 668)]
+        self.assertEqual(replay(drawer, rows), (True, []))
+        self.assertEqual(replay(drawer, rows, button_visible=False), (True, []))
+        self.assertEqual(replay(notified, rows, reward=True), (True, clicked))
+        self.assertEqual(replay(drawer, pending, reward=True), (True, clicked))
+        self.assertEqual(replay(drawer, pending, button_visible=False), (False, []))
+        self.assertEqual(replay(drawer, pending), (False, clicked))
+        self.assertEqual(replay(drawer, pending, after=rows), (True, clicked))
+        self.assertEqual(replay(drawer, rows[2:], reward=True), (True, clicked))
+        self.assertEqual(replay(drawer, []), (True, clicked))
+        self.assertEqual(replay(drawer, [], button_visible=False), (False, []))
 
     def test_dispatch_parsers_never_hit_instant_complete_or_recall(self) -> None:
         self.assertTrue(is_dispatch_screen_entries([{"text": "派遣委托", "box": [438, 11, 115, 35]}]))
@@ -791,6 +869,103 @@ class DailyRoutineLogicTest(unittest.TestCase):
             self.assertFalse(aborted_miss)
             self.assertIs(img_miss, f2)
             self.assertIsNone(res_miss)
+
+    def test_battle_pass_live_claim_and_repeat_with_uncertain_first_title(self) -> None:
+        with _real_maa_resource() as Resource:
+            if Resource is None:
+                self.skipTest("maafw is not installed")
+            import agent.daily_routine_action as dra
+
+        titles = ["无尽童话", "童真之旅", "自箱庭来"]
+        frames = [np.zeros((720, 1280, 3), dtype=np.uint8) for _ in titles]
+        for idx, frame in enumerate(frames):
+            frame[495:545, 96:258] = 50 * (idx + 1)
+
+        # Dec 17 DailyClaim and DailyRoutine. Also inject a high-confidence
+        # misread on a stationary last page with a stale claim button.
+        for node, stale_last in (("DailyClaim", False), ("DailyRoutine", False), ("DailyRoutine", True)):
+            with self.subTest(node=node, stale_last=stale_last):
+                current = 0
+                last_probe = False
+                first_reads = []
+                claims = []
+                slots = []
+
+                def tap(_ctx, name, pt):
+                    nonlocal current, last_probe
+                    if "PassSlot" in name:
+                        slots.append(pt)
+                        if pt == (110, 308):
+                            current = 1
+                        elif pt == (110, 242):
+                            current = 2
+                        else:
+                            last_probe = True
+                    if "ClaimAllTap" in name:
+                        claims.append((current, "Weekly" if "Weekly" in name else "Rewards"))
+                    return True
+
+                def recognize(name, image, override):
+                    # Use the real ocr_roi adapter to exercise propagation of score.
+                    roi = tuple(override[name]["roi"])
+                    rows = []
+                    if roi == dra.PASS_HEADER_ROI:
+                        rows = [{"text": "环游手册等级", "box": [441, 43, 124, 25]}]
+                    elif roi == PASS_TITLE_ROI:
+                        label, score = titles[current], 0.99
+                        box = [96, 497, 162, 48]
+                        if current == 0:
+                            if not first_reads:
+                                box = list(PASS_TITLE_ROI)
+                                label, score = ("尽童话", 0.988175) if node == "DailyClaim" else ("尼尽童话", 0.795220)
+                            first_reads.append(image)
+                        if last_probe and stale_last:
+                            label = "误认新页"
+                        rows = [{"text": label, "score": score, "box": box}]
+                    elif roi == PASS_SIDEBAR_ROI and current == 0:
+                        rows = [{"text": "童真之", "box": [30, 318, 45, 15]}]
+                    elif roi == dra.PASS_CLAIM_ALL_ROI and name.endswith("ClaimAll0"):
+                        if node == "DailyClaim" or (last_probe and stale_last):
+                            if "Weekly" in name:
+                                rows = [{"text": "键领取", "box": [1121, 656, 66, 24]}]
+                            elif "Rewards" in name:
+                                rows = [{"text": "一键领取", "box": [1120, 654, 66, 26]}]
+                    return SimpleNamespace(all_results=rows)
+
+                ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_recognition=recognize)
+                argv = SimpleNamespace(node_name=node + "BattlePassStep", custom_action_param={})
+                action = dra.DailyRoutineBattlePassAction()
+                with (
+                    patch.object(dra, "_open_drawer", return_value=(frames[0], [])),
+                    patch.object(dra, "safe_screencap", side_effect=lambda _ctx: frames[current].copy()),
+                    patch.object(dra, "_tap_point", side_effect=tap),
+                    patch.object(dra, "sleep_with_stop", return_value=True),
+                    patch.object(dra, "_dismiss_reward_popup_if_present", return_value=True),
+                    patch.object(dra, "_return_to_lobby", return_value=True),
+                    patch.object(action, "_claim_current_pass", wraps=action._claim_current_pass) as visit,
+                ):
+                    result = action.run(ctx, argv)
+                self.assertTrue(result.success)
+                self.assertEqual([call.args[-1] for call in visit.call_args_list], titles)
+                self.assertEqual(slots[:3], [(110, 308), (110, 242), (110, 394)])
+                self.assertEqual(len(first_reads), 2)
+                self.assertIsNot(first_reads[0], first_reads[1])
+                if node == "DailyRoutine":
+                    self.assertEqual(claims, [])
+                else:
+                    self.assertEqual(claims, [(i, tab) for i in range(3) for tab in ("Weekly", "Rewards")])
+
+    def test_battle_pass_retries_unlocalized_titles_without_a_name_or_length_rule(self) -> None:
+        for box in ({"box": [70, 488, 210, 65]}, {"x": 70, "y": 488, "w": 210, "h": 65}):
+            self.assertEqual(parse_battle_pass_title([{"text": "尽童话", "score": 0.988175, **box}]), "")
+        for title, box in (("无尽童话", [70, 498, 170, 54]), ("新篇章", [102, 498, 127, 48])):
+            self.assertEqual(parse_battle_pass_title([{"text": title, "score": 0.99, "box": box}]), title)
+
+    def test_battle_pass_rejects_weak_fragments_and_inactive_claim_text(self) -> None:
+        self.assertEqual(parse_battle_pass_title([{"text": "异乡", "score": 0.71}, {"text": "之旅"}]), "")
+        self.assertEqual(parse_battle_pass_title([{"text": "异乡之旅", "score": 0.97}]), "异乡之旅")
+        for label in ("领取完毕", "已领取", "暂无可领取奖励", "购买后领取", "明日领取"):
+            self.assertIsNone(find_battle_pass_claim_all_point([{"text": label, "box": [1121, 656, 66, 24]}]))
 
     def test_battle_pass_polls_across_slow_loading_frames_instead_of_skipping(self) -> None:
         with _real_maa_resource() as Resource:

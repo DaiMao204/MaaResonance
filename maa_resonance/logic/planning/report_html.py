@@ -76,8 +76,10 @@ def _render_action_column(steps: Sequence[PrisonActionStep], empty_hint: str) ->
     cards: list[str] = []
     for step in steps:
         badge_html = (
-            "<span class='badge badge-success'>可放行</span>"
+            "<span class='badge badge-success'>符合策略</span>"
             if step.allowed
+            else "<span class='badge badge-muted'>本次未启用</span>"
+            if step.module_enabled is False
             else "<span class='badge badge-warn'>暂缓/拦截</span>"
         )
         cost_text = _format_step_cost(step)
@@ -104,7 +106,8 @@ def _fallback_preview_columns(
     """当未传入 PrisonExecutionPlan 时，从 PrisonPlanReport 提炼只读预览三栏。"""
     do_steps: list[PrisonActionStep] = []
     for od in prison_report.order_decisions[:4]:
-        allowed = od.action in ("deliver", "delete_free")
+        note = prison_report.order_scope_note(od.action)
+        allowed = od.action in ("deliver", "delete_free") and not note
         do_steps.append(
             PrisonActionStep(
                 category="do",
@@ -113,7 +116,8 @@ def _fallback_preview_columns(
                 target=od.item_name,
                 allowed=allowed,
                 reason=od.reason,
-                blocked_reason="" if allowed else od.reason,
+                blocked_reason="" if allowed else (note or od.reason),
+                module_enabled=False if note else None,
             )
         )
     if not do_steps:
@@ -128,15 +132,20 @@ def _fallback_preview_columns(
             )
         )
 
+    warehouse_disabled = prison_report.module_disabled("warehouse_coin_expand")
+    warehouse_note = " ".join(prison_report.warehouse_advice)
     buy_steps = [
         PrisonActionStep(
             category="buy",
             action_type="warehouse_coin_expand",
-            title="仓库仅点左侧「铁盟币页签」扩容",
+            title="仓库铁盟币扩容",
             target="仓库扩容",
-            allowed=prison_report.spendable_coins > 0,
-            reason="先点满铁盟币扩容，严禁触碰右侧桦石页签。",
-            blocked_reason="可用余额不足。" if prison_report.spendable_coins <= 0 else "",
+            allowed=not warehouse_disabled and not prison_report.warehouses_exhausted and prison_report.spendable_coins >= 10_000,
+            module_enabled=False if warehouse_disabled else None,
+            reason=warehouse_note,
+            blocked_reason=warehouse_note if warehouse_disabled or prison_report.warehouses_exhausted else (
+                "可用余额不足。" if prison_report.spendable_coins < 10_000 else ""
+            ),
         )
     ]
 
@@ -176,7 +185,7 @@ def format_planning_report_html(
     next_ladder = (
         f"下一阶梯 LV{prison_report.next_ladder_unlock_level}"
         if prison_report.next_ladder_unlock_level is not None
-        else "已达最大 6 套阶梯"
+        else f"已开放最高阶梯，可建 {prison_report.recommended_dorm_and_workshop_cap} 套"
     )
 
     warnings_list = list(prison_report.prerequisite_warnings)
@@ -224,6 +233,9 @@ def format_planning_report_html(
         o_rows: list[str] = []
         for od in prison_report.order_decisions:
             o_label, o_cls = _ORDER_BADGE.get(od.action, (od.action, "badge-muted"))
+            scope_note = prison_report.order_scope_note(od.action)
+            if scope_note:
+                o_label, o_cls = f"{o_label}（{scope_note}）", "badge-muted"
             o_type = "周单" if od.order_type == "weekly" else "日单"
             extra = " · 易爆仓" if od.overflow_warning else (" · 延后做" if od.defer_until_surplus else "")
             o_rows.append(
@@ -239,7 +251,7 @@ def format_planning_report_html(
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>货物</th><th>类型</th><th>库存/需求</th><th>决策</th><th>说明</th></tr>
+              <tr><th>货物</th><th>类型</th><th>库存/需求</th><th>策略建议</th><th>说明</th></tr>
             </thead>
             <tbody>{"".join(o_rows)}</tbody>
           </table>
@@ -718,7 +730,7 @@ def format_planning_report_html(
       <div class="kpi-card">
         <div class="kpi-label">桦石与工票存量</div>
         <div class="kpi-value">{prison_report.huashi_total:,} 桦石</div>
-        <div class="kpi-sub">当前工票：{prison_report.work_tickets:,}</div>
+        <div class="kpi-sub">当前工票：{prison_report.work_ticket_label}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">宿舍 / 生产车间梯次</div>

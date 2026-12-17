@@ -58,6 +58,7 @@
             "[JumpBack]CommonNetworkPoorGuard",
             "EventStageFarmDoneCheck",
             "EventStageFarmAfterRestartReenter",
+            "EventStageFarmPrerequisiteLocked",
             "EventStageFarmStorySkip",
             "EventStageFarmBattleAuto",
             "EventStageFarmClarityRecovery",
@@ -78,6 +79,17 @@
         "on_error": [
             "DailyActivityNavigationFailed"
         ]
+    },
+    "EventStageFarmPrerequisiteLocked": {
+        "recognition": "OCR",
+        "roi": [860, 535, 370, 80],
+        "expected": ["解锁前置关卡"],
+        "action": "Custom",
+        "custom_action": "daily_activity_return_to_lobby",
+        "focus": {
+            "Node.Action.Starting": "【活动刷关】目标关卡尚未解锁，尝试返回列车大厅。",
+            "Node.Action.Failed": "【活动刷关】请先通关前置关卡，或选择已解锁的调查报告。"
+        }
     },
     "EventStageFarmDoneCheck": {
         "recognition": "Custom",

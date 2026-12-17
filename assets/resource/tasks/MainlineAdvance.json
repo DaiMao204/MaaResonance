@@ -123,6 +123,9 @@
                                 "choice_index": 0,
                                 "max_steps": 120
                             }
+                        },
+                        "MainlineManualStory": {
+                            "enabled": false
                         }
                     }
                 },
@@ -136,6 +139,9 @@
                                 "choice_index": 99,
                                 "max_steps": 120
                             }
+                        },
+                        "MainlineManualStory": {
+                            "enabled": false
                         }
                     }
                 },
@@ -145,6 +151,9 @@
                     "pipeline_override": {
                         "MainlineStorySkip": {
                             "enabled": false
+                        },
+                        "MainlineManualStory": {
+                            "enabled": true
                         }
                     }
                 }

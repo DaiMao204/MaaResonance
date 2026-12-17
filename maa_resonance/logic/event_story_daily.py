@@ -8,6 +8,7 @@ FROSTING_ENTER_ROI: tuple[int, int, int, int] = (840, 480, 360, 160)
 FROSTING_ENTER_FALLBACK: tuple[int, int] = (1000, 560)
 FROSTING_HEADER_ROI: tuple[int, int, int, int] = (760, 20, 460, 95)
 FROSTING_CARDS_ROI: tuple[int, int, int, int] = (60, 540, 1200, 80)
+FROSTING_LAST_NUMBER_ROI: tuple[int, int, int, int] = (1060, 150, 216, 130)
 FROSTING_DRAWER_INFO_ROI: tuple[int, int, int, int] = (840, 160, 380, 380)
 FROSTING_DRAWER_BTN_ROI: tuple[int, int, int, int] = (940, 550, 280, 100)
 FROSTING_DRAWER_BTN_FALLBACK: tuple[int, int] = (1080, 594)
@@ -119,13 +120,19 @@ def find_frosting_start_card_point(card_entries: list[dict[str, Any]]) -> tuple[
 
 
 def all_frosting_cards_finished_or_locked(entries: list[dict[str, Any]]) -> bool:
-    """The six cards span the viewfinder strip. Check a terminal status for each card."""
+    """Check the six *visible* slots. Card 07 may still be outside this strip."""
     finished = set()
     for entry in entries:
         text = _clean(entry.get("text"))
         if "开始取景" in text:
             return False
         center = _entry_center(entry)
-        if center and ("取景完成" in text or "解锁" in text):
+        if center and ("取景完成" in text or "明日登录解锁" in text):
             finished.add((center[0] - FROSTING_CARDS_ROI[0]) // (FROSTING_CARDS_ROI[2] // 6))
     return set(range(6)).issubset(finished)
+
+
+def last_frosting_card_visible(numbers: list[dict[str, Any]]) -> bool:
+    """Verify the displayed number of the rightmost card instead of trusting the percentage."""
+    candidates = {_clean(e.get("text")) for e in numbers if _clean(e.get("text")).isdecimal()}
+    return candidates == {"07"}

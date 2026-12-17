@@ -6,6 +6,10 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from maa_resonance.logic.numeric_ocr import parse_fraction
+from maa_resonance.logic.planning.ocr_amounts import entry_score as _entry_score
+from maa_resonance.logic.planning.ocr_amounts import parse_amount, parse_amount_pair, parse_quoted_pair
+
 # ==============================================================================
 # 1280x720 逻辑分辨率实机标定 ROI 与关键坐标（2026-11-24 MuMu 1920x1080 ÷ 1.5）
 # ==============================================================================
@@ -65,6 +69,8 @@ ISLAND_EXCHANGE_LIST_ROI: tuple[int, int, int, int] = (580, 145, 680, 560)
 
 # 海岛垃圾产出总览
 ISLAND_TRASH_HEADER_ROI: tuple[int, int, int, int] = (500, 0, 760, 150)
+ISLAND_TRASH_COLUMNS_ROI: tuple[int, int, int, int] = (540, 60, 650, 83)
+ISLAND_TRASH_FEEDBACK_ROI: tuple[int, int, int, int] = (210, 310, 860, 100)
 ISLAND_TRASH_PENDING_ROI: tuple[int, int, int, int] = (480, 140, 460, 60)
 ISLAND_TRASH_MACHINE_ROI: tuple[int, int, int, int] = (40, 575, 420, 95)
 ISLAND_TRASH_STORAGE_ROI: tuple[int, int, int, int] = (920, 165, 340, 55)
@@ -119,7 +125,8 @@ ISLAND_MONSTER_EXCLUDED_ZONES: tuple[tuple[int, int, int, int], ...] = (
     (580, 565, 700, 155),
 )
 
-_NUMBER_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([kKmMwW万亿]?)")
+# 从句子中取出完整数字后再校验分组。句读不能单独充当数字。
+_NUMBER = r"([0-9](?:[0-9.,，]*[0-9])?\s*[kKmMwW万亿]?)"
 _RATIO_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 _RATE_RE = re.compile(r"(\d+)\s*/\s*[hH小时]")
 _LV_RE = re.compile(r"L[Vv]\.?\s*(\d+)")
@@ -158,35 +165,11 @@ def _entry_center(entry: Mapping[str, Any]) -> tuple[int, int] | None:
     return int(round(x + w / 2.0)), int(round(y + h / 2.0))
 
 
-def _entry_score(entry: Mapping[str, Any]) -> float:
-    raw_score = entry.get("score")
-    if raw_score is None:
-        return 1.0
-    try:
-        return float(raw_score)
-    except (TypeError, ValueError):
-        return 1.0
-
-
 def parse_compact_number(raw: Any, default: int = 0) -> int:
     """解析 1,234 / 46M / 70.1k / 2k / 140万 等紧凑数字。"""
-    cleaned = _clean_text(raw).replace(",", "")
-    if not cleaned:
-        return default
-    m = _NUMBER_RE.search(cleaned)
-    if not m:
-        return default
-    val = float(m.group(1))
-    unit = m.group(2).lower()
-    if unit == "k":
-        val *= 1_000
-    elif unit == "m":
-        val *= 1_000_000
-    elif unit in ("w", "万"):
-        val *= 10_000
-    elif unit == "亿":
-        val *= 100_000_000
-    return int(round(val))
+    matched = re.search(_NUMBER, _clean_text(raw))
+    value = parse_amount(matched.group(1)) if matched else None
+    return value if value is not None else default
 
 
 def _texts(entries: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -195,6 +178,46 @@ def _texts(entries: Sequence[Mapping[str, Any]]) -> list[str]:
 
 def _joined(entries: Sequence[Mapping[str, Any]]) -> str:
     return " ".join(_texts(entries))
+
+
+def _payment_entries(
+    entries: Sequence[Mapping[str, Any]], *, join_amounts: bool = False,
+) -> list[Mapping[str, Any]]:
+    """先按行再按列还原读序，合并拆开的千分位时沿用最低置信度。"""
+    placed = []
+    unplaced = []
+    for entry in entries:
+        if not isinstance(entry, Mapping) or not _clean_text(entry.get("text")):
+            continue
+        point = _entry_center(entry)
+        if point is None:
+            unplaced.append(entry)
+        else:
+            placed.append((point[1], point[0], entry))
+    rows: list[list[tuple[int, int, Mapping[str, Any]]]] = []
+    for item in sorted(placed, key=lambda item: item[:2]):
+        if not rows or item[0] - rows[-1][0][0] > 12:
+            rows.append([])
+        rows[-1].append(item)
+
+    ordered: list[Mapping[str, Any]] = []
+    for row in rows:
+        previous_x = None
+        for _, x, entry in sorted(row, key=lambda item: item[1]):
+            if join_amounts and previous_x is not None and x - previous_x <= 115:
+                left = _clean_text(ordered[-1].get("text"))
+                right = _clean_text(entry.get("text"))
+                # 只跨框拼接有明确分隔符或单位的数值，避免把相邻的独立数字当成同一金额。
+                if (re.search(r"[0-9][.,，]$", left) and re.fullmatch(r"[0-9][0-9.,，]*[kKmMwW万亿]?\+?", right)
+                        or left[-1].isdigit() and re.fullmatch(r"(?:[.,，][0-9.,，]*[kKmMwW万亿]?|[kKmMwW万亿])\+?", right)):
+                    ordered[-1] = dict(ordered[-1], text=left + right,
+                                       score=min(_entry_score(ordered[-1]), _entry_score(entry)))
+                    previous_x = x
+                    continue
+            ordered.append(entry)
+            previous_x = x
+    ordered.extend(unplaced)
+    return ordered
 
 
 # ==============================================================================
@@ -241,6 +264,25 @@ def is_island_ops_invest_entries(
     return "投资增益" in body_txt or ("剩余投资次数" in body_txt) or ("已投资金额" in body_txt and "投资" in tab_txt)
 
 
+def is_island_invest_result_entries(entries: Sequence[Mapping[str, Any]]) -> bool:
+    """只识别居中的「投资成功」结算层，避免在付款确认框或立牌上误点。"""
+    text = _joined(entries)
+    if any(word in text for word in ("确认", "确定", "取消", "桦石", "消耗", "铁盟币")):
+        return False
+    title = benefit = False
+    for entry in entries:
+        point = _entry_center(entry)
+        if not point or "score" not in entry or _entry_score(entry) < 0.8:
+            continue
+        x, y = point
+        label = _clean_text(entry.get("text"))
+        if label == "投资成功" and 580 <= x <= 700 and 350 <= y <= 405:
+            title = True
+        if label in ("票价", "分成", "税率") and 390 <= x <= 900 and 405 <= y <= 458:
+            benefit = True
+    return title and benefit
+
+
 def is_island_trash_screen_entries(entries: Sequence[Mapping[str, Any]]) -> bool:
     joined = _joined(entries)
     return "海岛垃圾产出总览" in joined or ("压缩垃圾暂存区" in joined) or ("待压缩垃圾数量" in joined)
@@ -265,6 +307,18 @@ def is_island_loot_locker_entries(entries: Sequence[Mapping[str, Any]]) -> bool:
         or ("战利品" in compact and "寄存柜" in compact)
         or "好友帮助数量" in compact
     )
+
+
+def island_visitor_bonus(entries: Sequence[Mapping[str, Any]]) -> int | None:
+    """只认战斗结果中央的游客增量层，海岛报表和普通提示不能作点击依据。"""
+    for row in entries:
+        point = _entry_center(row)
+        if not point or not (550 <= point[0] <= 740 and 220 <= point[1] <= 290):
+            continue
+        match = re.fullmatch(r"游客数量[+＋]([1-9]\d?)", _clean_text(row.get("text")).replace(" ", ""))
+        if match and _entry_score(row) >= 0.8:
+            return int(match[1])
+    return None
 
 
 def is_island_friends_drawer_entries(entries: Sequence[Mapping[str, Any]]) -> bool:
@@ -293,7 +347,7 @@ def is_island_exchange_shop_entries(
     list_entries: Sequence[Mapping[str, Any]] = (),
 ) -> bool:
     """判定是否已进入「海岛兑换处」界面。"""
-    hdr_txt = _joined(header_entries)
+    hdr_txt = _joined(header_entries).translate(str.maketrans("島兌換", "岛兑换"))
     if "海岛兑换" in hdr_txt:
         return True
     list_txt = _joined(list_entries)
@@ -308,6 +362,17 @@ def is_island_expand_modal_entries(entries: Sequence[Mapping[str, Any]]) -> bool
     """判定当前是否弹出「海岛扩建」确认弹窗。"""
     joined = _joined(entries)
     return "海岛扩建" in joined or ("解锁" in joined and "需求" in joined)
+
+
+def is_island_expand_limit(entries: Sequence[Mapping[str, Any]]) -> bool:
+    """只有扩建按钮触发的居中上限提示可确认开满，弹窗缺失本身不算。"""
+    for entry in entries:
+        if _entry_score(entry) < 0.8 or _clean_text(entry.get("text")) != "海岛规模已达上限":
+            continue
+        center = _entry_center(entry)
+        if center and 500 <= center[0] <= 780 and 310 <= center[1] <= 410:
+            return True
+    return False
 
 
 def is_island_formation_entries(btn_entries: Sequence[Mapping[str, Any]]) -> bool:
@@ -355,7 +420,6 @@ def is_free_island_formation_entries(
 # 数据提取器
 # ==============================================================================
 
-_PURE_COMPACT_RE = re.compile(r"^\d+(?:,\d{3})*(?:\.\d+)?\s*[kKmMwW万亿]?$")
 _PURE_INT_RE = re.compile(r"^\d+(?:,\d{3})*$")
 _LENIENT_LV_RE = re.compile(r"(?<![A-Za-z])[Vv]\.?\s*(\d+)")
 
@@ -374,11 +438,9 @@ def _pick_compact_number_entry(
     max_cx: int | None = None,
 ) -> int | None:
     """在 OCR 候选列表中过滤低置信度噪声后提取最优紧凑数字。"""
-    best_key: tuple[int, float, int, int] | None = None
+    best_key: tuple[float, int, int] | None = None
     best_val: int | None = None
-    for entry in entries:
-        if not isinstance(entry, Mapping):
-            continue
+    for entry in _payment_entries(entries, join_amounts=True):
         score = _entry_score(entry)
         if score < min_score:
             continue
@@ -394,12 +456,14 @@ def _pick_compact_number_entry(
                 continue
             if max_cx is not None and cx_val > max_cx:
                 continue
-        val = parse_compact_number(txt, -1)
-        if val < 0:
+        val = parse_amount(re.sub(r"^(?:资材券|贝壳币?)[:：]?", "", txt))
+        if val is None:
             continue
-        is_pure = 1 if _PURE_COMPACT_RE.fullmatch(txt) else 0
+        if min_cx is None and max_cx is None and best_val is not None and val != best_val:
+            # 票券专用小框内出现两个不同读数时，不能用较高分的半截金额确认扣款。
+            return None
         digit_count = sum(1 for ch in txt if ch.isdigit())
-        key = (is_pure, score, digit_count, cx_val)
+        key = (score, digit_count, cx_val)
         if best_key is None or key > best_key:
             best_key = key
             best_val = val
@@ -480,9 +544,9 @@ def parse_island_main_hud(
         if "今日收益" not in txt:
             continue
         rev_center = _entry_center(entry)
-        m_inline = re.search(r"今日收益\s*[:：]?\s*(\d+(?:\.\d+)?\s*[kKmMwW万亿]?)", txt)
+        m_inline = re.search(r"今日收益\s*[:：]?\s*" + _NUMBER, txt)
         if m_inline:
-            rev_val = parse_compact_number(m_inline.group(1), 0)
+            rev_val = parse_amount(_clean_text(m_inline.group(1)))
             break
     if rev_val is None and rev_center is not None:
         rev_cx, rev_cy = rev_center
@@ -491,7 +555,8 @@ def parse_island_main_hud(
             if not isinstance(entry, Mapping):
                 continue
             txt = _clean_text(entry.get("text"))
-            if not _PURE_COMPACT_RE.fullmatch(txt):
+            value = parse_amount(txt)
+            if value is None:
                 continue
             center = _entry_center(entry)
             if center is None:
@@ -501,39 +566,33 @@ def parse_island_main_hud(
                 dist = (abs(cy - rev_cy), cx)
                 if best_row is None or dist < best_row:
                     best_row = dist
-                    rev_val = parse_compact_number(txt, 0)
+                    rev_val = value
     if rev_val is None and not any(
         isinstance(e, Mapping) and _entry_center(e) is not None for e in left_entries
     ):
-        m_rev = re.search(r"今日收益[^\d]*(\d+(?:\.\d+)?\s*[kKmMwW万]?)", left_txt)
+        m_rev = re.search(r"今日收益[^\d]*" + _NUMBER, left_txt)
         if m_rev:
-            rev_val = parse_compact_number(m_rev.group(1), 0)
+            rev_val = parse_amount(_clean_text(m_rev.group(1)))
     if rev_val is not None:
         result["today_revenue_coins"] = rev_val
 
-    counts_items = sorted(
-        (
-            (_entry_center(e)[0], _clean_text(e.get("text")))  # type: ignore[index]
-            for e in counts_entries
-            if isinstance(e, Mapping) and _entry_center(e) is not None and _clean_text(e.get("text"))
-        ),
-        key=lambda item: item[0],
-    )
-    pct_val: int | None = None
-    x_nums: list[int] = []
-    for _, txt in counts_items:
-        m_pct = _PCT_RE.search(txt)
-        if m_pct:
-            pct_val = int(round(float(m_pct.group(1))))
+    # The icons above these three counters can themselves be read as digits.
+    # A missing visitor or monster label must not shift another counter left.
+    counters: dict[str, set[int]] = {}
+    for entry in counts_entries:
+        if not isinstance(entry, Mapping) or _entry_score(entry) < 0.5:
             continue
-        for m in re.findall(r"[xX×]?\s*(\d+)", txt):
-            x_nums.append(int(m))
-    if pct_val is not None:
-        result["cleanliness_pct"] = min(100, max(0, pct_val))
-    if len(x_nums) >= 1:
-        result["visitors_current"] = x_nums[0]
-    if len(x_nums) >= 2:
-        result["active_monsters"] = x_nums[1]
+        center = _entry_center(entry)
+        if not center or not 650 <= center[1] <= 693:
+            continue
+        x = center[0]
+        text = _clean_text(entry.get("text"))
+        if x >= 385 and (pct := _PCT_RE.search(text)):
+            counters.setdefault("cleanliness_pct", set()).add(min(100, max(0, round(float(pct[1])))))
+        elif 265 <= x < 385 and (number := re.fullmatch(r"[xX×]?\s*(\d+)", text)):
+            key = "visitors_current" if x < 328 else "active_monsters"
+            counters.setdefault(key, set()).add(int(number[1]))
+    result.update({key: next(iter(values)) for key, values in counters.items() if len(values) == 1})
     return result
 
 
@@ -643,6 +702,7 @@ def parse_island_report_overview(
     if m_stab:
         out["stability_current"] = int(m_stab.group(1))
         out["stability_max"] = max(1, int(m_stab.group(2)))
+    visitor_counts: set[int] = set()
     for e in basic_entries:
         if not isinstance(e, Mapping) or _entry_score(e) < 0.5:
             continue
@@ -667,15 +727,80 @@ def parse_island_report_overview(
             continue
         if (row, col) == (0, 0):
             out["operating_days"] = val
-        elif (row, col) == (0, 1):
-            out["total_visitors"] = val
+        elif (row, col) == (0, 1) and 428 <= cy <= 460 and cx <= 830:
+            count = parse_amount(txt)
+            if count is not None:
+                visitor_counts.add(count)
         elif (row, col) == (1, 0):
             out["facilities_count"] = val
         elif (row, col) == (1, 1):
             out["cabin_level"] = val
         elif (row, col) == (1, 2):
             out["decorations_count"] = val
+    if len(visitor_counts) == 1:
+        out["total_visitors"] = next(iter(visitor_counts))
     return out
+
+
+def reconcile_island_visitors(report: int | None, ops: Sequence[int]) -> tuple[int | None, str]:
+    """经营报表先于营运页读取。存在分歧时，仅采信连续两帧一致且未倒退的营运值。"""
+    if not ops:
+        return report, ""
+    if len(set(ops)) == 1 and (report is None or report == ops[0]):
+        return ops[0], ""
+    report_text = f"经营报表 {report:,}，" if report is not None else ""
+    readings = " → ".join(f"{n:,}" for n in ops)
+    detail = f"累计游客读数不一致，{report_text}营运页 {readings}。"
+    if len(ops) >= 2 and ops[-1] == ops[-2] and (report is None or ops[-1] >= report):
+        return ops[-1], detail + f"营运页连续两次核实为 {ops[-1]:,}，采用该值。"
+    return None, detail + "累计游客待核实。"
+
+
+def has_visible_island_zero_revenue(image: Any, footer_entries: Sequence[Mapping[str, Any]]) -> bool:
+    """营运页单个金色 0 偶尔整框漏检。只用于收取前的显示，不能核销领取回执。"""
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.dtype != np.uint8:
+        return False
+    h, w, channels = image.shape
+    if h < 720 or w * 9 != h * 16 or channels < 3:
+        return False
+
+    # 只接受三个定位标签，任何额外读数（含低分、冲突或残缺数字）都不能被覆盖。
+    anchors = {"当前收益": (723, 644), "税后分成": (1033, 660), "收钱": (1169, 646)}
+    for entry in footer_entries:
+        label = _clean_text(entry.get("text")).strip("()（）")
+        center = _entry_center(entry)
+        target = anchors.pop(label, None)
+        if not target or not center or "score" not in entry or _entry_score(entry) < 0.8:
+            return False
+        if abs(center[0] - target[0]) > 15 or abs(center[1] - target[1]) > 8:
+            return False
+    if anchors:
+        return False
+
+    # 归一到 1280×720 的收益栏。单个 0 时币标紧邻个位，左侧没有其他金色字符。
+    rows = np.arange(626, 654) * h // 720
+    cols = np.arange(850, 1090) * w // 1280
+    b, g, r = image[rows[:, None], cols, :3].astype(np.int16).transpose(2, 0, 1)
+    gold = (r > 180) & (g > 124) & (b < 100) & (r - b > 105)
+    if gold[:, :175].any() or gold[:, 200:203].any() or gold[:, 220:].any():
+        return False
+    coin = gold[:, 175:200]
+    if not 80 <= coin.sum() <= 150 or coin[8:19, 7:18].sum() < 32:
+        return False
+
+    # 0 要有上下封口、连续的左右笔画和中间完整的空腔，排除 6/8/9、断笔及空白。
+    digit = gold[:, 203:220]
+    y, x = np.nonzero(digit)
+    if not x.size or not (2 <= x.min() <= 3 and 13 <= x.max() <= 15
+                          and 4 <= y.min() <= 6 and 22 <= y.max() <= 24):
+        return False
+    glyph = digit[y.min():y.max() + 1, x.min():x.max() + 1]
+    middle = glyph[4:-4]
+    return bool(
+        not middle[:, 4:-4].any()
+        and middle[:, :4].any(axis=1).all() and middle[:, -4:].any(axis=1).all()
+        and glyph[:4, 3:-3].any(axis=0).all() and glyph[-4:, 3:-3].any(axis=0).all()
+    )
 
 
 def parse_island_ops_overview(
@@ -690,11 +815,18 @@ def parse_island_ops_overview(
     if m_stay:
         out["avg_stay_days"] = float(m_stay.group(1))
 
+    # 投资上限依赖这三个指标。保留冲突读数来否决投资，但低分不能单独确认指标。
+    observations: dict[str, set[float | int]] = {}
+    trusted: set[str] = set()
+
+    def record(name: str, value: float | int | None, entry: Mapping[str, Any]) -> None:
+        if value is not None:
+            observations.setdefault(name, set()).add(value)
+            if _entry_score(entry) >= 0.5:
+                trusted.add(name)
+
+    metrics_entries = _payment_entries(metrics_entries, join_amounts=True)
     has_metric_coords = False
-    found_share = False
-    found_ticket = False
-    found_tax = False
-    found_vis = False
     for entry in metrics_entries:
         if not isinstance(entry, Mapping):
             continue
@@ -704,75 +836,49 @@ def parse_island_ops_overview(
         has_metric_coords = True
         cx, cy = center
         txt = _clean_text(entry.get("text"))
-        if not txt:
-            continue
         if 205 <= cy <= 262:
             m_pct = _PCT_RE.search(txt)
             if 720 <= cx <= 845 and m_pct:
-                out["share_ratio_pct"] = float(m_pct.group(1))
-                found_share = True
-            elif 935 <= cx <= 1050 and "%" not in txt and _PURE_COMPACT_RE.fullmatch(txt):
-                val = parse_compact_number(txt, -1)
-                if val >= 0:
-                    out["ticket_price"] = val
-                    found_ticket = True
+                record("share_ratio_pct", float(m_pct.group(1)), entry)
+            elif 935 <= cx <= 1050:
+                record("ticket_price", parse_amount(txt), entry)
             elif 1130 <= cx <= 1255 and m_pct:
-                out["tax_rate_pct"] = float(m_pct.group(1))
-                found_tax = True
-        elif 262 < cy <= 325 and cx >= 1060 and "%" not in txt and _PURE_COMPACT_RE.fullmatch(txt):
-            val = parse_compact_number(txt, -1)
-            if val >= 0:
-                out["total_visitors"] = val
-                found_vis = True
+                record("tax_rate_pct", float(m_pct.group(1)), entry)
+        elif 262 < cy <= 325 and cx >= 1060:
+            record("total_visitors", parse_amount(txt), entry)
+    for name, values in observations.items():
+        if name in trusted and len(values) == 1:
+            out[name] = next(iter(values))
 
     if not has_metric_coords:
-        m_txt = _joined(metrics_entries)
-        if not found_share:
-            m_share = re.search(r"当前分成比例[^\d]*(\d+(?:\.\d+)?)\s*%", m_txt)
-            if m_share:
-                out["share_ratio_pct"] = float(m_share.group(1))
-        if not found_ticket:
-            m_ticket = re.search(r"当前票价[^\d]*(\d+)", m_txt)
-            if m_ticket:
-                out["ticket_price"] = int(m_ticket.group(1))
-        if not found_tax:
-            m_tax = re.search(r"税率[^\d]*(\d+(?:\.\d+)?)\s*%", m_txt)
-            if m_tax:
-                out["tax_rate_pct"] = float(m_tax.group(1))
-        if not found_vis:
-            m_vis = re.search(r"累计[^\d]*(\d+)", m_txt)
-            if m_vis:
-                out["total_visitors"] = int(m_vis.group(1))
+        m_txt = _joined([e for e in metrics_entries if isinstance(e, Mapping) and _entry_score(e) >= 0.5])
+        for label, key in (("当前分成比例", "share_ratio_pct"), ("税率", "tax_rate_pct")):
+            percent = re.search(label + r"[^\d]*(\d+(?:\.\d+)?)\s*%", m_txt)
+            if percent:
+                out[key] = float(percent.group(1))
+        for label, key in (("当前票价", "ticket_price"), ("累计", "total_visitors")):
+            matched = re.search(label + r"[^\d]*" + _NUMBER, m_txt)
+            if matched and (amount := parse_amount(_clean_text(matched.group(1)))) is not None:
+                out[key] = amount
 
-    footer_txt = _joined(footer_entries)
-    m_pend = re.search(r"(?:当前收益|税后分成)[）)\s]*(\d+(?:\.\d+)?\s*[kKmMwW万]?)", footer_txt)
-    if m_pend:
-        out["pending_revenue_coins"] = parse_compact_number(m_pend.group(1), 0)
-    else:
-        for e in footer_entries:
-            if not isinstance(e, Mapping):
-                continue
-            pt = _entry_center(e)
-            if pt is not None and not (900 <= pt[0] <= 1085):
-                continue
-            if re.fullmatch(r"[\d,kKmMwW.]+", _clean_text(e.get("text"))):
-                out["pending_revenue_coins"] = parse_compact_number(e.get("text"), 0)
-                break
-
+    footer_entries = _payment_entries(footer_entries, join_amounts=True)
+    pending_values: set[int] = set()
+    pending_trusted = False
     for e in footer_entries:
-        if not isinstance(e, Mapping):
-            continue
-        if "收钱" in _clean_text(e.get("text")):
-            pt = _entry_center(e)
-            if pt is not None and pt[0] >= 1060:
-                out["collect_point"] = pt
-                break
+        text = _clean_text(e.get("text"))
+        pt = _entry_center(e)
+        amounts = re.findall(r"(?:当前收益|税后分成)[）)：:]*([0-9][0-9.,，]*[kKmMwW万亿]?)", text)
+        if not amounts and (pt is None or 900 <= pt[0] <= 1085):
+            amounts = [text]
+        for raw in amounts:
+            if (pending := parse_amount(raw)) is not None:
+                pending_values.add(pending)
+                pending_trusted |= _entry_score(e) >= 0.5
+        if "收钱" in text and pt is not None and pt[0] >= 1060 and _entry_score(e) >= 0.5:
+            out["collect_point"] = pt
+    if pending_trusted and len(pending_values) == 1:
+        out["pending_revenue_coins"] = pending_values.pop()
     return out
-
-
-_COMPACT_RATIO_RE = re.compile(
-    r"(\d+(?:\.\d+)?\s*[kKmMwW万亿]?)\s*/\s*(\d+(?:\.\d+)?\s*[kKmMwW万亿]?)"
-)
 
 
 def parse_island_ops_invest(
@@ -780,43 +886,56 @@ def parse_island_ops_invest(
     summary_entries: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """解析海岛投资页剩余投资次数与累计已投资金额。"""
-    rem_txt = _joined(remaining_entries)
-    sum_txt = _joined(summary_entries)
+    rem_txt = _joined([e for e in remaining_entries if isinstance(e, Mapping) and _entry_score(e) >= 0.5])
     m_rem = re.search(r"剩余投资次数[^\d]*(\d+)", rem_txt)
     out = {"invest_remaining": int(m_rem.group(1))} if m_rem else {}
-    m_inv = re.search(r"(\d[\d,]*)\s*已投资金额", sum_txt)
-    if m_inv:
-        out["invested_total"] = parse_compact_number(m_inv.group(1), 0)
-    else:
-        for e in summary_entries:
-            if isinstance(e, Mapping):
-                txt = _clean_text(e.get("text")).replace(",", "")
-                if txt.isdigit():
-                    out["invested_total"] = int(txt)
-                    break
+    # 右侧「票价提升」也是纯数字。已投资金额只在第一列，按标题对齐取值。
+    reliable = [e for e in summary_entries if isinstance(e, Mapping) and _entry_score(e) >= 0.5]
+    label = next((_entry_center(e) for e in reliable if "已投资金额" in _clean_text(e.get("text"))), None)
+    totals = {
+        amount for e in reliable
+        if not label or ((center := _entry_center(e)) and abs(center[0] - label[0]) < 90)
+        if (amount := parse_amount(_clean_text(e.get("text")).removesuffix("已投资金额"))) is not None
+    }
+    if len(totals) == 1:
+        out["invested_total"] = totals.pop()
     return out
 
 
 def parse_island_ops_coins(entries: Sequence[Mapping[str, Any]]) -> int | None:
     """解析运营投资界面右上角实时铁盟币余额（如 46991972+ -> 46991972）。"""
     amounts = {
-        parse_compact_number(text) for entry in entries if isinstance(entry, Mapping) and _entry_score(entry) >= 0.5
-        if _PURE_COMPACT_RE.fullmatch(text := _clean_text(entry.get("text")).rstrip("+"))
+        amount for entry in _payment_entries(entries, join_amounts=True) if _entry_score(entry) >= 0.5
+        if (amount := parse_amount(_clean_text(entry.get("text")).removesuffix("+"))) is not None
     }
     return amounts.pop() if len(amounts) == 1 else None
 
 
+def _has_huashi(text: str) -> bool:
+    # OCR 框的返回顺序未必是阅读顺序。只在同一立牌或同一付款弹窗内核对拆字。
+    return "桦" in text and "石" in text
+
+
+def _coin_quotes(text: str) -> list[int | None]:
+    # 拆开的数字或币种仍是一份报价，不能只匹配最靠近币种的一截。
+    text = re.sub(r"(?<=[0-9.,，])\s+(?=[0-9.,，])", "", text)
+    currency = r"铁\s*盟\s*币"
+    numbers = re.findall(r"(?<![0-9A-Za-z.])" + _NUMBER + r"\s*" + currency, text)
+    numbers += re.findall(currency + r"\s*[:：×x]?\s*" + _NUMBER + r"(?![0-9A-Za-z]|[.,，][0-9])", text)
+    return [parse_amount(_clean_text(value)) for value in numbers]
+
+
 def island_invest_confirm_point(entries: Sequence[Mapping[str, Any]], cost: int) -> tuple[int, int] | None:
     """核对付款对象和实际金额，只返回同一弹窗内独立的确定按钮。"""
-    text = _joined(entries).replace(",", "").replace("，", "")
-    if "桦石" in text or cost <= 0:
+    entries = _payment_entries(entries)
+    text = _joined(entries)
+    if _has_huashi(text) or cost <= 0:
         return None
-    number = r"(\d+(?:\.\d+)?\s*[kKmMwW万亿]?)"
-    amounts = re.findall(number + r"\s*铁盟币", text)
-    amounts += re.findall(r"铁盟币\s*[:：×x]?\s*" + number, text)
-    if not amounts or any(parse_compact_number(value, -1) != cost for value in amounts):
+    trusted = [e for e in entries if isinstance(e, Mapping) and _entry_score(e) >= 0.5]
+    # 至少有一份可靠报价，所有报价（包括被阈值过滤的候选）都必须一致。
+    if cost not in _coin_quotes(_joined(trusted)) or any(value != cost for value in _coin_quotes(text)):
         return None
-    for entry in entries:
+    for entry in trusted:
         if _clean_text(entry.get("text")) in ("确认", "确定"):
             return _entry_center(entry)
     return None
@@ -825,12 +944,10 @@ def island_invest_confirm_point(entries: Sequence[Mapping[str, Any]], cost: int)
 def parse_island_invest_cards(cards_entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """解析海岛运营投资页 3 张立牌的类型、加成值、所需铁盟币与点击按钮坐标。"""
     cols: dict[int, list[tuple[int, int, str, float]]] = {0: [], 1: [], 2: []}
-    for e in cards_entries:
+    for e in _payment_entries(cards_entries):
         if not isinstance(e, Mapping):
             continue
         score = _entry_score(e)
-        if score < 0.45:
-            continue
         txt = _clean_text(e.get("text"))
         if not txt:
             continue
@@ -843,9 +960,11 @@ def parse_island_invest_cards(cards_entries: Sequence[Mapping[str, Any]]) -> lis
 
     cards: list[dict[str, Any]] = []
     for col in (0, 1, 2):
-        items = cols[col]
+        all_items = cols[col]
+        items = [item for item in all_items if item[3] >= 0.5]
         if not items:
             continue
+        all_text = " ".join(it[2] for it in all_items)
         joined = " ".join(it[2] for it in items)
         if "分成" in joined:
             kind = "share_ratio"
@@ -856,12 +975,15 @@ def parse_island_invest_cards(cards_entries: Sequence[Mapping[str, Any]]) -> lis
         else:
             kind = "unknown"
 
-        has_huashi = "桦石" in joined
-        is_maxed = any(kw in joined for kw in ("已满", "已达上限", "售罄"))
+        has_huashi = _has_huashi(all_text)
+        is_maxed = any(kw in all_text.replace(" ", "") for kw in ("已满", "已达上限", "售罄"))
 
         benefit_value = 0.0
+        # 组合卡可同时写「获得30票价」「获得0.8%分成」，数值必须对应当前所选收益类型。
+        benefit_label = {"share_ratio": "分成", "ticket_price": "票价", "tax_reduce": "(?:纳税|税率|税)"}
         m_gain = re.search(
-            r"(?:获得|提高|提升|减少)\s*[+-]?\s*(\d+(?:\.\d+)?)\s*%?\s*(?:分成|票价|纳税|税率|税|奖励)?",
+            r"(?:获得|提高|提升|减少)\s*[+-]?\s*(\d+(?:\.\d+)?)\s*%?\s*"
+            + benefit_label.get(kind, "奖励"),
             joined,
         )
         if m_gain:
@@ -881,25 +1003,29 @@ def parse_island_invest_cards(cards_entries: Sequence[Mapping[str, Any]]) -> lis
                     benefit_value = abs(float(m_num.group(1)))
                     break
 
-        desc_cost = 0
-        m_desc_cost = re.search(r"投资\s*(\d+(?:\.\d+)?\s*[kKmMwW万亿]?)\s*铁盟币", joined)
-        if m_desc_cost:
-            desc_cost = parse_compact_number(m_desc_cost.group(1), 0)
-
+        quotes = _coin_quotes(" ".join(txt for _, cy, txt, _ in all_items if cy < 590 or "铁盟币" in txt))
         cost_coins = 0
         tap_point = None
-        for cx, cy, txt, _ in items:
-            if cy < 590 or not _PURE_COMPACT_RE.fullmatch(txt):
+        for cx, cy, txt, score in all_items:
+            if cy < 590:
                 continue
-            price = parse_compact_number(txt, 0)
-            if price < 100:  # 货币图标常被 OCR 当作单个数字
+            price = parse_amount(txt)
+            if len(txt) == 1 and txt.isdigit():  # 货币图标常被 OCR 当作单个数字
                 continue
-            if cost_coins and price != cost_coins:
-                cost_coins, tap_point = 0, None
-                break
-            cost_coins, tap_point = price, (cx, cy)
-        if desc_cost and cost_coins != desc_cost:
+            if price is not None or (re.search(r"\d", txt) and re.fullmatch(r"[0-9.,，kKmMwW万亿]+", txt)):
+                quotes.append(price)
+            if score >= 0.5 and price is not None and price >= 100:
+                cost_coins, tap_point = price, (cx, cy)
+        if any(value != cost_coins for value in quotes):
             cost_coins, tap_point = 0, None
+        if tap_point:
+            # 新版卡片价格在按钮下方，点击数字不会提交。只有同列同价才使用上面的按钮。
+            buttons = [(cx, cy) for cx, cy, txt, _ in items
+                       if txt == "投资" and 575 <= cy <= tap_point[1] and abs(cx - tap_point[0]) < 70]
+            if len(buttons) == 1:
+                tap_point = buttons[0]
+            elif len(buttons) > 1:
+                tap_point = None
 
         cards.append(
             {
@@ -982,7 +1108,7 @@ def parse_island_expand_modal(
     btn_txt = _joined(button_entries)
     out: dict[str, Any] = {
         "is_expand_modal": is_island_expand_modal_entries(modal_entries),
-        "has_huashi": ("桦石" in modal_txt or "桦石" in btn_txt),
+        "has_huashi": _has_huashi(modal_txt + btn_txt),
         "required_level": 0,
         "have_coins": 0,
         "cost_coins": 0,
@@ -1002,35 +1128,36 @@ def parse_island_expand_modal(
         if lv_val is not None:
             out["required_level"] = lv_val
 
-    has_coords = False
-    unplaced_ratios: list[tuple[int, int]] = []
+    # 斜线两侧必须是完整金额。同一栏出现冲突或残缺读数时不允许提交。
+    quotes: dict[str, tuple[int, int]] = {}
+    unplaced: list[tuple[int, int]] = []
     for e in modal_entries:
         if not isinstance(e, Mapping):
             continue
         txt = _clean_text(e.get("text"))
-        if not txt:
+        if "/" not in txt:
             continue
-        m_rat = _COMPACT_RATIO_RE.search(txt)
-        if not m_rat:
-            continue
-        have_val = parse_compact_number(m_rat.group(1), 0)
-        cost_val = parse_compact_number(m_rat.group(2), 0)
         center = _entry_center(e)
+        coins_column = center is not None and center[0] < 640
+        pair = parse_quoted_pair(e, modal_entries, _entry_center, billion_balance_side="left" if coins_column else None)
+        if pair is None:
+            break
+        if "B" in txt.partition("/")[0].upper():
+            out["compact_billion_balance"] = True
         if center is None:
-            unplaced_ratios.append((have_val, cost_val))
+            unplaced.append(pair)
             continue
-        has_coords = True
-        if center[0] < 640:
-            out["have_coins"] = have_val
-            out["cost_coins"] = cost_val
-        else:
-            out["have_tickets"] = have_val
-            out["cost_tickets"] = cost_val
-
-    if not has_coords and unplaced_ratios:
-        out["have_coins"], out["cost_coins"] = unplaced_ratios[0]
-        if len(unplaced_ratios) >= 2:
-            out["have_tickets"], out["cost_tickets"] = unplaced_ratios[1]
+        key = "coins" if center[0] < 640 else "tickets"
+        if key in quotes and quotes[key] != pair:
+            break
+        quotes[key] = pair
+    else:
+        if not quotes and len(unplaced) == 2:
+            out["have_coins"], out["cost_coins"] = unplaced[0]
+            out["have_tickets"], out["cost_tickets"] = unplaced[1]
+        elif not unplaced:
+            for key, pair in quotes.items():
+                out[f"have_{key}"], out[f"cost_{key}"] = pair
 
     for e in button_entries:
         if not isinstance(e, Mapping):
@@ -1041,7 +1168,7 @@ def parse_island_expand_modal(
             continue
         if "取消" in txt and pt[0] < 640:
             out["cancel_point"] = pt
-        elif ("确认" in txt or "确定" in txt) and pt[0] >= 640:
+        elif txt in ("确认", "确定") and pt[0] >= 640 and _entry_score(e) >= 0.5:
             out["confirm_point"] = pt
     return out
 
@@ -1069,6 +1196,8 @@ def evaluate_island_expand_safe(
     if req_lv > 0 and int(current_level) < req_lv:
         return False, f"海岛等级不足（当前 LV{current_level} < 需求 LV{req_lv}）"
     effective_coins = int(modal_data.get("have_coins") or 0)
+    if modal_data.get("compact_billion_balance") and live_coins is None:
+        return False, "铁盟币仅有缩写，精确余额未知，已取消扩建"
     if live_coins is not None:
         effective_coins = min(effective_coins, live_coins)
     if effective_coins <= 0:
@@ -1110,7 +1239,7 @@ def parse_island_exchange_shop(
     positioned.sort(key=lambda item: (item[0], item[1]))
 
     def _has_ratio(row_items: Sequence[tuple[int, int, str]]) -> bool:
-        return any(_COMPACT_RATIO_RE.search(r[2]) for r in row_items)
+        return any(parse_amount_pair(r[2]) for r in row_items)
 
     def _has_rem(row_items: Sequence[tuple[int, int, str]]) -> bool:
         return any(
@@ -1126,7 +1255,7 @@ def parse_island_exchange_shop(
             continue
         cur_row = rows[-1]
         dy = abs(cy - cur_row[0][0])
-        is_ratio_item = bool(_COMPACT_RATIO_RE.search(txt))
+        is_ratio_item = bool(parse_amount_pair(txt))
         is_rem_item = bool(re.search(r"剩余\s*\d+\s*次?", txt) or "售罄" in txt or "已兑完" in txt)
         conflict = (is_ratio_item and _has_ratio(cur_row)) or (is_rem_item and _has_rem(cur_row))
         if dy <= 80 and not conflict:
@@ -1141,7 +1270,7 @@ def parse_island_exchange_shop(
             r[2]
             for r in row
             if re.search(r"[\u4e00-\u9fff]", r[2])
-            and not _COMPACT_RATIO_RE.search(r[2])
+            and not parse_amount_pair(r[2])
             and "剩余" not in r[2]
             and "兑换" not in r[2]
             and "售罄" not in r[2]
@@ -1160,10 +1289,9 @@ def parse_island_exchange_shop(
         have = 0
         cost = 0
         for _, _, txt in row:
-            m_rat = _COMPACT_RATIO_RE.search(txt)
-            if m_rat:
-                have = parse_compact_number(m_rat.group(1), 0)
-                cost = parse_compact_number(m_rat.group(2), 0)
+            pair = parse_amount_pair(txt)
+            if pair:
+                have, cost = pair
                 break
 
         if cost <= 0:
@@ -1182,18 +1310,56 @@ def parse_island_exchange_shop(
     return {"items": items, **{key: value for key, value in balances.items() if value is not None}}
 
 
+def _islands_with_production(header: Sequence[Mapping[str, Any]], total: int) -> int | None:
+    """在总览中按列配对编号和产率。未解锁的岛也显示编号，不能直接计数。"""
+    labels: set[int] = set()
+    rates: dict[int, int] = {}
+    for entry in header:
+        center = _entry_center(entry)
+        if center is None:
+            continue
+        x, y = center
+        # In a 720p frame the six columns run from 06 at x620 to 01 at x1120.
+        island = round((1220 - x) / 100)
+        if not 1 <= island <= 6 or abs(x - (1220 - 100 * island)) > 28:
+            continue
+        text = _clean_text(entry.get("text"))
+        if 90 <= y < 111 and text == f"{island:02d}" and _entry_score(entry) >= 0.8:
+            labels.add(island)
+        elif 111 <= y <= 135:
+            rate = _RATE_RE.fullmatch(text)
+            if not rate or _entry_score(entry) < 0.8 or int(rate[1]) <= 0 or island in rates:
+                return None
+            rates[island] = int(rate[1])
+    if (len(labels) == 6 and rates and set(rates) == set(range(1, len(rates) + 1))
+            and sum(rates.values()) == total):
+        return len(rates)
+    return None
+
+
 def parse_island_trash_screen(
     header_entries: Sequence[Mapping[str, Any]],
     pending_entries: Sequence[Mapping[str, Any]],
     machine_entries: Sequence[Mapping[str, Any]],
     storage_entries: Sequence[Mapping[str, Any]],
+    *,
+    column_entries: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """解析海岛垃圾产出总览：产率、待压缩数、压缩机等级、暂存区 used/cap。"""
     out: dict[str, int] = {}
     hdr_txt = _joined(header_entries)
-    m_rate = _RATE_RE.search(hdr_txt)
+    total = re.search(r"(?:总计|合计|總計)[:：]?(\d+)\s*/\s*[hH小时]", hdr_txt)
+    rates = [match for text in _texts(header_entries) for match in _RATE_RE.finditer(text)]
+    m_rate = total or (rates[0] if len(rates) == 1 else None)
     if m_rate:
         out["trash_rate_per_hour"] = int(m_rate.group(1))
+    if total and any(_entry_score(entry) >= 0.8 and total[0] in _clean_text(entry.get("text"))
+                     for entry in header_entries):
+        count = _islands_with_production(header_entries, int(total.group(1)))
+        if count is None and column_entries:
+            count = _islands_with_production(column_entries, int(total.group(1)))
+        if count is not None:
+            out["producing_islands"] = count
     pend_txt = _joined(pending_entries)
     m_pend = re.search(r"待压缩垃圾数量[^\d]*(\d+)", pend_txt)
     if m_pend:
@@ -1202,12 +1368,37 @@ def parse_island_trash_screen(
     m_lv = _LV_RE.search(mac_txt)
     if m_lv:
         out["trash_station_level"] = int(m_lv.group(1))
-    sto_txt = _joined(storage_entries)
-    m_sto = _RATIO_RE.search(sto_txt)
-    if m_sto:
-        out["trash_blocks_stored"] = int(m_sto.group(1))
-        out["trash_blocks_cap"] = int(m_sto.group(2))
+    # The game permits over-cap storage. A substring match would turn
+    # "1,000/500" into "000/500" and could falsely confirm a transfer.
+    amounts: set[tuple[int, int]] = set()
+    for entry in _payment_entries(storage_entries, join_amounts=True):
+        text = _clean_text(entry.get("text")).removeprefix("压缩垃圾暂存区").lstrip(":：")
+        if not any(c.isdigit() for c in text):
+            continue
+        pair = parse_fraction(text)
+        if pair is None or _entry_score(entry) < 0.5:
+            return out
+        amounts.add(pair)
+    if len(amounts) == 1:
+        out["trash_blocks_stored"], out["trash_blocks_cap"] = amounts.pop()
     return out
+
+
+def island_trash_blocked_notice(entries: Sequence[Mapping[str, Any]]) -> str:
+    """区分收取时的容量提示与垃圾站常驻的「停止压缩」说明。"""
+    for entry in entries:
+        if _entry_score(entry) < 0.5:
+            continue
+        text = _clean_text(entry.get("text"))
+        # The game appends an error code to the toast. OCR can drop 足 at the
+        # Chinese/Latin boundary even when the whole toast fits in the crop.
+        if "垃圾暂存区容量不足" in text or "垃圾暂存区容量不method=playground.clean" in text:
+            return "压缩垃圾暂存区容量不足"
+        if any(k in text for k in ("列车", "背包", "车厢", "仓库", "压缩区")) and any(
+            k in text for k in ("不足", "已满", "上限", "无法")
+        ):
+            return text.split("method=")[0]
+    return ""
 
 
 def find_island_trash_collect_point(action_entries: Sequence[Mapping[str, Any]]) -> tuple[int, int] | None:
@@ -1233,7 +1424,7 @@ def find_island_todo_claim_points(button_entries: Sequence[Mapping[str, Any]]) -
         txt = _clean_text(e.get("text"))
         if not txt or "追踪" in txt:
             continue
-        if "领取" in txt or "领奖" in txt:
+        if txt in ("领取", "领奖", "可领取") and _entry_score(e) >= 0.5:
             pt = _entry_center(e)
             if pt is not None and pt[0] >= 1080:
                 points.append(pt)

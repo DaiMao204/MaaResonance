@@ -1,6 +1,8 @@
 """CustomAction for Island (蜃息岛) read-only scan, stage planning, and safe daily execution."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
 import os
@@ -15,6 +17,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from agent.battle_autoplay_action import BattleAutoplayLoopAction
+from agent.planning_lobby import wait_for_planning_lobby
 from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
@@ -27,7 +30,14 @@ from maa_resonance.logic.daily_routine import (
     REWARD_POPUP_TITLE_ROI,
     has_reward_popup_entries,
 )
-from maa_resonance.logic.planning.island_scanner import island_invest_confirm_point
+from maa_resonance.logic.numeric_ocr import parse_fraction, parse_integer, unique_value
+from maa_resonance.logic.planning.ocr_amounts import entry_score
+from maa_resonance.logic.planning.island_scanner import (
+    ISLAND_TRASH_COLUMNS_ROI, ISLAND_TRASH_FEEDBACK_ROI, _entry_center,
+    has_visible_island_zero_revenue,
+    is_island_expand_limit, is_island_invest_result_entries, island_invest_confirm_point,
+    island_trash_blocked_notice, island_visitor_bonus, reconcile_island_visitors,
+)
 from maa_resonance.logic.paths import ROOT_PATH
 from maa_resonance.logic.planning import (
     FRIEND_ISLAND_BOTTOM_ROI,
@@ -73,6 +83,7 @@ from maa_resonance.logic.planning import (
     ISLAND_OPS_COLLECT_POINT,
     ISLAND_OPS_FOOTER_ROI,
     ISLAND_OPS_INVEST_TAB_POINT,
+    ISLAND_OPS_OVERVIEW_TAB_POINT,
     ISLAND_OPS_METRICS_ROI,
     ISLAND_OPS_STAY_DAYS_ROI,
     ISLAND_OPS_TABS_ROI,
@@ -178,10 +189,21 @@ class _IslandExecState:
     expand_spent_coins: int = 0
     expand_spent_tickets: int = 0
     expansion_submitted: bool = False
+    expansion_pending: bool = False
     expansion_tickets_after: int | None = None
+    battle_rewards: list[dict[str, int]] = field(default_factory=list)
+    own_stability_after: int | None = None
     executed: list[IslandActionOutcome] = field(default_factory=list)
     skipped: list[IslandActionOutcome] = field(default_factory=list)
     guard_aborts: list[IslandActionOutcome] = field(default_factory=list)
+
+    def fail(self, stage: str, action_type: str, target: str, detail: str) -> None:
+        self.skipped.append(IslandActionOutcome(
+            stage=stage, action_type=action_type, target=target, status="failed", detail=detail,
+        ))
+
+    def failed(self, stage: str) -> bool:
+        return any(item.stage == stage and item.status == "failed" for item in self.skipped)
 
 
 def _resolve_plan_params(context: Context, argv: Any) -> dict[str, Any]:
@@ -236,7 +258,12 @@ def _open_report_in_browser(report_path: Path) -> bool:
 def _is_on_island_main(context: Context, frame: Any, prefix: str) -> bool:
     top = ocr_roi(context, frame, f"{prefix}Top", ISLAND_TOP_BAR_ROI)
     dock = ocr_roi(context, frame, f"{prefix}Dock", ISLAND_BOTTOM_DOCK_ROI)
-    return is_island_main_entries(top, dock)
+    if not is_island_main_entries(top, dock):
+        return False
+    # 左侧好友抽屉不遮挡顶栏和底栏，右侧可见不代表按钮可操作。
+    return not is_island_friends_drawer_entries(ocr_roi(
+        context, frame, f"{prefix}Drawer", ISLAND_FRIENDS_HEADER_ROI,
+    ))
 
 
 def _handle_island_card_pack_if_present(
@@ -300,7 +327,10 @@ def _has_island_back_button(context: Context, frame: Any, prefix: str) -> bool:
         return True
     if is_island_todo_entries(read("Todo", ISLAND_TODO_HEADER_ROI) + read("Level", ISLAND_TODO_LEVEL_ROI)):
         return True
-    if is_island_exchange_shop_entries(read("Exchange", ISLAND_EXCHANGE_HEADER_ROI)):
+    exchange = read("Exchange", ISLAND_EXCHANGE_HEADER_ROI)
+    if is_island_exchange_shop_entries(exchange) or (
+        exchange and is_island_exchange_shop_entries(exchange, read("ExchangeList", ISLAND_EXCHANGE_LIST_ROI))
+    ):
         return True
     tabs = read("Tabs", ISLAND_OPS_TABS_ROI)
     if is_island_ops_overview_entries(tabs, read("Metrics", ISLAND_OPS_METRICS_ROI)):
@@ -404,16 +434,9 @@ def _dismiss_tooltip_and_restore(
 
 def _read_live_own_monster_count(context: Context, frame: Any, prefix: str) -> int | None:
     """在当前HUD可清晰读到双计数器时返回最新红怪数，否则返回 None 表示不确定。"""
-    cnt_e = ocr_roi(context, frame, f"{prefix}HudCnt", ISLAND_COUNTS_HUD_ROI)
-    valid_nums = [
-        e
-        for e in cnt_e
-        if isinstance(e, dict) and any(ch.isdigit() for ch in str(e.get("text") or ""))
-    ]
-    if len(valid_nums) < 2:
-        return None
+    cnt_e = ocr_roi(context, frame, f"{prefix}HudCnt", ISLAND_COUNTS_HUD_ROI, include_score=True)
     parsed = parse_island_main_hud((), (), cnt_e)
-    return int(parsed.get("active_monsters") or 0)
+    return parsed.get("active_monsters") if "visitors_current" in parsed else None
 
 
 def _can_return_from_island(context: Context, prefix: str, frame: Any) -> bool:
@@ -429,7 +452,8 @@ def _can_return_from_island(context: Context, prefix: str, frame: Any) -> bool:
 
 
 def _return_to_lobby_from_island(context: Context, prefix: str) -> bool:
-    return return_to_lobby(context, prefix, back_from=_can_return_from_island)
+    returned = return_to_lobby(context, prefix, back_from=_can_return_from_island)
+    return returned or wait_for_planning_lobby(context, prefix)
 
 
 def _navigate_lobby_to_island(context: Context, prefix: str) -> tuple[bool, str, dict[str, int], str]:
@@ -502,14 +526,19 @@ def _navigate_lobby_to_island(context: Context, prefix: str) -> tuple[bool, str,
     return True, uid, drawer_wallet, "ok_activity_hub"
 
 
-def _scan_report_modal(context: Context, prefix: str) -> dict[str, Any]:
+def _scan_report_modal(
+    context: Context, prefix: str, diag: IslandDiagnosticRecorder | None = None,
+) -> dict[str, Any]:
     if not tap_point(context, f"{prefix}OpenReport", ISLAND_REPORT_BTN_POINT):
         return {}
+
+    def report_rows(frame: Any, index: int) -> list[dict[str, Any]] | None:
+        rows = _spending_ocr(context, frame, f"{prefix}RepChk{index}", ISLAND_REPORT_MODAL_ROI)
+        return rows if is_island_report_entries(rows) else None
+
     img, matched, aborted = poll_screen(
         context,
-        lambda frame, idx: True
-        if is_island_report_entries(ocr_roi(context, frame, f"{prefix}RepChk{idx}", ISLAND_REPORT_MODAL_ROI))
-        else None,
+        report_rows,
         initial_delay=1.0,
         interval=0.45,
         max_checks=4,
@@ -520,12 +549,50 @@ def _scan_report_modal(context: Context, prefix: str) -> dict[str, Any]:
         _ensure_on_island_main(context, f"{prefix}RepMissBack")
         return {}
     left_e = ocr_roi(context, img, f"{prefix}RepLeft", ISLAND_REPORT_LEFT_ROI)
-    scores_e = ocr_roi(context, img, f"{prefix}RepScores", ISLAND_REPORT_SCORES_ROI)
-    basic_e = ocr_roi(context, img, f"{prefix}RepBasic", ISLAND_REPORT_BASIC_ROI)
+    scores_e = _spending_ocr(context, img, f"{prefix}RepScores", ISLAND_REPORT_SCORES_ROI)
+    basic_e = _spending_ocr(context, img, f"{prefix}RepBasic", ISLAND_REPORT_BASIC_ROI)
     data = parse_island_report_overview(left_e, scores_e, basic_e)
+    if "total_visitors" in data:
+        _capture_diag(diag, "report_visitors", img)
+    if len(data["scores"]) < 7 and isinstance(matched, list):
+        # The narrow score strip sometimes misses a solitary zero. Only use
+        # high-confidence numbers at the score positions of this same frame.
+        fallback = [
+            e for e in matched
+            if (pt := _entry_center(e)) and min(abs(pt[0] - x) for x in (696, 818, 938, 1060)) <= 32
+            and min(abs(pt[1] - y) for y in (238, 288)) <= 18
+            and str(e.get("text", "")).isdigit() and entry_score(e) >= 0.9
+        ]
+        for key, value in parse_island_report_overview([], fallback, [])["scores"].items():
+            data["scores"].setdefault(key, value)
     tap_point(context, f"{prefix}CloseReport", ISLAND_REPORT_CLOSE_POINT)
     sleep_with_stop(context, 0.85)
     _ensure_on_island_main(context, f"{prefix}RepBack")
+    return data
+
+
+def _spending_ocr(
+    context: Context, image: Any, name: str, roi: tuple[int, int, int, int],
+) -> list[dict[str, Any]]:
+    """保留原始置信度，缺分候选不能按满分参与扣费或回执核验。"""
+    entries = ocr_roi(context, image, name, roi, include_score=True)
+    for entry in entries:
+        entry.setdefault("score", 0.0)
+    return entries
+
+
+def _read_investment(context: Context, image: Any, prefix: str, suffix: str = "") -> dict[str, Any]:
+    """首轮读取与每轮扣款后的复核使用同一套置信度检查。"""
+    data = parse_island_ops_invest(
+        _spending_ocr(context, image, f"{prefix}Rem{suffix}", ISLAND_INVEST_REMAINING_ROI),
+        _spending_ocr(context, image, f"{prefix}Sum{suffix}", ISLAND_INVEST_SUMMARY_ROI),
+    )
+    data["cards"] = parse_island_invest_cards(
+        _spending_ocr(context, image, f"{prefix}Cards{suffix}", ISLAND_INVEST_CARDS_ROI)
+    )
+    data["live_coins"] = parse_island_ops_coins(
+        _spending_ocr(context, image, f"{prefix}Coins{suffix}", ISLAND_OPS_COINS_ROI)
+    )
     return data
 
 
@@ -542,7 +609,8 @@ def _maybe_exec_island_invest(
     """在运营投资页按「分成>票价>减税 + 底线留存 + 零桦石 + 投后核验」安全执行可用投资。"""
     rem = int(invest_data.get("invest_remaining") or 0)
     if rem <= 0:
-        detail = "当前剩余投资次数为 0，已跳过。"
+        known = invest_data.get("invest_remaining") == 0
+        detail = "当前剩余投资次数为 0，已跳过。" if known else "未读清剩余投资次数，已跳过本次投资。"
         state.skipped.append(
             IslandActionOutcome(
                 stage="auto_invest",
@@ -552,7 +620,7 @@ def _maybe_exec_island_invest(
                 detail=detail,
             )
         )
-        _record_diag(diag, "auto_invest", "skipped_zero_remaining", detail)
+        _record_diag(diag, "auto_invest", "skipped_zero_remaining" if known else "remaining_unread", detail)
         return
 
     cur_coins = int(invest_data.get("live_coins") or 0)
@@ -625,12 +693,26 @@ def _maybe_exec_island_invest(
         post_img = safe_screencap(context)
         if post_img is None:
             break
-        conf_e = ocr_roi(context, post_img, f"{prefix}InvConf{step}", ISLAND_INVEST_CONFIRM_MODAL_ROI)
-        conf_text = " ".join(str(e.get("text") or "") for e in conf_e if isinstance(e, dict))
+        conf_e = _spending_ocr(context, post_img, f"{prefix}InvConf{step}", ISLAND_INVEST_CONFIRM_MODAL_ROI)
+        conf_text = "".join(str(e.get("text") or "") for e in conf_e if isinstance(e, dict))
+        if "只有在海角城才能投资" in "".join(conf_text.split()):
+            detail = "只有在海角城才能投资。本次已跳过，请在列车抵达海角城后再试。"
+            state.skipped.append(IslandActionOutcome(
+                stage="auto_invest", action_type="invest_requires_city", target="海角城运营投资",
+                status="skipped", detail=detail,
+            ))
+            _record_diag(diag, "auto_invest", "invest_requires_city", detail)
+            # 弹窗为地点提示，不是支付确认。重读当前余额，未读到时不得推定扣款或沿用旧余额。
+            balance = parse_island_ops_coins(
+                _spending_ocr(context, post_img, f"{prefix}InvRejectedCoins{step}", ISLAND_OPS_COINS_ROI)
+            )
+            invest_data["live_coins"] = balance
+            state.investment_balance_unread = balance is None
+            break
         if any(word in conf_text for word in ("确认", "确定", "取消", "桦石")):
             state.investment_balance_unread = False
             invest_data["live_coins"] = cur_coins
-            confirm_xy = island_invest_confirm_point(conf_e, int(chosen["cost_coins"]))
+            confirm_xy = None if "投资成功" in conf_text else island_invest_confirm_point(conf_e, int(chosen["cost_coins"]))
             if confirm_xy is None:
                 detail = "付款弹窗的铁盟币金额、币种或确认按钮未与立牌核对，已停止投资。"
                 state.guard_aborts.append(IslandActionOutcome(
@@ -650,25 +732,45 @@ def _maybe_exec_island_invest(
             if not sleep_with_stop(context, 0.9):
                 break
 
-        dismiss_reward_popup_if_present(context, f"{prefix}InvReward{step}")
-
-        after_img = safe_screencap(context)
-        if after_img is None:
-            break
-        after_rem_e = ocr_roi(context, after_img, f"{prefix}InvAfterRem{step}", ISLAND_INVEST_REMAINING_ROI)
-        after_sum_e = ocr_roi(context, after_img, f"{prefix}InvAfterSum{step}", ISLAND_INVEST_SUMMARY_ROI)
-        after_cards_e = ocr_roi(context, after_img, f"{prefix}InvAfterCards{step}", ISLAND_INVEST_CARDS_ROI)
-        after_coins_e = ocr_roi(context, after_img, f"{prefix}InvAfterCoins{step}", ISLAND_OPS_COINS_ROI)
-
-        after_parsed = parse_island_ops_invest(after_rem_e, after_sum_e)
+        # 直扣卡可能立即弹出专属结算层，也可能在付款确认后才出现。
+        result_visible = is_island_invest_result_entries(conf_e)
+        if not result_visible:
+            dismiss_reward_popup_if_present(context, f"{prefix}InvReward{step}")
+            after_img = safe_screencap(context)
+            if after_img is None:
+                break
+            result_visible = is_island_invest_result_entries(
+                _spending_ocr(context, after_img, f"{prefix}InvResult{step}", ISLAND_INVEST_CONFIRM_MODAL_ROI)
+            )
+        if result_visible:
+            # 实机左下空白区远离所有投资按钮。扣款未核实时只可重读，不再点立牌。
+            if not tap_point(context, f"{prefix}InvDismissResult{step}", (173, 550)):
+                break
+            if not sleep_with_stop(context, 1.5):
+                break
+            after_img = safe_screencap(context)
+            if after_img is None:
+                break
+        cost = int(chosen["cost_coins"])
+        after_parsed = _read_investment(context, after_img, f"{prefix}InvAfter", str(step))
+        if result_visible:
+            for retry in range(2):
+                if after_parsed["live_coins"] == cur_coins - cost and (
+                    after_parsed.get("invest_remaining") == before_rem - 1
+                    or ("invested_total" in invest_data and after_parsed.get("invested_total") == before_inv + cost)
+                ):
+                    break
+                if not sleep_with_stop(context, 0.75):
+                    break
+                frame = safe_screencap(context)
+                if frame is not None:
+                    after_parsed = _read_investment(context, frame, f"{prefix}InvAfter", f"{step}Retry{retry}")
         after_rem = int(after_parsed.get("invest_remaining", before_rem))
         after_inv = int(after_parsed.get("invested_total", before_inv))
-        after_coins = parse_island_ops_coins(after_coins_e)
-        after_cards = parse_island_invest_cards(after_cards_e)
-        invest_data["cards"] = after_cards
+        after_coins = after_parsed["live_coins"]
+        invest_data["cards"] = after_parsed["cards"]
         invest_data["live_coins"] = after_coins
         state.investment_balance_unread = after_coins is None
-        cost = int(chosen["cost_coins"])
         remaining_changed = "invest_remaining" in after_parsed and after_rem == before_rem - 1
         total_changed = "invested_total" in invest_data and after_inv == before_inv + cost
         if after_coins is not None and cur_coins - after_coins == cost and (remaining_changed or total_changed):
@@ -703,10 +805,10 @@ def _maybe_exec_island_invest(
                     "after_invested": after_inv,
                 },
             )
-            if after_rem <= 0:
+            if not remaining_changed or after_rem <= 0:
                 break
         else:
-            detail = f"点击投资后未检测到次数减少或已投金额上升（rem={after_rem}, inv={after_inv}），安全停止"
+            detail = "投资后的余额和剩余次数或累计金额未核对一致，已停止后续投资。"
             if state.invest_executed_count == 0:
                 state.skipped.append(
                     IslandActionOutcome(
@@ -726,6 +828,8 @@ def _scan_and_maybe_claim_ops(
     prefix: str,
     *,
     claim_revenue: bool,
+    report_visitors: int | None = None,
+    drawer_coins: int | None = None,
     auto_invest: bool = False,
     reserve_coins: int = 15_000_000,
     state: _IslandExecState,
@@ -753,48 +857,58 @@ def _scan_and_maybe_claim_ops(
         return {}, {}
 
     stay_e = ocr_roi(context, img, f"{prefix}OpsStay", ISLAND_OPS_STAY_DAYS_ROI)
-    met_e = ocr_roi(context, img, f"{prefix}OpsMetrics", ISLAND_OPS_METRICS_ROI)
-    foot_e = ocr_roi(context, img, f"{prefix}OpsFooter", ISLAND_OPS_FOOTER_ROI)
+    met_e = _spending_ocr(context, img, f"{prefix}OpsMetrics", ISLAND_OPS_METRICS_ROI)
+    foot_e = _spending_ocr(context, img, f"{prefix}OpsFooter", ISLAND_OPS_FOOTER_ROI)
     ops_data = parse_island_ops_overview(stay_e, met_e, foot_e)
+    if "pending_revenue_coins" not in ops_data and has_visible_island_zero_revenue(img, foot_e):
+        ops_data["pending_revenue_coins"] = 0
+    visitor_readings = [ops_data["total_visitors"]] if "total_visitors" in ops_data else []
 
-    pending = int(ops_data.get("pending_revenue_coins") or 0)
-    if claim_revenue and pending > 0:
+    pending = ops_data.get("pending_revenue_coins")
+    after_pending = None
+    claim_submitted = False
+    if claim_revenue and pending is not None and pending > 0:
         collect_pt = ops_data.get("collect_point") or ISLAND_OPS_COLLECT_POINT
         if tap_point(context, f"{prefix}ClaimRev", collect_pt):
+            claim_submitted = True
             sleep_with_stop(context, 1.1)
             dismiss_reward_popup_if_present(context, f"{prefix}ClaimRevReward")
             after_img = safe_screencap(context)
-            after_pending = pending
             if after_img is not None:
-                after_foot = ocr_roi(context, after_img, f"{prefix}OpsAfterFoot", ISLAND_OPS_FOOTER_ROI)
+                after_foot = _spending_ocr(context, after_img, f"{prefix}OpsAfterFoot", ISLAND_OPS_FOOTER_ROI)
                 after_stay = ocr_roi(context, after_img, f"{prefix}OpsAfterStay", ISLAND_OPS_STAY_DAYS_ROI)
-                after_met = ocr_roi(context, after_img, f"{prefix}OpsAfterMet", ISLAND_OPS_METRICS_ROI)
+                after_met = _spending_ocr(context, after_img, f"{prefix}OpsAfterMet", ISLAND_OPS_METRICS_ROI)
                 after_parsed = parse_island_ops_overview(after_stay, after_met, after_foot)
-                after_pending = after_parsed.get("pending_revenue_coins", pending)
-            claimed = max(0, pending - after_pending)
-            state.revenue_claimed_coins += claimed
-            ops_data["pending_revenue_coins"] = after_pending
-            status = "executed" if claimed else "skipped"
-            detail = (
-                f"收取待领收益 {claimed:,} 铁盟币（收后待领 {after_pending:,}）"
-                if claimed else "领取后未核实待领收益减少，尚未计入到账金额。"
-            )
-            (state.executed if claimed else state.skipped).append(IslandActionOutcome(
-                stage="claim_revenue", action_type="collect_revenue", target="管理中心营运收益",
-                status=status, detail=detail,
-            ))
-            _record_diag(diag, "claim_revenue", status, detail)
+                after_pending = after_parsed.get("pending_revenue_coins")
+                if "total_visitors" in after_parsed:
+                    visitor_readings.append(after_parsed["total_visitors"])
     elif claim_revenue:
+        detail = "当前待领收益为 0，已跳过收钱。" if pending == 0 else "未读清待领收益金额，未点击收钱。"
         state.skipped.append(
             IslandActionOutcome(
                 stage="claim_revenue",
                 action_type="collect_revenue",
                 target="管理中心营运收益",
                 status="skipped",
-                detail="当前没有读到可领取的收益",
+                detail=detail,
             )
         )
-        _record_diag(diag, "claim_revenue", "skipped", "当前没有读到可领取的收益")
+        _record_diag(diag, "claim_revenue", "zero" if pending == 0 else "unread", detail)
+
+    # 领取后已有独立帧可用于核对。仅当存在分歧且未复核时，才额外截图一次。
+    confirmed, visitor_note = reconcile_island_visitors(report_visitors, visitor_readings)
+    if visitor_note:
+        _capture_diag(diag, "ops_visitors", img)
+        if confirmed is None and not is_stopping(context):
+            frame = safe_screencap(context)
+            if frame is not None:
+                metrics = _spending_ocr(context, frame, f"{prefix}OpsVisitorsCheck", ISLAND_OPS_METRICS_ROI)
+                tabs = ocr_roi(context, frame, f"{prefix}OpsVisitorsTabs", ISLAND_OPS_TABS_ROI)
+                if is_island_ops_overview_entries(tabs, metrics):
+                    count = parse_island_ops_overview((), metrics, ()).get("total_visitors")
+                    if count is not None:
+                        visitor_readings.append(count)
+                        _capture_diag(diag, "ops_visitors_check", frame)
 
     # 切到「投资」页签读取剩余次数、已投总额与 3 张立牌，若开启 auto_invest 则按底线执行
     invest_data: dict[str, Any] = {}
@@ -814,15 +928,9 @@ def _scan_and_maybe_claim_ops(
             sleep_fn=sleep_with_stop,
         )
         if not inv_aborted and inv_ok and inv_img is not None:
-            rem_e = ocr_roi(context, inv_img, f"{prefix}InvRem", ISLAND_INVEST_REMAINING_ROI)
-            sum_e = ocr_roi(context, inv_img, f"{prefix}InvSum", ISLAND_INVEST_SUMMARY_ROI)
-            cards_e = ocr_roi(context, inv_img, f"{prefix}InvCards", ISLAND_INVEST_CARDS_ROI)
-            coins_e = ocr_roi(context, inv_img, f"{prefix}InvCoins", ISLAND_OPS_COINS_ROI)
-            invest_data = parse_island_ops_invest(rem_e, sum_e)
-            cards = parse_island_invest_cards(cards_e)
-            live_coins_top = parse_island_ops_coins(coins_e)
-            invest_data["cards"] = cards
-            invest_data["live_coins"] = live_coins_top
+            invest_data = _read_investment(context, inv_img, f"{prefix}Inv")
+            cards = invest_data["cards"]
+            live_coins_top = invest_data["live_coins"]
             _record_diag(
                 diag,
                 "scan",
@@ -830,17 +938,58 @@ def _scan_and_maybe_claim_ops(
                 f"解析到 {len(cards)} 张运营投资卡（实时铁盟币={live_coins_top}）",
                 data={"live_coins": live_coins_top, "cards": cards},
             )
-            if auto_invest:
-                _maybe_exec_island_invest(
-                    context,
-                    prefix,
-                    ops_data=ops_data,
-                    invest_data=invest_data,
-                    reserve_coins=reserve_coins,
-                    state=state,
-                    diag=diag,
-                )
+    # 收钱后「当前收益」常为空。仅在未投资前的实测余额差与待收全额相等时补证。
+    if claim_submitted and pending is not None:
+        coins = invest_data.get("live_coins")
+        if after_pending is None and drawer_coins is not None and coins is not None and coins - drawer_coins == pending:
+            after_pending = 0
+        claimed = max(0, pending - after_pending) if after_pending is not None else 0
+        ops_data["pending_revenue_coins"] = after_pending
+        state.revenue_claimed_coins += claimed
+        status = "executed" if claimed else "skipped"
+        detail = (
+            f"收取待领收益 {claimed:,} 铁盟币（收后待领 {after_pending:,}）"
+            if claimed else "领取后未核实待领收益减少，尚未计入到账金额。"
+        )
+        (state.executed if claimed else state.skipped).append(IslandActionOutcome(
+            stage="claim_revenue", action_type="collect_revenue", target="管理中心营运收益",
+            status=status, detail=detail,
+        ))
+        _record_diag(diag, "claim_revenue", status, detail)
+    if auto_invest and invest_data:
+        _maybe_exec_island_invest(
+            context, prefix, ops_data=ops_data, invest_data=invest_data,
+            reserve_coins=reserve_coins, state=state, diag=diag,
+        )
+        # 投资页展示额外增益，当前总分成、票价和税率必须回营收概览读取。
+        if state.invest_executed_count and not state.investment_balance_unread and not is_stopping(context):
+            frame = safe_screencap(context)
+            if frame is not None and is_island_ops_invest_entries(
+                ocr_roi(context, frame, f"{prefix}RefreshTabs", ISLAND_OPS_TABS_ROI),
+                ocr_roi(context, frame, f"{prefix}RefreshSummary", ISLAND_INVEST_SUMMARY_ROI),
+            ) and tap_point(context, f"{prefix}RefreshOverview", ISLAND_OPS_OVERVIEW_TAB_POINT):
+                for idx in range(3):
+                    if not sleep_with_stop(context, 0.7):
+                        break
+                    frame = safe_screencap(context)
+                    if frame is None:
+                        continue
+                    tabs = ocr_roi(context, frame, f"{prefix}RefreshOpsTabs{idx}", ISLAND_OPS_TABS_ROI)
+                    metrics = _spending_ocr(context, frame, f"{prefix}RefreshOpsMetrics{idx}", ISLAND_OPS_METRICS_ROI)
+                    if is_island_ops_overview_entries(tabs, metrics):
+                        refreshed = parse_island_ops_overview((), metrics, ())
+                        if "total_visitors" in refreshed:
+                            visitor_readings.append(refreshed["total_visitors"])
+                        ops_data.update(refreshed)
+                        break
 
+    if visitor_readings:
+        ops_data["total_visitors"], visitor_note = reconcile_island_visitors(report_visitors, visitor_readings)
+        if visitor_note:
+            ops_data["visitor_note"] = visitor_note
+            _record_diag(diag, "scan", "visitor_readings", visitor_note, data={
+                "report": report_visitors, "ops": visitor_readings, "confirmed": ops_data["total_visitors"],
+            })
     _ensure_on_island_main(context, f"{prefix}OpsBack")
     return ops_data, invest_data
 
@@ -875,15 +1024,130 @@ def _scan_exchange_shop_readonly(
     cur_e = ocr_roi(context, img, f"{prefix}ExchCur", ISLAND_EXCHANGE_CURRENCIES_ROI)
     list_e = ocr_roi(context, img, f"{prefix}ExchList", ISLAND_EXCHANGE_LIST_ROI)
     data = parse_island_exchange_shop(cur_e, list_e)
+    for attempt in range(3):
+        if all(key in data for key in ("volleyball_coins", "shell_coins")) or not sleep_with_stop(context, 0.45):
+            break
+        frame = safe_screencap(context)
+        if frame is None or not is_island_exchange_shop_entries(
+            ocr_roi(context, frame, f"{prefix}ExchRetryHdr{attempt}", ISLAND_EXCHANGE_HEADER_ROI),
+            ocr_roi(context, frame, f"{prefix}ExchRetryList{attempt}", ISLAND_EXCHANGE_LIST_ROI),
+        ):
+            continue
+        fresh = parse_island_exchange_shop(
+            ocr_roi(context, frame, f"{prefix}ExchRetryCur{attempt}", ISLAND_EXCHANGE_CURRENCIES_ROI), (),
+        )
+        for key in ("volleyball_coins", "shell_coins"):
+            if key in fresh:
+                data[key] = fresh[key]
+    # 兑换页的大额铁盟币可能只读到末六位。钱包以管理中心或大厅的完整读数为准。
+    data.pop("coins", None)
     _record_diag(
         diag,
         "scan",
         "exchange_shop",
-        f"海岛兑换处只读扫描完成：排球币={data.get('volleyball_coins', 0)}, 贝币={data.get('shell_coins', 0)}, 商品={len(data.get('items', []))}项",
+        f"海岛兑换处只读扫描完成：排球币={data.get('volleyball_coins', '未读')}, 贝币={data.get('shell_coins', '未读')}, 商品={len(data.get('items', []))}项",
         data=data,
     )
     _ensure_on_island_main(context, f"{prefix}ExchBack")
     return data
+
+
+def _verify_expansion_tickets(
+    state: _IslandExecState,
+    modal: dict[str, Any],
+    tickets_before: int | None,
+    tickets_after: int | None,
+    diag: IslandDiagnosticRecorder | None,
+    *,
+    reward_tickets: int = 0,
+) -> bool:
+    """同一笔已提交的扩建只入账一次。以精确主界面余额核对，不从弹窗缩写倒推。"""
+    cost_coins = int(modal.get("cost_coins") or 0)
+    cost_tickets = int(modal.get("cost_tickets") or 0)
+    if (
+        not state.expansion_submitted or not state.expansion_pending or state.islands_expanded
+        or tickets_before is None or tickets_after is None
+        or cost_coins <= 0 or cost_tickets <= 0
+        or tickets_before + reward_tickets - tickets_after != cost_tickets
+    ):
+        return False
+    state.expansion_pending = False
+    state.expansion_tickets_after = tickets_after
+    state.islands_expanded = 1
+    state.expand_spent_coins = cost_coins
+    state.expand_spent_tickets = cost_tickets
+    detail = f"海岛扩建成功（消耗 {cost_coins:,} 币 + {cost_tickets:,} 资材券，单趟上限 1 次）"
+    state.executed.append(IslandActionOutcome(
+        stage="auto_expand", action_type="auto_expand", target="海岛扩建",
+        status="executed", detail=detail,
+    ))
+    _record_diag(diag, "auto_expand", "expanded", detail, data={
+        "cost_coins": cost_coins, "cost_tickets": cost_tickets,
+        "tickets_before": tickets_before, "tickets_after": tickets_after, "reward_tickets": reward_tickets,
+    })
+    return True
+
+
+def _expansion_reward_totals(state: _IslandExecState) -> tuple[int, int] | None:
+    """仅合并扩建后逐场读到的奖励，不从余额倒推掉落或计算其他未定额的奖励。"""
+    if (state.todo_rewards_claimed or state.friend_clean_attempts
+            or any(item.action_type == "claim_loot_locker" for item in state.executed)
+            or len(state.battle_rewards) != state.own_monsters_cleared + state.friend_monsters_helped):
+        return None
+    coins = tickets = 0
+    for reward in state.battle_rewards:
+        if not reward.get("coins") or not reward.get("tickets"):
+            return None
+        coins += reward["coins"]
+        tickets += reward["tickets"]
+    return coins, tickets
+
+
+def _reconcile_before_rewards(
+    context: Context, prefix: str, state: _IslandExecState, modal: dict[str, Any],
+    tickets_before: int | None, diag: IslandDiagnosticRecorder | None,
+) -> None:
+    """扩建后金额会延迟刷新，必须在战斗、事项等改变余额之前独立核账。"""
+    if not state.expansion_pending or tickets_before is None:
+        return
+    for idx in range(12):
+        if not sleep_with_stop(context, 0.8):
+            return
+        frame = safe_screencap(context)
+        if frame is None or not _is_on_island_main(context, frame, f"{prefix}DebitMain{idx}"):
+            continue
+        hud = parse_island_main_hud((), (), (), ticket_entries=_spending_ocr(
+            context, frame, f"{prefix}DebitTickets{idx}", ISLAND_TICKETS_ROI,
+        ))
+        if _verify_expansion_tickets(state, modal, tickets_before, hud.get("material_tickets"), diag):
+            return
+
+
+def _read_expansion_lobby_coins(context: Context, prefix: str, expected: int | None) -> int | None:
+    """已确认回到大厅后只读左下「资产」，不再进海岛、点头像或打开抽屉。"""
+    readings: list[int] = []
+    for idx in range(3):
+        if is_stopping(context) or (idx and not sleep_with_stop(context, 0.6)):
+            break
+        frame = safe_screencap(context)
+        if frame is None:
+            continue
+        rows = _spending_ocr(context, frame, f"{prefix}LobbyAssets{idx}", (200, 675, 190, 35))
+        if not any(e.get("text") == "资产" and float(e.get("score") or 0) >= 0.8 for e in rows):
+            continue
+        values = {
+            int(text) for e in rows if float(e.get("score") or 0) >= 0.9
+            if (text := str(e.get("text", "")).strip()).isascii() and text.isdigit() and len(text) <= 13
+        }
+        if len(values) != 1:
+            continue
+        balance = values.pop()
+        if balance == expected:
+            return balance
+        readings.append(balance)
+    if len(readings) >= 2 and readings[-1] == readings[-2]:
+        return readings[-1]
+    return None
 
 
 def _scan_and_maybe_expand_island(
@@ -899,24 +1163,30 @@ def _scan_and_maybe_expand_island(
     diag: IslandDiagnosticRecorder | None = None,
 ) -> dict[str, Any]:
     """点击底栏「扩建」扫描下一岛需求；未开启自动扩建、处于PlanOnly或护栏未通过时一律点「取消」。"""
+    if state.expansion_submitted:
+        return {}
     if not tap_point(context, f"{prefix}OpenExp", ISLAND_EXPAND_BTN_POINT):
         return {}
+
+    def expansion_result(frame: Any, idx: int) -> str | None:
+        entries = _spending_ocr(context, frame, f"{prefix}ExpChk{idx}", ISLAND_EXPAND_MODAL_ROI)
+        if is_island_expand_modal_entries(entries):
+            return "modal"
+        return "limit" if is_island_expand_limit(entries) else None
+
     img, ok, aborted = poll_screen(
         context,
-        lambda frame, idx: True
-        if is_island_expand_modal_entries(
-            ocr_roi(context, frame, f"{prefix}ExpChk{idx}", ISLAND_EXPAND_MODAL_ROI)
-        )
-        else None,
+        expansion_result,
         initial_delay=0.9,
         interval=0.45,
         max_checks=3,
         screencap_fn=safe_screencap,
         sleep_fn=sleep_with_stop,
     )
-    if aborted or not ok or img is None:
-        detail = "未检测到海岛扩建确认弹窗（可能已解锁全部 6 岛或当前不可扩建）"
-        _record_diag(diag, "auto_expand", "no_modal", detail)
+    if aborted or not ok or img is None or ok == "limit":
+        at_limit = not aborted and img is not None and ok == "limit"
+        detail = "海岛规模已达上限，已解锁全部 6 岛。" if at_limit else "未确认扩建弹窗或规模上限，未执行扩建。"
+        _record_diag(diag, "auto_expand", "limit" if at_limit else "no_modal", detail)
         if allow_execute:
             state.skipped.append(
                 IslandActionOutcome(
@@ -928,10 +1198,10 @@ def _scan_and_maybe_expand_island(
                 )
             )
         _ensure_on_island_main(context, f"{prefix}ExpNoModalBack")
-        return {}
+        return {"unlocked_islands": 6} if at_limit else {}
 
-    modal_e = ocr_roi(context, img, f"{prefix}ExpModal", ISLAND_EXPAND_MODAL_ROI)
-    btn_e = ocr_roi(context, img, f"{prefix}ExpBtns", ISLAND_EXPAND_BUTTONS_ROI)
+    modal_e = _spending_ocr(context, img, f"{prefix}ExpModal", ISLAND_EXPAND_MODAL_ROI)
+    btn_e = _spending_ocr(context, img, f"{prefix}ExpBtns", ISLAND_EXPAND_BUTTONS_ROI)
     modal_data = parse_island_expand_modal(modal_e, btn_e)
     _record_diag(
         diag,
@@ -995,13 +1265,11 @@ def _scan_and_maybe_expand_island(
         )
         after_tickets = None
         if after_img is not None and not still_open and _is_on_island_main(context, after_img, f"{prefix}ExpAfterMain"):
-            after_hud = parse_island_main_hud((), (), (), ticket_entries=ocr_roi(
+            after_hud = parse_island_main_hud((), (), (), ticket_entries=_spending_ocr(
                 context, after_img, f"{prefix}ExpAfterTickets", ISLAND_TICKETS_ROI,
             ))
             after_tickets = after_hud.get("material_tickets")
         state.expansion_tickets_after = after_tickets
-        tickets_before = live_tickets if live_tickets is not None else modal_data["have_tickets"]
-        verified = after_tickets is not None and tickets_before - after_tickets == modal_data["cost_tickets"]
         if still_open:
             tap_point(context, f"{prefix}ExpRetryCancel", modal_data["cancel_point"])
             sleep_with_stop(context, 0.55)
@@ -1016,36 +1284,10 @@ def _scan_and_maybe_expand_island(
                 )
             )
             _record_diag(diag, "auto_expand", "confirm_still_open", detail, level="WARNING")
-        elif not verified:
-            detail = "未核实扩建后的岛屿主界面和资材券扣款，本次未计入扩建。"
-            state.skipped.append(IslandActionOutcome(
-                stage="auto_expand", action_type="auto_expand", target="海岛扩建",
-                status="skipped", detail=detail,
-            ))
-            _record_diag(diag, "auto_expand", "unconfirmed", detail, level="WARNING")
         else:
-            cost_coins = int(modal_data.get("cost_coins") or 0)
-            cost_tickets = int(modal_data.get("cost_tickets") or 0)
-            state.islands_expanded += 1
-            state.expand_spent_coins += cost_coins
-            state.expand_spent_tickets += cost_tickets
-            detail = f"海岛扩建成功（消耗 {cost_coins:,} 币 + {cost_tickets:,} 资材券，单趟上限 1 次）"
-            state.executed.append(
-                IslandActionOutcome(
-                    stage="auto_expand",
-                    action_type="auto_expand",
-                    target="海岛扩建",
-                    status="executed",
-                    detail=detail,
-                )
-            )
-            _record_diag(
-                diag,
-                "auto_expand",
-                "expanded",
-                detail,
-                data={"cost_coins": cost_coins, "cost_tickets": cost_tickets},
-            )
+            state.expansion_pending = True
+            if not _verify_expansion_tickets(state, modal_data, live_tickets, after_tickets, diag):
+                _record_diag(diag, "auto_expand", "pending", "已提交扩建，等待执行后刷新资材券。")
     _ensure_on_island_main(context, f"{prefix}ExpDoneBack")
     return modal_data
 
@@ -1088,17 +1330,29 @@ def _scan_and_maybe_collect_trash(
         _ensure_on_island_main(context, f"{prefix}TrashMissBack")
         return {}
 
-    hdr_e = ocr_roi(context, img, f"{prefix}TrashHdr", ISLAND_TRASH_HEADER_ROI)
+    hdr_e = ocr_roi(context, img, f"{prefix}TrashHdr", ISLAND_TRASH_HEADER_ROI, include_score=True)
     pend_e = ocr_roi(context, img, f"{prefix}TrashPend", ISLAND_TRASH_PENDING_ROI)
     mac_e = ocr_roi(context, img, f"{prefix}TrashMac", ISLAND_TRASH_MACHINE_ROI)
-    sto_e = ocr_roi(context, img, f"{prefix}TrashSto", ISLAND_TRASH_STORAGE_ROI)
+    sto_e = _spending_ocr(context, img, f"{prefix}TrashSto", ISLAND_TRASH_STORAGE_ROI)
     trash_info = parse_island_trash_screen(hdr_e, pend_e, mac_e, sto_e)
+    if "producing_islands" not in trash_info and "trash_rate_per_hour" in trash_info:
+        # The full header can miss the leftmost rate. Re-read the same frame
+        # and require the complete numbered columns to add up to the total.
+        columns = _spending_ocr(context, img, f"{prefix}TrashColumns", ISLAND_TRASH_COLUMNS_ROI)
+        trash_info = parse_island_trash_screen(hdr_e, pend_e, mac_e, sto_e, column_entries=columns)
 
     if not collect_trash:
         _ensure_on_island_main(context, f"{prefix}TrashReadOnlyBack")
         return trash_info
 
-    stored_before = int(trash_info.get("trash_blocks_stored") or 0)
+    if "trash_blocks_stored" not in trash_info:
+        state.skipped.append(IslandActionOutcome(
+            stage="collect_trash", action_type="collect_trash", target="海岛垃圾站一键收取",
+            status="skipped", detail="未读到当前暂存量，已跳过收取。",
+        ))
+        _ensure_on_island_main(context, f"{prefix}TrashUnknownBack")
+        return trash_info
+    stored_before = int(trash_info["trash_blocks_stored"])
     if stored_before <= 0:
         detail = f"暂存区为空（0/{trash_info.get('trash_blocks_cap', 0)}）"
         state.skipped.append(
@@ -1133,18 +1387,48 @@ def _scan_and_maybe_collect_trash(
         return trash_info
 
     if tap_point(context, f"{prefix}TapCollect", collect_pt):
-        sleep_with_stop(context, 1.1)
+        # A short-lived storage warning can disappear before the reward check.
+        # The stationary "停止压缩" label describes the island, not the train.
+        notice = ""
+        if sleep_with_stop(context, 0.25):
+            feedback = safe_screencap(context)
+            if feedback is not None:
+                messages = ocr_roi(context, feedback, f"{prefix}TrashFeedback", ISLAND_TRASH_FEEDBACK_ROI, include_score=True)
+                notice = island_trash_blocked_notice(messages)
+                if notice:
+                    trash_info["collection_blocked"] = True
+        sleep_with_stop(context, 0.85)
         dismiss_reward_popup_if_present(context, f"{prefix}TrashReward")
-        after_img = safe_screencap(context)
         stored_after = stored_before
-        if after_img is not None:
-            after_sto = ocr_roi(context, after_img, f"{prefix}TrashStoAfter", ISLAND_TRASH_STORAGE_ROI)
+        confirmed = False
+        # 收取会直接把垃圾转移到列车压缩区，不一定有奖励弹窗。只等待回读，不重复点击。
+        for attempt in range(3):
+            if attempt and not sleep_with_stop(context, 0.55):
+                break
+            after_img = safe_screencap(context)
+            if after_img is None:
+                continue
+            after_sto = _spending_ocr(context, after_img, f"{prefix}TrashStoAfter{attempt}", ISLAND_TRASH_STORAGE_ROI)
             after_parsed = parse_island_trash_screen(hdr_e, pend_e, mac_e, after_sto)
-            stored_after = int(after_parsed.get("trash_blocks_stored", stored_before))
+            if ("trash_blocks_stored" not in after_parsed or
+                    after_parsed.get("trash_blocks_cap") != trash_info.get("trash_blocks_cap")):
+                continue
+            confirmed = True
+            stored_after = int(after_parsed["trash_blocks_stored"])
             trash_info["trash_blocks_stored"] = stored_after
-        delta = max(0, stored_before - stored_after)
+            if stored_after < stored_before:
+                break
+        delta = 0 if notice else max(0, stored_before - stored_after)
         state.trash_blocks_collected += delta
-        detail = f"收取海岛垃圾块 {delta} 块（暂存 {stored_before} -> {stored_after}）"
+        if delta:
+            detail = f"收取海岛垃圾块 {delta} 块（暂存 {stored_before} -> {stored_after}）"
+        else:
+            cap = trash_info.get("trash_blocks_cap")
+            status = f"暂存 {stored_before} → {stored_after}" if confirmed else "收取后未读到可靠暂存量"
+            if cap and stored_after >= cap:
+                status += f"，海岛暂存区达到上限（{stored_after}/{cap}）"
+            reason = f"界面提示「{notice}」，未能收取" if notice else "未核实收取，列车压缩区余量未知"
+            detail = f"{status}。{reason}，未使用付费处理。"
         (state.executed if delta else state.skipped).append(
             IslandActionOutcome(
                 stage="collect_trash",
@@ -1157,9 +1441,11 @@ def _scan_and_maybe_collect_trash(
         _record_diag(
             diag,
             "collect_trash",
-            "collected" if delta else "unconfirmed",
+            "blocked" if notice else "collected" if delta else "unconfirmed",
             detail,
-            data={"stored_before": stored_before, "stored_after": stored_after, "collected": delta},
+            level="INFO" if delta else "WARNING",
+            data={"stored_before": stored_before, "stored_after": stored_after if confirmed else None,
+                  "collected": delta, "notice": notice},
         )
     _ensure_on_island_main(context, f"{prefix}TrashDoneBack")
     return trash_info
@@ -1172,6 +1458,10 @@ def _exec_claim_todo_rewards(
     diag: IslandDiagnosticRecorder | None = None,
 ) -> int:
     if not tap_point(context, f"{prefix}OpenTodo", ISLAND_TODO_BTN_POINT):
+        state.skipped.append(IslandActionOutcome(
+            stage="claim_todo", action_type="claim_todo", target="事项一览",
+            status="failed", detail="未能点击事项一览入口。",
+        ))
         return 0
     img, ok, aborted = poll_screen(
         context,
@@ -1330,7 +1620,7 @@ def _exec_claim_todo_rewards(
         detail = (
             "检测到【领取】但点击圆钮与文字区均未触发领奖，已安全停止重复点击"
             if stopped_unchanged
-            else "当前无待领取任务（已保护跳过【追踪】）"
+            else "已进入事项一览，当前画面未识别到可领取按钮，已跳过【追踪】及不完整标签。"
         )
         state.skipped.append(
             IslandActionOutcome(
@@ -1346,9 +1636,35 @@ def _exec_claim_todo_rewards(
     return claimed
 
 
+def _read_battle_result(context: Context, frame: Any, prefix: str) -> dict[str, int]:
+    """读取无遮挡的胜利结算，三个独立奖励格与稳定指数仅用于回执。"""
+    marks = _spending_ocr(context, frame, f"{prefix}Stability", (60, 340, 370, 50))
+    if not any("稳定指数" in str(row.get("text")) for row in marks):
+        return {}
+    result = {}
+    values = unique_value(
+        parse_fraction(str(row.get("text", "")).replace("：", ":").split(":")[-1])
+        for row in marks if float(row.get("score") or 0) >= 0.8
+    )
+    if values and values[0] <= values[1]:
+        result.update(stability_current=values[0], stability_max=values[1])
+    for key, x in (("coins", 722), ("shells", 826), ("tickets", 930)):
+        entries = _spending_ocr(context, frame, f"{prefix}Reward{key}", (x, 491, 103, 36))
+        amount = unique_value(
+            parse_integer(str(row.get("text") or ""), max_digits=7)
+            for row in entries if float(row.get("score") or 0) >= 0.9
+        )
+        if amount:
+            result[key] = amount
+    return result
+
+
 def _run_zero_cost_monster_battle(
     context: Context,
     prefix: str,
+    *,
+    state: _IslandExecState | None = None,
+    is_friend_island: bool = False,
 ) -> tuple[bool, str]:
     """在已打开的编队页核验 0 体力 -> 点开始作战 -> 跑快斩自动战斗 -> 结算回到上层海岛。"""
     img, formation_ok, aborted = poll_screen(
@@ -1384,7 +1700,8 @@ def _run_zero_cost_monster_battle(
                 "prefer_native_auto": True,
                 "play_mode": "fast_rush",
                 "max_steps": 600,
-                "enable_leader_skill": True,
+                "prefer_leader_skill": True,
+                "read_option_nodes": False,
             }
         ),
     )
@@ -1392,11 +1709,14 @@ def _run_zero_cost_monster_battle(
         return False, "battle_failed"
 
     # 战后结算循环：识别胜利/失败/下一步/空白退出，直到回到自家或好友海岛主界面
-    victory_seen = False
+    victory_seen = getattr(battle_action, "victory_seen", False) is True
+    visitor_bonus = None
+    next_clicked = False
+    reward_waits = 0
     for settle_step in range(18):
         frame = safe_screencap(context)
         if frame is None:
-            return False, "stopped"
+            return victory_seen, "stopped" if is_stopping(context) else "settlement_unreadable"
         if _is_on_island_main(context, frame, f"{prefix}SettleOwn{settle_step}"):
             return (True, "ok") if victory_seen else (False, "victory_unconfirmed")
         f_dash = ocr_roi(context, frame, f"{prefix}SettleFDash{settle_step}", FRIEND_ISLAND_DASHBOARD_ROI)
@@ -1404,7 +1724,7 @@ def _run_zero_cost_monster_battle(
         if is_friend_island_entries(f_dash, f_bot):
             return (True, "ok") if victory_seen else (False, "victory_unconfirmed")
 
-        center_e = ocr_roi(context, frame, f"{prefix}SettleCenter{settle_step}", (120, 80, 1040, 625))
+        center_e = ocr_roi(context, frame, f"{prefix}SettleCenter{settle_step}", (50, 80, 1110, 625), include_score=True)
         center_txt = "".join(str(e.get("text") or "") for e in center_e if isinstance(e, dict)).replace(" ", "")
         center_txt = center_txt.upper()
         if any(kw in center_txt for kw in ("作战失败", "挑战失败", "重新挑战", "DEFEAT", "UNSUCCESSFUL")):
@@ -1416,21 +1736,47 @@ def _run_zero_cost_monster_battle(
         if victory_frame:
             victory_seen = True
 
+        bonus = island_visitor_bonus(center_e)
+        if bonus is not None:
+            if victory_seen and visitor_bonus is None:
+                if not tap_point(context, f"{prefix}VisitorDismiss", (640, 550)):
+                    return True, "visitor_dismiss_failed"
+                visitor_bonus = bonus
+            if not sleep_with_stop(context, 0.9):
+                return False, "stopped"
+            continue
+
         right_e = ocr_roi(context, frame, f"{prefix}SettleRight{settle_step}", (1020, 500, 260, 220))
         next_pt = None
         for e in right_e:
             if isinstance(e, dict):
                 txt = str(e.get("text") or "").replace(" ", "")
-                if any(kw in txt for kw in ("下一步", "继续", "离开")):
-                    if "center_x" in e and "center_y" in e:
-                        next_pt = (int(round(float(e["center_x"]))), int(round(float(e["center_y"]))))
-                        break
-        if next_pt is not None:
-            tap_point(context, f"{prefix}SettleNext{settle_step}", next_pt)
+                if txt in ("下一步", "继续", "离开") and (point := _entry_center(e)):
+                    next_pt = point
+                    break
+        if next_pt is not None and victory_seen and not next_clicked:
+            if state is not None:
+                reward = _read_battle_result(context, frame, prefix)
+                # “下一步”可能早于稳定指数和掉落出现。重取整帧并重新定位按钮，
+                # 不沿用上一帧坐标，也不合并不同帧的奖励。
+                if not reward and reward_waits < 2 and settle_step < 17:
+                    reward_waits += 1
+                    if not sleep_with_stop(context, 0.45):
+                        return True, "stopped"
+                    continue
+                if visitor_bonus:
+                    reward["visitors"] = visitor_bonus
+                if reward:
+                    state.battle_rewards.append(reward)
+                    if not is_friend_island and "stability_current" in reward:
+                        state.own_stability_after = reward["stability_current"]
+            if not tap_point(context, f"{prefix}SettleNext{settle_step}", next_pt):
+                return True, "settlement_tap_failed"
+            next_clicked = True
             sleep_with_stop(context, 1.1)
             continue
 
-        if victory_frame or any(
+        if any(
             kw in center_txt
             for kw in ("触碰空白区域退出", "点击空白区域退出", "获得物品", "获得道具")
         ):
@@ -1440,7 +1786,7 @@ def _run_zero_cost_monster_battle(
 
         sleep_with_stop(context, 0.85)
 
-    return False, "settlement_timeout"
+    return victory_seen, "settlement_timeout"
 
 
 def _try_enter_and_fight_monster(
@@ -1452,6 +1798,7 @@ def _try_enter_and_fight_monster(
     max_tries: int,
     diag: IslandDiagnosticRecorder | None = None,
     diag_stage: str = "clear_own_monsters",
+    state: _IslandExecState | None = None,
 ) -> tuple[bool, bool, str]:
     """实时追踪并点击移动中的入侵怪叹号 -> 核验 0 体力编队 -> 未命中时现拍现算补追新坐标 -> 进入战斗。"""
     if not pts or max_tries <= 0:
@@ -1462,21 +1809,33 @@ def _try_enter_and_fight_monster(
         if not tap_point(context, f"{prefix}TapM{try_i}", current_pt):
             break
 
+        waiting_for_cost = False
+
         def _check_formation_state(f: Any, chk_i: int) -> str | None:
+            nonlocal waiting_for_cost
             btn_e = ocr_roi(context, f, f"{prefix}ChkForm{try_i}_{chk_i}", ISLAND_FORMATION_BTN_ROI)
             cost_e = ocr_roi(context, f, f"{prefix}ChkCost{try_i}_{chk_i}", ISLAND_FORMATION_COST_ROI, include_score=True)
             if is_free_island_formation_entries(btn_e, cost_e):
                 return "free"
             if is_island_formation_entries(btn_e):
-                return "paid"
-            return None
+                # 开始作战按钮可能先于费用出现。只对全空报价补拍一次，不重试可疑或非零读数。
+                if not waiting_for_cost and not any(str(e.get("text") or "").strip() for e in cost_e):
+                    waiting_for_cost = True
+                    return None
+                return "paid" if any(
+                    float(e.get("score") or 0) >= 0.8 and (parse_integer(str(e.get("text")).lstrip("-−")) or 0) > 0
+                    for e in cost_e
+                ) else "unverified"
+            if waiting_for_cost:
+                return "unverified"
+            return "miss" if chk_i else None
 
         _, poll_res, aborted = poll_screen(
             context,
             _check_formation_state,
             initial_delay=0.95,
             interval=0.4,
-            max_checks=2,
+            max_checks=3,  # 两帧寻找编队，第二帧才出现时仍可补拍一次空白费用。
             screencap_fn=safe_screencap,
             sleep_fn=sleep_with_stop,
         )
@@ -1485,12 +1844,12 @@ def _try_enter_and_fight_monster(
         if poll_res == "free" or poll_res is True:
             entered_battle = True
             break
-        if poll_res == "paid":
+        if poll_res in ("paid", "unverified"):
             _record_diag(
                 diag,
                 diag_stage,
-                "non_zero_cost_formation",
-                f"候选坐标 {current_pt} 进入非0体力编队，直接返回海岛（不点击天空区）",
+                "non_zero_cost_formation" if poll_res == "paid" else "free_cost_unverified",
+                f"候选坐标 {current_pt} 无法核实为 0 体力编队，直接返回海岛",
                 data={"point": [int(current_pt[0]), int(current_pt[1])], "try_i": try_i},
                 level="WARNING",
             )
@@ -1547,7 +1906,9 @@ def _try_enter_and_fight_monster(
         )
     if not entered_battle:
         return False, False, "not_free_formation"
-    won, reason = _run_zero_cost_monster_battle(context, f"{prefix}Fight")
+    won, reason = _run_zero_cost_monster_battle(
+        context, f"{prefix}Fight", state=state, is_friend_island=is_friend_island,
+    )
     return True, won, reason
 
 
@@ -1602,16 +1963,17 @@ def _exec_clear_own_monsters(
     max_fights: int,
     stability_current: int,
     stability_max: int,
-    active_monsters: int,
+    active_monsters: int | None,
     state: _IslandExecState,
     diag: IslandDiagnosticRecorder | None = None,
 ) -> int:
-    if (stability_current >= stability_max and active_monsters <= 0) or active_monsters <= 0:
-        detail = (
-            f"稳定指数已满 {stability_current}/{stability_max} 且岛上无怪，已跳过。"
-            if active_monsters <= 0 and stability_current >= stability_max
-            else "当前岛上无入侵怪，已跳过。"
-        )
+    if active_monsters is None or active_monsters <= 0:
+        if active_monsters is None:
+            detail = "未读到岛上入侵怪数量，未发起战斗。"
+        elif stability_current >= stability_max:
+            detail = f"稳定指数已满 {stability_current}/{stability_max} 且岛上无怪，已跳过。"
+        else:
+            detail = "当前岛上无入侵怪，已跳过。"
         state.skipped.append(
             IslandActionOutcome(
                 stage="clear_own_monsters",
@@ -1719,6 +2081,7 @@ def _exec_clear_own_monsters(
             max_tries=3,
             diag=diag,
             diag_stage="clear_own_monsters",
+            state=state,
         )
         if reason == "stopped":
             break
@@ -1746,6 +2109,12 @@ def _exec_clear_own_monsters(
                 f"完成自家第 {cleared} 次 0 体力清怪",
                 data={"cleared": cleared},
             )
+            if reason != "ok":
+                state.skipped.append(IslandActionOutcome(
+                    stage="clear_own_monsters", action_type="settlement", target="自家清怪结算",
+                    status="failed", detail=f"确认胜利，但未能完成结算返回（{reason}）。",
+                ))
+                break
         else:
             if reason == "defeated":
                 detail = "检测到作战失败，已安全中止剩余清怪任务。"
@@ -1761,6 +2130,10 @@ def _exec_clear_own_monsters(
                 _record_diag(diag, "clear_own_monsters", "defeated", detail, level="WARNING")
             else:
                 _record_diag(diag, "clear_own_monsters", "battle_abort", f"清怪流程中止：{reason}", level="WARNING")
+                state.skipped.append(IslandActionOutcome(
+                    stage="clear_own_monsters", action_type="clear_monsters", target="自家入侵野怪",
+                    status="failed", detail=f"已进入编队，未能核实清怪结果（{reason}）。",
+                ))
             _capture_diag(diag, f"own_mob_fail_{idx}", safe_screencap(context))
             _ensure_on_island_main(context, f"{prefix}FightRecover{idx}")
             break
@@ -1777,7 +2150,7 @@ def _exec_clear_own_monsters(
             )
         )
         _record_diag(diag, "clear_own_monsters", "summary", detail, data={"cleared": cleared})
-    elif not any(a.stage == "clear_own_monsters" for a in state.guard_aborts):
+    elif not any(a.stage == "clear_own_monsters" for a in (*state.guard_aborts, *state.skipped)):
         detail = "未命中有效入侵怪叹号 0 体力编队入口，跳过剩余清怪"
         state.skipped.append(
             IslandActionOutcome(
@@ -1804,13 +2177,21 @@ def _open_friends_drawer_and_visit_first(
     tab_point: tuple[int, int],
     *,
     diag: IslandDiagnosticRecorder | None = None,
+    state: _IslandExecState | None = None,
 ) -> bool:
+    label = "清扫" if tab_point == ISLAND_FRIENDS_CLEAN_TAB_POINT else "治安"
+
+    def failed(detail: str, action_type: str = "friend_list") -> bool:
+        if state is not None and not is_stopping(context):
+            state.fail("friends_social", action_type, label, detail)
+        return False
+
     drawer_opened = False
     for attempt in range(2):
         if not _ensure_on_island_main(context, f"{prefix}EnsureMain{attempt}"):
-            return False
+            return failed("拜访前未能确认自家海岛主界面。")
         if not tap_point(context, f"{prefix}OpenDrawer{attempt}", ISLAND_FRIENDS_BTN_POINT):
-            return False
+            return failed("未能点击好友列表入口。")
         _, open_ok, aborted = poll_screen(
             context,
             lambda frame, idx: True
@@ -1825,7 +2206,7 @@ def _open_friends_drawer_and_visit_first(
             sleep_fn=sleep_with_stop,
         )
         if aborted:
-            return False
+            return failed("未能确认好友列表已打开。")
         if open_ok:
             drawer_opened = True
             break
@@ -1843,23 +2224,29 @@ def _open_friends_drawer_and_visit_first(
         _record_diag(diag, "friends_social", "drawer_open_failed", "连续 2 次点击好友按钮均未打开抽屉", level="WARNING")
         _capture_diag(diag, "friends_drawer_fail", safe_screencap(context))
         _ensure_on_island_main(context, f"{prefix}DrawerOpenFailBack")
-        return False
+        return failed("未能打开好友列表。")
 
     if not tap_point(context, f"{prefix}SelectTab", tab_point):
-        return False
+        return failed(f"未能切换到好友{label}列表。")
     if not sleep_with_stop(context, 0.9):
         return False
     list_img = safe_screencap(context)
     if list_img is None:
-        return False
+        return failed(f"未能读取好友{label}列表。")
     list_e = ocr_roi(context, list_img, f"{prefix}List", ISLAND_FRIENDS_LIST_ROI)
     visit_pts = find_friend_list_visit_points(list_e)
     if not visit_pts:
         _record_diag(diag, "friends_social", "empty_friend_list", "好友列表当前页签无可访问按钮")
-        _ensure_on_island_main(context, f"{prefix}NoFriendsBack")
+        if not _ensure_on_island_main(context, f"{prefix}NoFriendsBack"):
+            return failed(f"未能从好友{label}列表返回海岛主界面。")
+        if state is not None:
+            state.skipped.append(IslandActionOutcome(
+                stage="friends_social", action_type="friend_list", target=label,
+                status="skipped", detail=f"好友{label}列表未发现可访问按钮。",
+            ))
         return False
     if not tap_point(context, f"{prefix}VisitFirst", visit_pts[0]):
-        return False
+        return failed("未能点击好友海岛访问按钮。", "friend_visit")
 
     _, visited, aborted = poll_screen(
         context,
@@ -1871,10 +2258,12 @@ def _open_friends_drawer_and_visit_first(
         sleep_fn=sleep_with_stop,
     )
     if aborted or not visited:
+        if is_stopping(context):
+            return False
         _record_diag(diag, "friends_social", "visit_failed", "进入首位好友海岛超时", level="WARNING")
         _capture_diag(diag, "friends_visit_fail", safe_screencap(context))
         _ensure_on_island_main(context, f"{prefix}VisitFailBack")
-        return False
+        return failed("点击访问后未能确认进入好友海岛。", "friend_visit")
     return True
 
 
@@ -1905,7 +2294,12 @@ def _visit_friends_pass(
     }
     if visit_budget <= 0:
         return result
-    if not _open_friends_drawer_and_visit_first(context, prefix, tab_point, diag=diag):
+    if not _open_friends_drawer_and_visit_first(context, prefix, tab_point, diag=diag, state=state):
+        return result
+
+    def stop_help(detail: str) -> dict[str, Any]:
+        if not is_stopping(context):
+            state.fail("friends_social", "friend_help_monsters", "好友助战", detail)
         return result
 
     result["opened"] = True
@@ -1915,6 +2309,8 @@ def _visit_friends_pass(
             break
         f_img = safe_screencap(context)
         if f_img is None or not _is_on_friend_island(context, f_img, f"{prefix}Chk{v_idx}"):
+            if not is_stopping(context):
+                state.fail("friends_social", "friend_visit", "好友海岛", "巡访时未能确认好友海岛页面。")
             break
         dash_e = ocr_roi(context, f_img, f"{prefix}Dash{v_idx}", FRIEND_ISLAND_DASHBOARD_ROI)
         info_e = ocr_roi(context, f_img, f"{prefix}Info{v_idx}", FRIEND_ISLAND_INFO_ROI)
@@ -1965,10 +2361,16 @@ def _visit_friends_pass(
                     break
                 after_like = safe_screencap(context)
                 if after_like is None or not _is_on_friend_island(context, after_like, f"{prefix}AfterLikeChk{v_idx}"):
+                    if not is_stopping(context):
+                        state.fail("friends_social", "friend_like", "好友点赞", "点赞后未能确认好友海岛页面。")
                     break
                 after_buttons = ocr_roi(context, after_like, f"{prefix}AfterLikeBot{v_idx}", FRIEND_ISLAND_BOTTOM_ROI)
                 if parse_friend_island_status((), (), (), after_buttons)["already_liked"]:
                     state.friend_likes_sent += 1
+            else:
+                if not is_stopping(context):
+                    state.fail("friends_social", "friend_like", "好友点赞", "未能点击好友点赞。")
+                break
 
         if (
             do_clean
@@ -1982,38 +2384,45 @@ def _visit_friends_pass(
                 sleep_with_stop(context, 1.0)
                 dismiss_reward_popup_if_present(context, f"{prefix}CleanReward{v_idx}")
                 after_img = safe_screencap(context)
-                if after_img is not None:
-                    after_dash = ocr_roi(context, after_img, f"{prefix}AfterDash{v_idx}", FRIEND_ISLAND_DASHBOARD_ROI)
-                    after_parsed = parse_friend_island_status(after_dash, (), (), ())
-                    after_clean_known = bool(after_parsed.get("clean_remaining_known"))
-                    after_clean = int(after_parsed.get("clean_remaining") or 0)
-                    if after_clean_known:
-                        result["last_clean_rem"] = after_clean
-                        if clean_known and after_clean < clean_rem:
-                            state.friend_trash_cleaned += 1
-                            _record_diag(
-                                diag,
-                                "friends_social",
-                                "cleaned",
-                                f"在 {fname or '好友'} 岛清扫垃圾成功（{clean_rem} -> {after_clean}）",
-                            )
-                        else:
-                            _record_diag(
-                                diag,
-                                "friends_social",
-                                "clean_no_change",
-                                f"在 {fname or '好友'} 岛点击清扫后余量未下降（仍为 {after_clean}）",
-                            )
+                if after_img is None or not _is_on_friend_island(context, after_img, f"{prefix}CleanChk{v_idx}"):
+                    if not is_stopping(context):
+                        state.fail("friends_social", "friend_clean_trash", "好友清扫", "清扫后未能确认好友海岛页面。")
+                    break
+                after_dash = ocr_roi(context, after_img, f"{prefix}AfterDash{v_idx}", FRIEND_ISLAND_DASHBOARD_ROI)
+                after_parsed = parse_friend_island_status(after_dash, (), (), ())
+                after_clean_known = bool(after_parsed.get("clean_remaining_known"))
+                after_clean = int(after_parsed.get("clean_remaining") or 0)
+                if after_clean_known:
+                    result["last_clean_rem"] = after_clean
+                    if clean_known and after_clean < clean_rem:
+                        state.friend_trash_cleaned += 1
+                        _record_diag(
+                            diag,
+                            "friends_social",
+                            "cleaned",
+                            f"在 {fname or '好友'} 岛清扫垃圾成功（{clean_rem} -> {after_clean}）",
+                        )
                     else:
                         _record_diag(
                             diag,
                             "friends_social",
-                            "clean_after_unreadable",
-                            "清扫后右上角余量未读出，保守不计入清扫成功次数",
-                            level="WARNING",
+                            "clean_no_change",
+                            f"在 {fname or '好友'} 岛点击清扫后余量未下降（仍为 {after_clean}）",
                         )
+                else:
+                    _record_diag(
+                        diag,
+                        "friends_social",
+                        "clean_after_unreadable",
+                        "清扫后右上角余量未读出，保守不计入清扫成功次数",
+                        level="WARNING",
+                    )
                 if fname:
                     cleaned_names.add(fname)
+            else:
+                if not is_stopping(context):
+                    state.fail("friends_social", "friend_clean_trash", "好友清扫", "未能点击好友清扫。")
+                break
 
         if (
             do_help
@@ -2032,12 +2441,12 @@ def _visit_friends_pass(
                 and consecutive_misses < 3
             ):
                 if not tap_point(context, f"{prefix}Raccoon{v_idx}_{state.friend_monsters_helped}", FRIEND_ISLAND_RACCOON_POINT):
-                    break
+                    return stop_help("未能点击好友助战入口。")
                 if not sleep_with_stop(context, 1.2):
                     break
                 m_img = safe_screencap(context)
                 if m_img is None:
-                    break
+                    return stop_help("未能读取好友助战页面。")
                 pts = detect_island_monster_tap_points(m_img)
                 if not pts and not is_stopping(context):
                     if sleep_with_stop(context, 0.6):
@@ -2057,7 +2466,8 @@ def _visit_friends_pass(
                 if not pts:
                     consecutive_misses += 1
                     _capture_diag(diag, f"friend_mob_empty_{v_idx}", m_img)
-                    _dismiss_tooltip_and_restore(context, f"{prefix}HelpEmptyRst{v_idx}", is_friend_island=True)
+                    if not _dismiss_tooltip_and_restore(context, f"{prefix}HelpEmptyRst{v_idx}", is_friend_island=True):
+                        return stop_help("查找入侵怪后未能返回好友海岛。")
                     if consecutive_misses == 2 and not is_stopping(context):
                         swipe_points(
                             context,
@@ -2076,10 +2486,13 @@ def _visit_friends_pass(
                     max_tries=2,
                     diag=diag,
                     diag_stage="friends_social",
+                    state=state,
                 )
                 if reason == "stopped":
                     _ensure_on_island_main(context, f"{prefix}HelpStopBack")
                     return result
+                if reason == "restore_failed":
+                    return stop_help("检查助战编队后未能返回好友海岛。")
                 if not entered:
                     consecutive_misses += 1
                     _capture_diag(diag, f"friend_mob_miss_{v_idx}", safe_screencap(context))
@@ -2097,11 +2510,23 @@ def _visit_friends_pass(
                             )
                         )
                         _record_diag(diag, "friends_social", "help_defeated", "好友助战失败，安全中止", level="WARNING")
+                    elif reason == "not_free_formation":
+                        # The second cost check can reject a formation the first check allowed.
+                        if not _ensure_on_island_main(context, f"{prefix}HelpCostBack"):
+                            return stop_help("取消助战编队后未能返回自家海岛。")
+                        return result
                     else:
                         _record_diag(diag, "friends_social", "help_abort", f"好友助战中止：{reason}", level="WARNING")
+                        return stop_help(f"未能核实好友助战结果（{reason}）。")
                     break
 
                 state.friend_monsters_helped += 1
+                if reason != "ok":
+                    state.skipped.append(IslandActionOutcome(
+                        stage="friends_social", action_type="settlement", target="好友助战结算",
+                        status="failed", detail=f"确认助战胜利，但未能完成结算返回（{reason}）。",
+                    ))
+                    return result
                 consecutive_misses = 0
                 after_f_img = safe_screencap(context)
                 if after_f_img is not None and _is_on_friend_island(context, after_f_img, f"{prefix}HelpAfterChk{v_idx}"):
@@ -2117,7 +2542,11 @@ def _visit_friends_pass(
                     if help_known:
                         result["last_help_rem"] = help_rem
                 else:
-                    f_monsters = max(0, f_monsters - 1)
+                    # Settlement may return directly to our own island. Never
+                    # repeat the friend controls based on the pre-battle frame.
+                    if after_f_img is not None and _is_on_island_main(context, after_f_img, f"{prefix}HelpHome{v_idx}"):
+                        return result
+                    return stop_help("助战胜利后未能确认海岛页面。")
                 _record_diag(
                     diag,
                     "friends_social",
@@ -2148,10 +2577,13 @@ def _visit_friends_pass(
             break
         next_pt = f_status.get("next_point") or FRIEND_ISLAND_NEXT_POINT
         if not tap_point(context, f"{prefix}Next{v_idx}", next_pt):
+            if not is_stopping(context):
+                state.fail("friends_social", "friend_visit", "好友海岛", "未能切换到下一位好友。")
             break
         sleep_with_stop(context, 1.6)
 
-    _ensure_on_island_main(context, f"{prefix}ExitBack")
+    if not _ensure_on_island_main(context, f"{prefix}ExitBack") and not is_stopping(context):
+        state.fail("friends_social", "friend_visit", "好友海岛", "巡访结束后未能返回自家海岛。")
     return result
 
 
@@ -2196,6 +2628,7 @@ def _exec_friends_social_routine(
     still_need_help = (
         do_help
         and not p1["defeated"]
+        and not state.failed("friends_social")
         and not is_stopping(context)
         and state.friend_monsters_helped < runtime_cfg.max_friend_help_fights
         and (last_help_rem is None or int(last_help_rem) > 0)
@@ -2238,14 +2671,14 @@ def _exec_friends_social_routine(
             )
         )
         _record_diag(diag, "friends_social", "summary", summary_detail)
-    else:
+    elif not any(item.stage == "friends_social" for item in (*state.skipped, *state.guard_aborts)):
         state.skipped.append(
             IslandActionOutcome(
                 stage="friends_social",
                 action_type="friends_social",
                 target="好友海岛清扫/点赞/助战",
                 status="skipped",
-                detail=f"{summary_detail}（未达成有效收益或抽屉/次数受限）",
+                detail=summary_detail,
             )
         )
         _record_diag(diag, "friends_social", "skipped", summary_detail)
@@ -2321,15 +2754,15 @@ class IslandPlanScanAction(CustomAction):
             diag.record("init", "screencap_failed", "首帧截图失败", level="ERROR")
             return CustomAction.RunResult(success=False)
 
-        started_on_island = _is_on_island_main(context, first_img, f"{prefix}Init")
+        if _is_on_island_main(context, first_img, f"{prefix}Init"):
+            diag.record("init", "started_on_island", "启动时已在海岛，回厅核对账号后重新进岛")
         in_island, uid, drawer_wallet, reason = _navigate_lobby_to_island(context, prefix)
-        if not in_island or not uid or uid == "unknown" or is_stopping(context):
+        if not in_island or not uid or not uid.isascii() or not uid.isdigit() or is_stopping(context):
             message = f"无法核验账号或进入海岛，本次扫描已停止（{reason}）"
             diag.record("entry", "entry_failed", message, level="WARNING")
             print(f"[IslandPlan] {message}", flush=True)
             return CustomAction.RunResult(success=False)
         diag.set_uid(uid)
-        entered_from_lobby = not started_on_island
         diag.record("entry", "entered_verified", "已读取当前账号 UID 并进入海岛", data=drawer_wallet)
 
         account_path = _account_config_path_for_uid(uid)
@@ -2350,48 +2783,72 @@ class IslandPlanScanAction(CustomAction):
         post_hud: dict[str, Any] = {}
         exec_state = _IslandExecState()
         drawer_coins = drawer_wallet.get("coins")
+        interrupted_reason = ""
+
+        @contextmanager
+        def checked_step(stage: str, label: str) -> Iterator[None]:
+            # Returning to the island allows independent steps to continue.
+            # Keep the failed step in the receipt even with diagnostics disabled.
+            try:
+                yield
+            except Exception as exc:
+                diag.record_exception(stage, exc, traceback.format_exc())
+                exec_state.fail(stage, "exception", label, f"海岛{label}异常（{type(exc).__name__}）。")
+
+        def ready(stage: str, label: str) -> bool:
+            nonlocal interrupted_reason
+            if interrupted_reason or is_stopping(context):
+                return False
+            if _ensure_on_island_main(context, f"{prefix}{stage}"):
+                return True
+            interrupted_reason = f"海岛{label}未确认返回主界面，已停止后续操作。"
+            diag.record("scan", "overview_lost", interrupted_reason, level="ERROR")
+            _capture_diag(diag, "overview_lost", safe_screencap(context))
+            return False
 
         if in_island:
             main_img = safe_screencap(context)
             if main_img is None or not _is_on_island_main(context, main_img, f"{prefix}VerifiedMain"):
                 return CustomAction.RunResult(success=False)
             main_hud = parse_island_main_hud(
-                ocr_roi(context, main_img, f"{prefix}HudTop", ISLAND_TOP_BAR_ROI),
+                _spending_ocr(context, main_img, f"{prefix}HudTop", ISLAND_TOP_BAR_ROI),
                 ocr_roi(context, main_img, f"{prefix}HudLeft", ISLAND_LEFT_HUD_ROI),
-                ocr_roi(context, main_img, f"{prefix}HudCnt", ISLAND_COUNTS_HUD_ROI),
-                ticket_entries=ocr_roi(context, main_img, f"{prefix}HudTkt", ISLAND_TICKETS_ROI),
+                ocr_roi(context, main_img, f"{prefix}HudCnt", ISLAND_COUNTS_HUD_ROI, include_score=True),
+                ticket_entries=_spending_ocr(context, main_img, f"{prefix}HudTkt", ISLAND_TICKETS_ROI),
                 shell_entries=ocr_roi(context, main_img, f"{prefix}HudShl", ISLAND_SHELLS_ROI),
             )
             diag.record("scan", "main_hud", "完成主界面 HUD 扫描", data=main_hud)
 
             if not is_stopping(context):
-                report_data = _scan_report_modal(context, f"{prefix}Scan")
-                diag.record("scan", "report_modal", "完成海岛经营报表总览扫描", data=report_data)
+                with checked_step("report_modal", "经营报表"):
+                    report_data = _scan_report_modal(context, f"{prefix}Scan", diag=diag)
+                    diag.record("scan", "report_modal", "完成海岛经营报表总览扫描", data=report_data)
 
-            if not _ensure_on_island_main(context, f"{prefix}BeforeOps"):
-                return CustomAction.RunResult(success=False)
-            if not is_stopping(context):
+            if ready("BeforeOps", "经营报表后"):
                 should_claim_rev = runtime_cfg.exec_mode == "execute_safe_auto" and runtime_cfg.is_enabled("claim_revenue")
                 should_auto_invest = runtime_cfg.exec_mode == "execute_safe_auto" and runtime_cfg.is_enabled("auto_invest")
-                ops_data, invest_data = _scan_and_maybe_claim_ops(
-                    context,
-                    f"{prefix}ScanOps",
-                    claim_revenue=should_claim_rev,
-                    auto_invest=should_auto_invest,
-                    reserve_coins=runtime_cfg.reserve_coins,
-                    state=exec_state,
-                    diag=diag,
-                )
-                invest_summary = {k: v for k, v in invest_data.items() if k != "cards"}
-                diag.record("scan", "ops_and_invest", "完成营运概览与投资扫描", data={**ops_data, **invest_summary})
+                with checked_step("ops_and_invest", "营运概览与投资"):
+                    ops_data, invest_data = _scan_and_maybe_claim_ops(
+                        context,
+                        f"{prefix}ScanOps",
+                        claim_revenue=should_claim_rev,
+                        report_visitors=report_data.get("total_visitors"),
+                        drawer_coins=drawer_coins,
+                        auto_invest=should_auto_invest,
+                        reserve_coins=runtime_cfg.reserve_coins,
+                        state=exec_state,
+                        diag=diag,
+                    )
+                    invest_summary = {k: v for k, v in invest_data.items() if k != "cards"}
+                    diag.record("scan", "ops_and_invest", "完成营运概览与投资扫描", data={**ops_data, **invest_summary})
+                if exec_state.failed("ops_and_invest"):
+                    exec_state.investment_balance_unread = True
 
-            if not _ensure_on_island_main(context, f"{prefix}BeforeTrash"):
-                return CustomAction.RunResult(success=False)
-            if not is_stopping(context):
+            if ready("BeforeTrash", "管理中心后"):
                 should_collect_trash = (
                     runtime_cfg.exec_mode == "execute_safe_auto" and runtime_cfg.is_enabled("collect_trash")
                 )
-                try:
+                with checked_step("collect_trash", "垃圾站"):
                     trash_data = _scan_and_maybe_collect_trash(
                         context,
                         f"{prefix}Trash",
@@ -2400,31 +2857,24 @@ class IslandPlanScanAction(CustomAction):
                         diag=diag,
                     )
                     diag.record("scan", "trash_station", "完成垃圾站总览扫描", data=trash_data)
-                except Exception as exc:
-                    diag.record_exception("collect_trash", exc, traceback.format_exc())
-                    _ensure_on_island_main(context, f"{prefix}TrashErrBack")
 
-            if not _ensure_on_island_main(context, f"{prefix}BeforeExchange"):
-                return CustomAction.RunResult(success=False)
-            if not is_stopping(context):
-                try:
+            if ready("BeforeExchange", "垃圾站后"):
+                with checked_step("exchange_shop", "兑换处"):
                     exchange_data = _scan_exchange_shop_readonly(
                         context,
                         f"{prefix}Exch",
                         diag=diag,
                     )
-                except Exception as exc:
-                    diag.record_exception("exchange_shop", exc, traceback.format_exc())
-                    _ensure_on_island_main(context, f"{prefix}ExchErrBack")
 
-            if not _ensure_on_island_main(context, f"{prefix}BeforeExpand"):
-                return CustomAction.RunResult(success=False)
-            should_auto_expand = runtime_cfg.exec_mode == "execute_safe_auto" and runtime_cfg.is_enabled("auto_expand")
-            if not is_stopping(context):
+            should_auto_expand = (
+                runtime_cfg.exec_mode == "execute_safe_auto" and runtime_cfg.is_enabled("auto_expand")
+                and not exec_state.investment_balance_unread
+            )
+            if ready("BeforeExpand", "兑换后"):
                 cur_level = int(report_data.get("level") or main_hud.get("level") or 0)
                 cur_live_coins = invest_data.get("live_coins")
                 cur_live_tickets = main_hud.get("material_tickets")
-                try:
+                with checked_step("auto_expand", "扩建"):
                     expand_data = _scan_and_maybe_expand_island(
                         context,
                         f"{prefix}Expand",
@@ -2436,31 +2886,30 @@ class IslandPlanScanAction(CustomAction):
                         state=exec_state,
                         diag=diag,
                     )
-                except Exception as exc:
-                    diag.record_exception("auto_expand", exc, traceback.format_exc())
-                    _ensure_on_island_main(context, f"{prefix}ExpErrBack")
 
-            if not _ensure_on_island_main(context, f"{prefix}AfterExpand"):
-                return CustomAction.RunResult(success=False)
-            if runtime_cfg.exec_mode == "execute_safe_auto" and not is_stopping(context):
+            if ready("AfterExpand", "扩建后") and runtime_cfg.exec_mode == "execute_safe_auto":
+                if exec_state.expansion_pending and any(runtime_cfg.is_enabled(name) for name in (
+                    "clear_own_monsters", "friend_help_monsters", "claim_todo",
+                )):
+                    with checked_step("expansion_balance", "扩建扣款核对"):
+                        _reconcile_before_rewards(
+                            context, prefix, exec_state, expand_data, main_hud.get("material_tickets"), diag,
+                        )
                 if runtime_cfg.is_enabled("clear_own_monsters") and not is_stopping(context):
-                    try:
+                    with checked_step("clear_own_monsters", "自家清怪"):
                         _exec_clear_own_monsters(
                             context,
                             f"{prefix}OwnMob",
                             max_fights=runtime_cfg.max_own_monster_fights,
                             stability_current=int(report_data.get("stability_current", 0)),
                             stability_max=int(report_data.get("stability_max") or previous_snapshot.island.stability_max or 200),
-                            active_monsters=int(main_hud.get("active_monsters", 0)),
+                            active_monsters=main_hud.get("active_monsters"),
                             state=exec_state,
                             diag=diag,
                         )
-                    except Exception as exc:
-                        diag.record_exception("clear_own_monsters", exc, traceback.format_exc())
-                        _ensure_on_island_main(context, f"{prefix}MobErrBack")
 
-                if not is_stopping(context):
-                    try:
+                if ready("BeforeFriend", "清怪后"):
+                    with checked_step("friends_social", "好友互动"):
                         _exec_friends_social_routine(
                             context,
                             f"{prefix}Friend",
@@ -2468,52 +2917,111 @@ class IslandPlanScanAction(CustomAction):
                             state=exec_state,
                             diag=diag,
                         )
-                    except Exception as exc:
-                        diag.record_exception("friends_social", exc, traceback.format_exc())
-                        _ensure_on_island_main(context, f"{prefix}FriendErrBack")
 
-                if runtime_cfg.is_enabled("claim_todo") and not is_stopping(context):
-                    try:
+                if runtime_cfg.is_enabled("claim_todo") and ready("BeforeTodo", "好友互动后"):
+                    with checked_step("claim_todo", "事项领取"):
                         _exec_claim_todo_rewards(context, f"{prefix}Todo", exec_state, diag=diag)
-                    except Exception as exc:
-                        diag.record_exception("claim_todo", exc, traceback.format_exc())
-                        _ensure_on_island_main(context, f"{prefix}TodoErrBack")
 
-                if not is_stopping(context) and _ensure_on_island_main(context, f"{prefix}PostHudBack"):
+                if ready("PostHudBack", "执行后"):
                     post_img = safe_screencap(context)
                     if post_img is not None:
-                        post_cnt_e = ocr_roi(context, post_img, f"{prefix}PostHudCnt", ISLAND_COUNTS_HUD_ROI)
+                        post_cnt_e = ocr_roi(context, post_img, f"{prefix}PostHudCnt", ISLAND_COUNTS_HUD_ROI,
+                                            include_score=True)
                         post_hud = parse_island_main_hud(
-                            ocr_roi(context, post_img, f"{prefix}PostHudTop", ISLAND_TOP_BAR_ROI),
+                            _spending_ocr(context, post_img, f"{prefix}PostHudTop", ISLAND_TOP_BAR_ROI),
                             ocr_roi(context, post_img, f"{prefix}PostHudLeft", ISLAND_LEFT_HUD_ROI),
                             post_cnt_e,
-                            ticket_entries=ocr_roi(context, post_img, f"{prefix}PostHudTkt", ISLAND_TICKETS_ROI),
+                            ticket_entries=_spending_ocr(context, post_img, f"{prefix}PostHudTkt", ISLAND_TICKETS_ROI),
                             shell_entries=ocr_roi(context, post_img, f"{prefix}PostHudShl", ISLAND_SHELLS_ROI),
                         )
-                        diag.record("scan", "post_main_hud", "完成执行后主界面 HUD 刷新", data=post_hud)
+                    # 扩建奖励关闭十余秒后仍可能显示旧余额。离场前只补截图，不再点击。
+                    rewards = _expansion_reward_totals(exec_state)
+                    if (exec_state.expansion_pending and rewards is not None and cur_live_tickets is not None
+                            and expand_data.get("cost_tickets")):
+                        expected_tickets = cur_live_tickets - expand_data["cost_tickets"] + rewards[1]
+                        for idx in range(4):
+                            if post_hud.get("material_tickets") == expected_tickets:
+                                break
+                            if not sleep_with_stop(context, 0.8):
+                                break
+                            frame = safe_screencap(context)
+                            if frame is None or not _is_on_island_main(context, frame, f"{prefix}RecheckMain{idx}"):
+                                continue
+                            post_hud.update(parse_island_main_hud((), (), (), ticket_entries=_spending_ocr(
+                                context, frame, f"{prefix}RecheckTickets{idx}", ISLAND_TICKETS_ROI,
+                            )))
+                    diag.record("scan", "post_main_hud", "完成执行后主界面 HUD 刷新", data=post_hud)
 
         if is_stopping(context):
             return CustomAction.RunResult(success=False)
+        returned_to_lobby = _return_to_lobby_from_island(context, f"{prefix}FinishLobby")
+        if not returned_to_lobby:
+            interrupted_reason = interrupted_reason or "海岛结束后未能回到列车大厅。"
+            diag.record("finish", "return_failed", interrupted_reason, level="ERROR")
         tickets_before = main_hud.get("material_tickets")
         shells_before = main_hud.get("shell_coins")
         tickets_after = post_hud.get("material_tickets")
         shells_after = post_hud.get("shell_coins")
         if runtime_cfg.exec_mode == "plan_only":
-            tickets_after = expand_data.get("have_tickets") if expand_data.get("cost_tickets") else tickets_before
+            # 扩建报价中的 255K 是缩写，不能覆盖主界面的精确余额 255542。
+            tickets_after = tickets_before
+            if tickets_after is None and expand_data.get("cost_tickets"):
+                tickets_after = expand_data.get("have_tickets")
             shells_after = exchange_data.get("shell_coins", shells_before)
-        coins_after = exchange_data.get("coins", invest_data.get("live_coins"))
+        coins_after = invest_data.get("live_coins")
         if coins_after is None and drawer_coins is not None and not exec_state.investment_balance_unread:
             coins_after = drawer_coins + exec_state.revenue_claimed_coins - exec_state.invest_spent_coins
         wallet_payload = previous_snapshot.wallet.model_dump(mode="python")
-        if exec_state.expansion_submitted and not exec_state.islands_expanded:
+        if exec_state.expansion_submitted:
+            # The investment page already reflects collections and investments.
+            # A stale island HUD may only refresh after the next battle.
+            rewards = _expansion_reward_totals(exec_state)
+            expected = None
+            if rewards is not None and coins_after is not None and expand_data.get("cost_coins"):
+                expected = coins_after - expand_data["cost_coins"] + rewards[0]
             coins_after = None
+            if returned_to_lobby:
+                with checked_step("expansion_balance", "扩建后余额复核"):
+                    coins_after = _read_expansion_lobby_coins(context, prefix, expected)
+            if exec_state.islands_expanded and not exec_state.battle_rewards and tickets_after in (None, tickets_before):
+                tickets_after = exec_state.expansion_tickets_after
+            if exec_state.expansion_pending:
+                # When rewards mask the debit, both independent balances must
+                # match exactly. Never re-open or confirm a pending purchase.
+                if rewards is not None and (
+                    (coins_after is not None and coins_after == expected)
+                    or (not exec_state.battle_rewards and (coins_after is None or expected is None))
+                ):
+                    _verify_expansion_tickets(
+                        exec_state, expand_data, tickets_before, tickets_after, diag, reward_tickets=rewards[1],
+                    )
+                if exec_state.expansion_pending:
+                    detail = "扩建已提交，但未核实扩建扣款，未计入成功且未重复点击。"
+                    exec_state.skipped.append(IslandActionOutcome(
+                        stage="auto_expand", action_type="auto_expand", target="海岛扩建",
+                        status="skipped", detail=detail,
+                    ))
+                    _record_diag(diag, "auto_expand", "unconfirmed", detail, level="WARNING")
+            diag.record("auto_expand", "balance_readback", "扩建离场余额复核", data={
+                "coins_after": coins_after, "tickets_after": tickets_after, "expected_coins": expected,
+                "known_battle_rewards": rewards,
+            })
+        elif exec_state.own_monsters_cleared or exec_state.friend_monsters_helped or exec_state.battle_rewards:
+            coins_after = None
+            if returned_to_lobby:
+                with checked_step("battle_balance", "战后余额复核"):
+                    coins_after = _read_expansion_lobby_coins(context, prefix, None)
         if coins_after is not None:
-            coins_after = max(0, coins_after - exec_state.expand_spent_coins)
             wallet_payload["coins"] = coins_after
         if "huashi" in drawer_wallet:
             wallet_payload["huashi"] = drawer_wallet["huashi"]
 
         island_payload = previous_snapshot.island.model_dump(mode="python")
+        # A prior balance, or the daily earnings figure, says nothing about the
+        # current pending amount when this scan could not read the footer.
+        island_payload["pending_revenue_coins"] = None
+        island_payload["active_monsters"] = None
+        island_payload["total_visitors"] = None
         for scan in (main_hud, report_data, ops_data, invest_data, trash_data, exchange_data, post_hud):
             for key, value in scan.items():
                 if key == "scores":
@@ -2523,15 +3031,23 @@ class IslandPlanScanAction(CustomAction):
         island_count = post_hud.get("unlocked_islands")
         if island_count is None:
             island_count = expand_data.get("unlocked_islands", report_data.get("unlocked_islands", main_hud.get("unlocked_islands")))
+            if island_count is None:
+                island_count = trash_data.get("producing_islands")
             if island_count is not None:
                 island_count += exec_state.islands_expanded
+            if exec_state.expansion_pending:
+                # An unconfirmed debit leaves only a pre-expansion observation.
+                island_count = None
+                island_payload["unlocked_islands_verified"] = False
         if island_count is not None:
             island_payload["unlocked_islands"] = min(6, island_count)
             island_payload["unlocked_islands_verified"] = True
         elif island_payload.get("unlocked_islands_verified") and exec_state.islands_expanded:
             island_payload["unlocked_islands"] = min(6, island_payload["unlocked_islands"] + exec_state.islands_expanded)
-        if "active_monsters" not in post_hud and exec_state.own_monsters_cleared:
-            island_payload["active_monsters"] = max(0, main_hud.get("active_monsters", island_payload["active_monsters"]) - exec_state.own_monsters_cleared)
+        if "active_monsters" not in post_hud and exec_state.own_monsters_cleared and "active_monsters" in main_hud:
+            island_payload["active_monsters"] = max(0, main_hud["active_monsters"] - exec_state.own_monsters_cleared)
+        if exec_state.own_stability_after is not None:
+            island_payload["stability_current"] = exec_state.own_stability_after
         if tickets_after is not None:
             island_payload["material_tickets"] = tickets_after
         elif exec_state.expansion_tickets_after is not None:
@@ -2551,9 +3067,30 @@ class IslandPlanScanAction(CustomAction):
         )
         island_report = plan_island(
             snapshot,
-            IslandPlanOptions(reserve_coins=runtime_cfg.reserve_coins),
+            IslandPlanOptions(
+                reserve_coins=runtime_cfg.reserve_coins,
+                trash_collection_blocked=trash_data.get("collection_blocked", False),
+            ),
+        )
+        if coins_after is None:
+            island_report.coins_total = None
+            island_report.spendable_coins = None
+        if "volleyball_coins" not in exchange_data:
+            island_report.volleyball_coins = None
+        failures = [item.detail for item in exec_state.skipped if item.status == "failed"]
+        if failures:
+            interrupted_reason = " ".join([*failures, interrupted_reason]).strip()
+        if interrupted_reason:
+            island_report.warnings.append(interrupted_reason)
+        if ops_data.get("visitor_note"):
+            island_report.warnings.append(ops_data["visitor_note"])
+        if exec_state.own_monsters_cleared and exec_state.own_stability_after is None:
+            island_report.warnings.append("清怪后未读到稳定指数，当前记录未核实战后变化。")
+        island_report.warnings.extend(
+            item.detail for item in exec_state.skipped if item.action_type == "invest_requires_city"
         )
         run_receipt = IslandRunReceipt(
+            interrupted_reason=interrupted_reason,
             exec_mode=runtime_cfg.exec_mode,
             auto_scope=runtime_cfg.auto_scope,
             coins_before=drawer_coins,
@@ -2575,6 +3112,7 @@ class IslandPlanScanAction(CustomAction):
             islands_expanded=exec_state.islands_expanded,
             expand_spent_coins=exec_state.expand_spent_coins,
             expand_spent_tickets=exec_state.expand_spent_tickets,
+            battle_rewards=exec_state.battle_rewards,
             executed=exec_state.executed,
             skipped=exec_state.skipped,
             guard_aborts=exec_state.guard_aborts,
@@ -2644,10 +3182,7 @@ class IslandPlanScanAction(CustomAction):
         print(summary_text, flush=True)
         _push_complete_focus(context, summary_text)
 
-        if entered_from_lobby and not is_stopping(context):
-            _return_to_lobby_from_island(context, f"{prefix}FinishLobby")
-
         if runtime_cfg.auto_open_report and not is_stopping(context):
             _open_report_in_browser(html_path)
 
-        return CustomAction.RunResult(success=not is_stopping(context))
+        return CustomAction.RunResult(success=not is_stopping(context) and not interrupted_reason)

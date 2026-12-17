@@ -150,6 +150,125 @@ class PrisonAutoPixelGuardsTests(unittest.TestCase):
 
 
 class PrisonAutoParsersTests(unittest.TestCase):
+    def test_incomplete_machine_and_exchange_quotes_are_not_prices(self):
+        from maa_resonance.logic.planning.prison_auto_guards import (
+            parse_exchange_shop_item_rows,
+            parse_workshop_machine_upgrade_cost,
+        )
+
+        for score, suffix in ((.1, ""), (.98, ",000"), (.98, "K"), (.98, "000")):
+            def quote(x, y):
+                values = [{"text": "30M/100", "box": [x, y, 55, 20], "score": score}]
+                if suffix:
+                    values.append({"text": suffix, "box": [x + 64, y, 10, 20], "score": .1})
+                return values
+            with self.subTest(score=score, suffix=suffix):
+                machine = parse_workshop_machine_upgrade_cost(
+                    quote(951, 670) + [{"text": "2.6k/100", "box": [1050, 675, 65, 20]}],
+                    [{"text": "机器升级", "box": [1145, 645, 90, 28]}],
+                )
+                self.assertIsNone(machine["required_coins"])
+                self.assertEqual(parse_exchange_shop_recipe_rows([
+                    {"text": "牛仔裤缝制法", "box": [510, 202, 110, 24]},
+                    *quote(700, 205), {"text": "7.7k/1,800", "box": [805, 205, 70, 20]},
+                ]), [])
+                self.assertEqual(parse_exchange_shop_item_rows([
+                    {"text": "拉普拉斯协议", "box": [480, 455, 110, 24]}, *quote(680, 460),
+                ]), [])
+
+    def test_build_cost_real_ocr_blocks_split_zero_and_low_confidence(self):
+        with _real_maa_agent_env() as available:
+            if not available:
+                self.skipTest("maafw is not installed")
+            from maa.define import OCRResult, Rect
+            import agent.prison_plan_action as ppa
+
+            for prefix, gap, quote, score, balance, expected in (
+                ("", 0, "50K/32M", .98, 32_000_000, 50_000),
+                ("", 0, "0/30M", .98, 30_000_000, 0),
+                ("", 0, "50K/32M", .1, 32_000_000, 0),
+                ("", 0, "50K/32M", None, 32_000_000, 0),
+                ("50,", 4, "000/30M", .98, 30_000_000, 0),
+                ("50,", 8, "000/30M", .98, 30_000_000, 0),
+                ("50,", 8, "100/30M", .98, 30_000_500, 0),
+                ("50,", 4, "000/32M", .1, 32_000_000, 0),
+                ("50,", 4, "000/32M", .98, 32_000_000, 50_000),
+            ):
+                def recognize(name, image, params):
+                    rows = []
+                    if name.startswith("BuildPanel_research_center"):
+                        if prefix:
+                            rows.append(OCRResult(Rect(779, 527, 22, 20), score, prefix))
+                        rows.append(OCRResult(Rect(801 + gap, 527, 60, 20), .98 if prefix else score, quote))
+                        rows.append(OCRResult(Rect(898, 527, 80, 20), .98, "500/2.6K"))
+                    elif name.startswith("BuildBtn_research_center"):
+                        rows = [OCRResult(Rect(980, 595, 40, 20), .98, "建造")]
+                    elif name.startswith("BuildResult_research_center"):
+                        rows = [OCRResult(Rect(470, 477, 60, 20), .98, "升级成功")]
+                    filtered = [e for e in rows if (e.score or 0) >= .5]
+                    return SimpleNamespace(all_results=rows, filtered_results=filtered,
+                                           hit=bool(filtered), best_result=filtered[0] if filtered else None)
+
+                state = ppa._ExecState(balance, 2600, 150, 30_000_000, core_upgrade_cap=1)
+                with (
+                    self.subTest(prefix=prefix, gap=gap, quote=quote, score=score, balance=balance),
+                    patch.object(ppa, "is_stopping", return_value=False),
+                    patch.object(ppa, "safe_screencap", return_value=object()),
+                    patch.object(ppa, "sleep_with_stop", return_value=True),
+                    patch.object(ppa, "_exit_zoomed_panel_to_overview", return_value=True),
+                    patch.object(ppa, "_pan_and_find_room", side_effect=[((800, 230), "ok"), (None, "absent")]),
+                    patch.object(ppa, "poll_screen", side_effect=[
+                        (object(), [{"text": "建设", "box": [788, 368, 48, 27]}], False), (object(), True, False),
+                    ]),
+                    patch.object(ppa, "tap_point", return_value=True) as tap,
+                ):
+                    ppa._exec_upgrade_core_buildings(SimpleNamespace(run_recognition=recognize), state,
+                        SimpleNamespace(phase="rush_leveling", build_actions=[]), "")
+                    self.assertEqual(any("ConfirmBuild" in c.args[1] for c in tap.call_args_list), bool(expected))
+                    self.assertEqual(balance - state.live_coins, expected)
+
+    def test_complete_build_and_machine_quotes_keep_both_columns(self):
+        from maa_resonance.logic.planning.prison_auto_guards import parse_workshop_machine_upgrade_cost
+
+        def build(quote):
+            # The original OCR boxes overlap slightly. They must remain distinct price columns.
+            return parse_room_build_panel(
+                [{"text": quote, "box": [798, 529, 91, 17]}, {"text": "500/2,600", "box": [885, 529, 87, 17]}],
+                [{"text": "建造", "box": [978, 594, 55, 31]}],
+            )
+
+        def machine(quote):
+            return parse_workshop_machine_upgrade_cost(
+                [{"text": quote, "box": [965, 675, 65, 20]}, {"text": "2,600/100", "box": [1050, 675, 65, 20]}],
+                [{"text": "机器升级", "box": [1145, 645, 90, 28]}],
+            )
+
+        for text in ("50K/15M", "50,000/15,000,000", "50，000/15M", "5万/0"):
+            result = build(text)
+            self.assertEqual((result["required_coins"], result["required_tickets"]), (50_000, 500), text)
+        for text in ("15.02M/100K", "15,020,000/100,000", "15.02M/100，000", "15.02M/10万"):
+            result = machine(text)
+            self.assertEqual((result["required_coins"], result["required_tickets"]), (100_000, 100), text)
+        for malformed in ("50,00", "5O,000", "5..0K", "-50000", "50K/300", "5,00,000", "50,000?"):
+            self.assertIsNone(build(malformed + "/15M")["required_coins"], malformed)
+            self.assertIsNone(machine("15M/" + malformed)["required_coins"], malformed)
+
+    def test_exchange_quotes_do_not_drop_digits(self):
+        from maa_resonance.logic.planning.prison_auto_guards import parse_exchange_shop_item_rows
+
+        for price, expected in (("180,000", 180_000), ("180，000", 180_000), ("180K", 180_000), ("18,0000", None)):
+            recipes = parse_exchange_shop_recipe_rows([
+                {"text": "牛仔裤缝制法", "box": [510, 202, 110, 24]},
+                {"text": "31.8M/" + price, "box": [715, 205, 80, 20]},
+                {"text": "7.7k/1,800", "box": [805, 205, 70, 20]},
+            ])
+            items = parse_exchange_shop_item_rows([
+                {"text": "拉普拉斯协议", "box": [480, 455, 110, 24]},
+                {"text": "200,000/" + price, "box": [680, 460, 80, 20]},
+            ])
+            self.assertEqual([row["coin_cost"] for row in recipes], [expected] if expected else [], price)
+            self.assertEqual([row["ticket_cost"] for row in items], [expected] if expected else [], price)
+
     def test_orders_foyer_and_single_card_parsers(self) -> None:
         foyer = [{"text": "黑月订单站"}, {"text": "运输订单"}, {"text": "每周订单"}, {"text": "交谈"}]
         self.assertTrue(is_orders_foyer_entries(foyer))
@@ -669,7 +788,7 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
             safe_img[436:452, 870:910] = 42
             taps: list[tuple[str, tuple[int, int]]] = []
 
-            def fake_ocr(_ctx, _img, node_name: str, _roi):
+            def fake_ocr(_ctx, _img, node_name: str, _roi, *, include_score=False):
                 if "Grid" in node_name:
                     return [
                         {"text": "研发中心 LV3", "box": [320, 385, 120, 24]},
@@ -679,11 +798,11 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
                     return [{"text": "建设", "box": [740, 356, 90, 28]}]
                 if "BuildPanel_research_center" in node_name:
                     return [
-                        {"text": "40k / 15.0m", "box": [785, 520, 95, 24]},
-                        {"text": "400 / 500", "box": [895, 520, 90, 24]},
+                        {"text": "40,000 / 15.0m", "score": 0.98, "box": [785, 520, 95, 24]},
+                        {"text": "400 / 500", "score": 0.98, "box": [895, 520, 90, 24]},
                     ]
                 if "BuildPanel_power_center" in node_name:
-                    return [{"text": "50k / 15.0m", "box": [785, 520, 95, 24]}]
+                    return [{"text": "50k / 15.0m", "score": 0.98, "box": [785, 520, 95, 24]}]
                 if "BuildBtn" in node_name:
                     return [{"text": "建造", "box": [980, 595, 80, 30]}]
                 if "PowerTabs" in node_name:
@@ -963,7 +1082,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             class _FakeCtx:
                 pass
 
-            def fake_ocr(_ctx, _img, name, _roi):
+            def fake_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "ShopChk" in name:
                     return [{"text": "研发配方", "box": [220, 80, 120, 30]}]
                 if "ExecShopTix" in name:
@@ -1274,8 +1393,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             shop_row_entries = [
                 {"text": "EXCHANGE", "box": [1095, 185, 90, 29]},
                 {"text": "牛仔裤缝制法", "box": [521, 240, 102, 24]},
-                {"text": "33.7m/180k", "box": [697, 242, 82, 17]},
-                {"text": "6.8k/1.8k", "box": [792, 242, 64, 17]},
+                {"text": "33.7m/180k", "score": 0.98, "box": [697, 242, 82, 17]},
+                {"text": "6.8k/1.8k", "score": 0.98, "box": [792, 242, 64, 17]},
                 {"text": "剩余1次", "box": [1116, 241, 68, 22]},
             ]
 
@@ -1291,19 +1410,19 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     reserve_coins=30_000_000,
                 )
 
-                def fake_ocr(_ctx, _img, name, _roi):
-                    if "ShopChk" in name:
+                def fake_ocr(_ctx, _img, name, _roi, *, include_score=False):
+                    if "ShopChk" in name or name.endswith("Tabs"):
                         return [{"text": "研发配方", "box": [903, 92, 73, 26]}]
                     if "ExecShopTix" in name:
-                        return [{"text": "6800", "box": [999, 25, 51, 21]}]
+                        return [{"text": "6800", "box": [999, 25, 51, 21], "score": .99}]
                     if "ExecShopCoins" in name:
                         if mode == "missing_balance":
                             return []
                         if mode == "modal_over_floor":
-                            return [{"text": "30200000", "box": [1165, 23, 95, 23]}]
+                            return [{"text": "30200000", "box": [1165, 23, 95, 23], "score": .99}]
                         if mode == "reserve_floor":
-                            return [{"text": "30010000", "box": [1165, 23, 95, 23]}]
-                        return [{"text": "33733271", "box": [1165, 23, 95, 23]}]
+                            return [{"text": "30010000", "box": [1165, 23, 95, 23], "score": .99}]
+                        return [{"text": "33733271", "box": [1165, 23, 95, 23], "score": .99}]
                     if "ExecShopBody_0" in name:
                         if mode == "missing_coin_price":
                             return [row for row in shop_row_entries if "/180k" not in row["text"]]
@@ -1328,9 +1447,9 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                             entries.append({"text": "确定", "box": [930, 522, 54, 28]})
                         return entries
                     if "ShopPostTix_0" in name:
-                        return [{"text": "5000" if mode in ("ok", "explicit_ok") else "6800", "box": [999, 25, 51, 21]}]
+                        return [{"text": "5000" if mode in ("ok", "explicit_ok") else "6800", "box": [999, 25, 51, 21], "score": .99}]
                     if "ShopPostCoins_0" in name:
-                        return [{"text": "33553271" if mode in ("ok", "explicit_ok") else "33733271", "box": [1165, 23, 95, 23]}]
+                        return [{"text": "33553271" if mode in ("ok", "explicit_ok") else "33733271", "box": [1165, 23, 95, 23], "score": .99}]
                     if "ShopStuckChk" in name and mode == "unchanged":
                         return [{"text": "确认消耗以上素材", "box": [442, 432, 200, 23]}]
                     if "BackTop" in name:
@@ -1411,7 +1530,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             class _FakeCtx:
                 pass
 
-            def fake_ocr(_ctx, _img, name, _roi):
+            def fake_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "Ws_1号生产车间GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInterior_1号生产车间" in name:
@@ -1516,7 +1635,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             # 子用例 1：1号车间的首张「牛仔布」缺料后自动切到第二张「无纺布」启动；2号车间自动排除已开「无纺布」改为启动「牛仔布」
             state = ppa._ExecState(33_000_000, 2_600, 15_130, 30_000_000)
 
-            def fake_ocr(_ctx, _img, name, _roi):
+            def fake_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [
                         {"text": "1号生产车间", "box": [849, 223, 101, 23]},
@@ -1567,7 +1686,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             state_nw = ppa._ExecState(33_000_000, 2_600, 15_130, 30_000_000)
             taps_nw: list[str] = []
 
-            def fake_ocr_nw(_ctx, _img, name, _roi):
+            def fake_ocr_nw(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInterior" in name:
@@ -1598,7 +1717,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             self.assertEqual(len(state_nw.executed), 0)
             self.assertTrue(any("ToggleCancelAll" in t for t in taps_nw))
             self.assertTrue(any("ReSelAll" in t for t in taps_nw))
-            self.assertTrue(any("暂无空闲可用囚犯" in s.detail for s in state_nw.skipped))
+            self.assertTrue(any("未核实新增配员" in s.detail for s in state_nw.skipped))
+            self.assertFalse(any("暂无空闲可用囚犯" in s.detail for s in state_nw.skipped))
 
     def test_single_pass_skips_redundant_orders_and_shop_reentry(self) -> None:
         from unittest import mock
@@ -1738,7 +1858,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             class _FakeCtx:
                 pass
 
-            def fake_ocr(_ctx, _img, name, _roi):
+            def fake_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "BuildResult_" in name:
                     return [{"text": "升级成功", "box": [440, 475, 83, 23]}]
                 if "Bld_research_centerGridCur" in name:
@@ -1748,9 +1868,9 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 if "Bubble_research_center" in name:
                     return [{"text": "建设", "box": [788, 368, 48, 27]}]
                 if "BuildPanel_research_center_r1" in name:
-                    return [{"text": "50k / 32.0m", "box": [798, 529, 85, 17]}, {"text": "500/2.6k", "box": [898, 529, 87, 17]}]
+                    return [{"text": "50k / 32.0m", "score": 0.98, "box": [798, 529, 85, 17]}, {"text": "500/2.6k", "score": 0.98, "box": [898, 529, 87, 17]}]
                 if "BuildPanel_research_center" in name:
-                    return [{"text": "40k / 32.0m", "box": [798, 529, 85, 17]}, {"text": "400/2.6k", "box": [898, 529, 87, 17]}]
+                    return [{"text": "40k / 32.0m", "score": 0.98, "box": [798, 529, 85, 17]}, {"text": "400/2.6k", "score": 0.98, "box": [898, 529, 87, 17]}]
                 if "BuildBtn_research_center" in name:
                     return [{"text": "建造", "box": [978, 594, 55, 31]}]
                 if "Top" in name and "AfterOv_" not in name:
@@ -1769,7 +1889,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             ):
                 ppa._exec_upgrade_core_buildings(_FakeCtx(), state, plan, "Multi_")
 
-                def missing_ticket_ocr(ctx, image, name, roi):
+                def missing_ticket_ocr(ctx, image, name, roi, *, include_score=False):
                     entries = fake_ocr(ctx, image, name, roi)
                     if "BuildPanel_" in name:
                         return entries[:1]
@@ -1976,7 +2096,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             class _FakeCtx:
                 pass
 
-            def fake_bld_ocr(_ctx, _img, name, _roi):
+            def fake_bld_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "Top" in name and "AfterOv_" not in name:
                     return [{"text": "整顿中心 LV7"}]
                 if "Dock" in name and "AfterOv_" not in name:
@@ -1994,14 +2114,14 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 if "BuildPanel_research_center_r1" in name or "BuildPanel_research_center_r2" in name:
                     return []
                 if "BuildPanel_research_center" in name:
-                    return [{"text": "70k / 32.0m", "box": [798, 529, 85, 17]}, {"text": "700/2.6k", "box": [898, 529, 87, 17]}]
+                    return [{"text": "70k / 32.0m", "score": 0.98, "box": [798, 529, 85, 17]}, {"text": "700/2.6k", "score": 0.98, "box": [898, 529, 87, 17]}]
                 if "BuildBtn_research_center" in name and "_r1" not in name and "_r2" not in name:
                     return [{"text": "建造", "box": [978, 594, 55, 31]}]
                 if "BuildPanel_raw_sewing_r1" in name or "BuildPanel_raw_sewing_r2" in name:
                     return []
                 if "BuildPanel_raw_sewing" in name:
-                    return [{"text": "100k / 32.0m", "box": [798, 529, 85, 17]},
-                            {"text": "0/2.6k", "box": [898, 529, 87, 17]}]
+                    return [{"text": "100k / 32.0m", "score": 0.98, "box": [798, 529, 85, 17]},
+                            {"text": "0/2.6k", "score": 0.98, "box": [898, 529, 87, 17]}]
                 if "BuildBtn_raw_sewing" in name and "_r1" not in name and "_r2" not in name:
                     return [{"text": "建造", "box": [978, 594, 55, 31]}]
                 return []
@@ -2265,7 +2385,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     patch.object(ppa, "tap_point", return_value=True),
                     patch.object(ppa, "swipe_points", return_value=True),
                     patch.object(ppa, "safe_screencap", return_value=frame),
-                    patch.object(ppa, "ocr_roi", side_effect=lambda _c, _f, name, _r:
+                    patch.object(ppa, "ocr_roi", side_effect=lambda _c, _f, name, _r, *, include_score=False:
                                  [{"text": "整顿中心 LV7"}] if "Top" in name else
                                  [{"text": "仓库"}, {"text": "订单站"}] if "Dock" in name else []),
                     patch.object(ppa, "sleep_with_stop", return_value=True),
@@ -2353,7 +2473,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             )
             taps_skip: list[str] = []
 
-            def fake_ocr_skip(_ctx, _img, name, _roi):
+            def fake_ocr_skip(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInterior" in name:
@@ -2395,7 +2515,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             state_ci = ppa._ExecState(33_000_000, 2_600, 15_130, 30_000_000, prisoners_checked_in=1)
             taps_ci: list[str] = []
 
-            def fake_ocr_ci(_ctx, _img, name, _roi):
+            def fake_ocr_ci(_ctx, _img, name, _roi, *, include_score=False):
                 if "WsEditChk" in name:
                     return [{"text": "快速编队", "box": [80, 480, 80, 28]}]
                 if "QtCnt" in name:
@@ -2409,11 +2529,13 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             machine_snap = snap.model_copy(update={"prison": snap.prison.model_copy(update={
                 "buildings": {**snap.prison.buildings, "research_center": 6},
             })})
-            for ticket_column in (False, True):
-                def machine_ocr(ctx, img, name, roi):
+            for ticket_column, quote, cost in ((False, "33M/10K", 0), (True, "33M/10K", 10_000),
+                                                (True, "33M/10，000", 10_000), (True, "33M/3,100,000", 0),
+                                                (True, "33M/10,00", 0)):
+                def machine_ocr(ctx, img, name, roi, *, include_score=False):
                     if "MachCost_" in name and name.endswith("_0"):
-                        coins = {"text": "33M/10K", "box": [965, 675, 65, 20]}
-                        tickets = {"text": "2600/100", "box": [1050, 675, 65, 20]}
+                        coins = {"text": quote, "score": 0.98, "box": [965, 675, 65, 20]}
+                        tickets = {"text": "2600/100", "score": 0.98, "box": [1050, 675, 65, 20]}
                         return [coins, tickets] if ticket_column else [coins]
                     if "MachBtn_" in name and name.endswith("_0"):
                         return [{"text": "机器升级", "box": [1145, 645, 90, 28]}]
@@ -2424,7 +2546,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 machine_state = ppa._ExecState(33_000_000, 2600, 15130, 30_000_000,
                                                enabled_modules=frozenset({"ws_machine_upgrade"}))
                 with (
-                    self.subTest(ticket_column=ticket_column),
+                    self.subTest(ticket_column=ticket_column, quote=quote),
                     mock.patch.object(ppa, "is_stopping", return_value=False),
                     mock.patch.object(ppa, "safe_screencap", return_value=frame),
                     mock.patch.object(ppa, "sleep_with_stop", return_value=True),
@@ -2433,8 +2555,9 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 ):
                     ppa._exec_start_workshop_production(_FakeCtx(), machine_state, machine_snap, plan, "Machine_")
                     confirmed = [c for c in tap.call_args_list if "MachUpgrade_" in c.args[1]]
-                    self.assertEqual(len(confirmed), int(ticket_column))
-                    self.assertEqual(machine_state.live_tickets, 2500 if ticket_column else 2600)
+                    self.assertEqual(len(confirmed), int(bool(cost)))
+                    self.assertEqual(machine_state.live_coins, 33_000_000 - cost)
+                    self.assertEqual(machine_state.live_tickets, 2500 if cost else 2600)
                     if not ticket_column:
                         self.assertTrue(any(o.action_type == "ws_machine_cost_guard" for o in machine_state.guard_aborts))
 
@@ -2454,7 +2577,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             state_ld = ppa._ExecState(33_000_000, 2_600, 15_130, 30_000_000, prisoners_checked_in=0)
             taps_ld: list[tuple[str, tuple[int, int]]] = []
 
-            def fake_ocr_ld(_ctx, _img, name, _roi):
+            def fake_ocr_ld(_ctx, _img, name, _roi, *, include_score=False):
                 if "WsLeaderTop" in name or "WsEditLeaderChk" in name:
                     return [{"text": "车间组长"}, {"text": "未设置"}]
                 if "WsEditChk" in name:
@@ -2855,7 +2978,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         popup_dismissed = True
                     return True
 
-                def fake_ocr(_ctx, _img, name, _roi):
+                def fake_ocr(_ctx, _img, name, _roi, *, include_score=False):
                     if "PreBubble_" in name:
                         return [{"text": "生产", "box": [786, 301, 52, 32]}]
                     if "RawPanelClaimChk_" in name:
@@ -2869,7 +2992,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     if "RawPanelClaimDismissChk_" in name:
                         return [] if popup_dismissed else [{"text": "获得物品"}]
                     if "PreBal_" in name:
-                        return [{"text": "盟币存量 489693"}]
+                        return [{"score": 0.99, "text": "盟币存量 489693"}]
                     if "RawAct_" in name:
                         return [{"text": "终止"}, {"text": "加速"}]
                     if "RawWorkers_" in name:
@@ -2915,7 +3038,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         claimed_b = True
                     return True
 
-                def fake_ocr_b(_ctx, _img, name, _roi):
+                def fake_ocr_b(_ctx, _img, name, _roi, *, include_score=False):
                     if "PreBubble_" in name:
                         return [{"text": "生产", "box": [786, 301, 52, 32]}]
                     if "RawPanelClaimChk_" in name:
@@ -2927,7 +3050,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     if "RawPanelWhAfter_" in name:
                         return [{"text": "220/400" if claimed_b else "150/400"}]
                     if "PreBal_" in name:
-                        return [{"text": "489693"}]
+                        return [{"score": 0.99, "text": "489693"}]
                     if "RawAct_" in name:
                         return [{"text": "开始生产"}]
                     if "RawWorkers_" in name:
@@ -2960,7 +3083,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     enabled_modules=frozenset({"raw_predeposit"}),
                 )
 
-                def fake_ocr_full(_ctx, _img, name, _roi):
+                def fake_ocr_full(_ctx, _img, name, _roi, *, include_score=False):
                     if "PreBubble_" in name:
                         return [{"text": "生产", "box": [786, 301, 52, 32]}]
                     if "RawPanelClaimChk_" in name or "RawPanelClaimAfter_" in name:
@@ -2968,7 +3091,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     if "RawPanelWhBefore_" in name or "RawPanelWhAfter_" in name:
                         return [{"text": "400/400"}]
                     if "PreBal_" in name:
-                        return [{"text": "489693"}]
+                        return [{"score": 0.99, "text": "489693"}]
                     if "RawAct_" in name:
                         return [{"text": "终止"}]
                     if "RawWorkers_" in name:
@@ -3446,17 +3569,17 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         entered_detail["ok"] = True
                     return True
 
-                def fake_ocr(_ctx, _img, name, _roi):
+                def fake_ocr(_ctx, _img, name, _roi, *, include_score=False):
                     if "PreBubble" in name:
                         return [{"text": "生产", "box": [786, 300, 52, 34]}]
                     if not entered_detail["ok"]:
                         if "PreBal_" in name:
-                            return [{"text": "4", "box": [119, 414, 45, 23]}]
+                            return [{"score": 0.99, "text": "4", "box": [119, 414, 45, 23]}]
                         if "RawAct_" in name:
                             return [{"text": "仓库"}, {"text": "订单站"}, {"text": "生活技能"}]
                         return []
                     if "PreBal_" in name:
-                        return [{"text": "482074"}]
+                        return [{"score": 0.99, "text": "482074"}]
                     if "RawAct_" in name:
                         return [{"text": "终止"}, {"text": "加速"}]
                     if "RawWorkers_" in name:
@@ -3482,11 +3605,11 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 taps2: list[tuple[str, tuple[int, int]]] = []
                 state2 = ppa._ExecState(70_625_293, 3_000, 4_895, 50_000_000, raw_worker_mode="raw_priority")
 
-                def fake_ocr2(_ctx, _img, name, _roi):
+                def fake_ocr2(_ctx, _img, name, _roi, *, include_score=False):
                     if "PreBubble_" in name:
                         return [{"text": "生产", "box": [786, 300, 52, 34]}]
                     if "PreBal_" in name:
-                        return [{"text": "482074"}]
+                        return [{"score": 0.99, "text": "482074"}]
                     if "RawAct_" in name:
                         return [{"text": "开始生产"}]
                     if "RawWorkers_" in name:
@@ -3608,11 +3731,11 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     claimed["done"] = True
                 return True
 
-            def fake_ocr_a(_ctx, _img, name, _roi):
+            def fake_ocr_a(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsClaimPop0" in name:
-                    return [{"text": "制作完成"}, {"text": "触碰空白区域退出"}]
+                    return [{"text": "制作完成", "box": [592, 183, 166, 50]}, {"text": "触碰空白区域退出", "box": [602, 672, 107, 19]}]
                 if "WsClaimPop" in name:
                     return []
                 if "WsInterior" in name:
@@ -3675,7 +3798,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 swipes_b.append((tuple(p0), tuple(p1)))
                 return True
 
-            def fake_ocr_b(_ctx, _img, name, _roi):
+            def fake_ocr_b(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInteriorEditExitChk" in name:
@@ -3739,7 +3862,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             taps_c: list[str] = []
             state_c = ppa._ExecState(60_000_000, 5_000, 4_895, 30_000_000, prisoners_checked_in=0)
 
-            def fake_ocr_c(_ctx, _img, name, _roi):
+            def fake_ocr_c(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInteriorEditExitChk" in name:
@@ -3774,7 +3897,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             taps_d: list[str] = []
             state_d = ppa._ExecState(60_000_000, 5_000, 4_895, 30_000_000, prisoners_checked_in=1)
 
-            def fake_ocr_d(_ctx, _img, name, _roi):
+            def fake_ocr_d(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInterior" in name:
@@ -3809,7 +3932,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             taps_e: list[str] = []
             state_e = ppa._ExecState(60_000_000, 5_000, 4_895, 30_000_000, prisoners_checked_in=0)
 
-            def fake_ocr_e(_ctx, _img, name, _roi):
+            def fake_ocr_e(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInterior" in name and "EditExitChk" not in name:
@@ -3841,7 +3964,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 pan_swipes_f.append((tuple(p0), tuple(p1)))
                 return True
 
-            def fake_ocr_f(_ctx, _img, name, _roi):
+            def fake_ocr_f(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "原料仓库 LV1", "box": [300, 350, 120, 24]}]
                 if name.endswith("Grid"):
@@ -3979,7 +4102,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     flow["inf_report_closed"] = True
                 return True
 
-            def fake_ocr(_ctx, _img, name, _roi):
+            def fake_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     if name.startswith("Care_Ws_"):
                         return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
@@ -3990,7 +4113,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 if "WsEvent_" in name:
                     return [] if flow["event_done"] else [{"text": "事件处理", "box": [315, 672, 65, 22]}]
                 if "WsClaimPop0" in name:
-                    return [{"text": "制作完成"}, {"text": "触碰空白区域退出"}]
+                    return [{"text": "制作完成", "box": [592, 183, 166, 50]}, {"text": "触碰空白区域退出", "box": [602, 672, 107, 19]}]
                 if "WsInterior" in name:
                     if not flow["claimed"]:
                         return [
@@ -4136,11 +4259,11 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     raw_flow["started"] = True
                 return True
 
-            def fake_raw_ocr(_ctx, _img, name, _roi):
+            def fake_raw_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "PreBubble_" in name:
                     return [{"text": "生产", "box": [786, 301, 52, 32]}]
                 if "PreBal_" in name:
-                    return [{"text": "490000"}]
+                    return [{"score": 0.99, "text": "490000"}]
                 if "RawWorkersReturn_" in name or "RawWorkers" in name:
                     return [{"text": f"工作名单 {raw_flow['picked']}/7"}]
                 if "RawActReturn_" in name or "RawAfterAct_" in name:
@@ -4215,7 +4338,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     ws_flow["in_qt"] = False
                 return True
 
-            def fake_ws_ocr(_ctx, _img, name, _roi):
+            def fake_ws_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInteriorEditExitChk" in name:
@@ -4323,13 +4446,13 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     low_flow["started"] = True
                 return True
 
-            def fake_low_ocr(_ctx, _img, name, _roi):
+            def fake_low_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "raw_sewing" not in name and "PreBubble_" in name:
                     return [{"text": "详情"}]
                 if "PreBubble_raw_sewing" in name:
                     return [{"text": "生产", "box": [786, 301, 52, 32]}]
                 if "PreBal_" in name:
-                    return [{"text": "490000"}]
+                    return [{"score": 0.99, "text": "490000"}]
                 if "RawWorkersReturn_" in name or "RawWorkers" in name:
                     return [{"text": f"工作名单 {low_flow['picked']}/7"}]
                 if "RawActReturn_" in name or "RawAfterAct_" in name:
@@ -4431,7 +4554,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 ws_flow["modal_open"] = False
             return True
 
-        def fake_ws_ocr(_ctx, _img, name, _roi):
+        def fake_ws_ocr(_ctx, _img, name, _roi, *, include_score=False):
             if "GridCur" in name:
                 return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
             if "WsInterior" in name:
@@ -4488,10 +4611,10 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 raw_flow["modal_open"] = False
             return True
 
-        def fake_raw_ocr(_ctx, _img, name, _roi):
+        def fake_raw_ocr(_ctx, _img, name, _roi, *, include_score=False):
             if "RawPanelClaimChk" in name:
                 return [{"text": "可领取", "box": [220, 290, 70, 24]}]
-            if "RawPanelWhBefore" in name:
+            if "RawPanelWhBefore" in name or "RawPanelWhBack" in name:
                 return [{"text": "原料仓库 240/240"}]
             if "WhOverflow" in name and raw_flow["modal_open"]:
                 return [
@@ -4524,7 +4647,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
         # _dismiss_prison_tooltip_if_present 兜底清理上限弹窗
         tip_taps: list[tuple[str, tuple[int, int]]] = []
 
-        def fake_tip_ocr(_ctx, _img, name, _roi):
+        def fake_tip_ocr(_ctx, _img, name, _roi, *, include_score=False):
             if "WhOverflow" in name:
                 return [
                     {"box": [403, 347, 276, 25], "text": "仓库容量即将达到上限，领"},

@@ -12,7 +12,9 @@ from agent.utils.network_guard import exit_on_network_restart
 from maa_resonance.logic.story_skip import plan_story_skip_step
 
 STORY_TOP_OCR_ROI = [0, 0, 1280, 90]
-STORY_CENTER_OCR_ROI = [300, 220, 680, 340]
+# The wide summary dialog puts the two button captions at x=346 and x=984.
+# Keep both glyphs inside the crop, excluding the persistent preference below.
+STORY_CENTER_OCR_ROI = [246, 220, 816, 365]
 DEFAULT_CHOICE_INDEX = 0
 EXIT_MISS_STREAK_LIMIT = 3
 

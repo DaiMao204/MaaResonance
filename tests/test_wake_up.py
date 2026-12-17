@@ -198,7 +198,7 @@ class WakeUpLogicTest(unittest.TestCase):
                     patch.object(wua, "safe_screencap", return_value=img),
                     patch.object(wua, "is_drawer", return_value=(False, [])),
                     patch.object(wua, "is_lobby", side_effect=[False, True, True]),
-                    patch.object(wua, "ocr_roi", return_value=launcher),
+                    patch.object(wua, "ocr_roi", side_effect=[launcher, [], []]),
                     patch.object(wua, "sleep_with_stop", return_value=True),
                     patch.object(wua, "tap_point") as tap,
                 ):
@@ -220,6 +220,40 @@ class WakeUpLogicTest(unittest.TestCase):
                 ctx.run_action.assert_called_once()
                 tap.assert_not_called()
 
+    def test_resource_download_failure_is_not_a_blind_dismiss_or_relaunch(self):
+        entries = [{"text": text} for text in ("下载失败，是否重试？", "请检查手机存储空间", "取消", "确认")]
+        self.assertTrue(is_game_screen_entries(entries))
+        self.assertEqual(choose_wake_up_action(entries, unknown_streak=5),
+                         {"action": "stop_download_failed", "point": None})
+
+    def test_transparent_or_delayed_login_popup_needs_verified_clear_lobby(self):
+        with offline_agent_import():
+            import agent.wake_up_action as wake
+
+        lobby = [{"text": "整备列车"}, {"text": "59%"}]
+        overlay = lobby + [{"text": "月卡"}, {"text": "点击空白处关闭"}]
+        split = lobby + [{"text": text, "center_x": 480 + i * 50, "center_y": 320}
+                         for i, text in enumerate(("月", "卡", "点击空白", "处关闭"))]
+        for frames, ok, taps in (
+            ([lobby, lobby], True, 0),
+            ([split, lobby, lobby], True, 1),
+            ([lobby + [{"text": "正在连接"}]] * 5, False, 0),
+            ([overlay, lobby, lobby], True, 1),
+            ([lobby, overlay, overlay, lobby, lobby], True, 1),
+            ([overlay] * 6, False, 4),
+        ):
+            with (
+                self.subTest(frames=frames),
+                patch.object(wake, "safe_screencap", return_value=np.zeros((720, 1280, 3), np.uint8)),
+                patch.object(wake, "is_drawer", return_value=(False, [])),
+                patch.object(wake, "is_lobby", return_value=True),
+                patch.object(wake, "ocr_roi", side_effect=frames),
+                patch.object(wake, "sleep_with_stop", return_value=True),
+                patch.object(wake, "tap_point", return_value=True) as tap,
+            ):
+                self.assertEqual(wake.run_wake_up_to_lobby(None, allow_blind_dismiss=False, max_steps=5), ok)
+                self.assertEqual(tap.call_count, taps)
+
     def test_wake_up_action_rotates_dismiss_points_on_consecutive_popups(self) -> None:
         with _real_maa_resource() as Resource:
             if Resource is None:
@@ -238,6 +272,8 @@ class WakeUpLogicTest(unittest.TestCase):
                 return lobby_calls["count"] >= 3
 
             def fake_ocr(_ctx, _img, name: str, _roi):
+                if lobby_calls["count"] >= 3:
+                    return []
                 return [{"text": "每日签到奖励"}, {"text": "触碰空白区域退出"}]
 
             def fake_tap(_ctx, name: str, pt: tuple[int, int]) -> bool:
@@ -311,6 +347,38 @@ class WakeUpLogicTest(unittest.TestCase):
                 ],
             )
 
+    def test_disabled_blind_dismiss_never_uses_unverified_back_fallback(self) -> None:
+        with offline_agent_import():
+            import agent.wake_up_action as wake
+
+        tasks = json.loads((ROOT / "assets/resource/tasks/WakeUp.json").read_text(encoding="utf-8"))
+        cases = tasks["option"]["WakeUpBlindDismissPopups"]["cases"]
+        nodes = next(c["pipeline_override"] for c in cases if c["name"] == "No")
+        ctx = SimpleNamespace(get_node_data=nodes.get, tasker=SimpleNamespace(stopping=False))
+        arg = SimpleNamespace(node_name="WakeUpStart", custom_action_param={})
+        frame = np.full((720, 1280, 3), 30, dtype=np.uint8)
+        with (
+            patch.object(wake, "safe_screencap", return_value=frame),
+            patch.object(wake, "_is_adb_controller", return_value=False),
+            patch.object(wake, "is_drawer", return_value=(False, [])),
+            patch.object(wake, "is_lobby", return_value=False),
+            patch.object(wake, "ocr_roi", return_value=[]) as read,
+            patch.object(wake, "sleep_with_stop", return_value=True),
+            patch.object(wake, "tap_point") as tap,
+            patch.object(wake, "return_to_lobby") as fallback,
+        ):
+            self.assertFalse(wake.WakeUpToLobbyAction().run(ctx, arg).success)
+            self.assertEqual(read.call_count, 4)
+            fallback.assert_not_called()
+            tap.assert_not_called()
+
+        self.assertEqual(
+            choose_wake_up_action([{"text": "正在加载"}], allow_blind_dismiss=False)["action"], "wait"
+        )
+        self.assertEqual(
+            choose_wake_up_action([{"text": "获得物品"}], allow_blind_dismiss=False)["action"], "dismiss_popup"
+        )
+
     def test_wake_up_action_escapes_train_power_subpage_immediately(self) -> None:
         with _real_maa_resource() as Resource:
             if Resource is None:
@@ -378,7 +446,7 @@ class WakeUpLogicTest(unittest.TestCase):
             with (
                 patch.object(wua, "safe_screencap", return_value=img),
                 patch.object(wua, "is_drawer", return_value=(False, [])),
-                patch.object(wua, "is_lobby", return_value=False),
+                patch.object(wua, "is_lobby", side_effect=lambda *args: bool(ret_calls)),
                 patch.object(wua, "ocr_roi", return_value=[{"text": "神秘弹窗广告"}]),
                 patch.object(wua, "tap_point", side_effect=fake_tap),
                 patch.object(wua, "return_to_lobby", side_effect=fake_return_to_lobby),

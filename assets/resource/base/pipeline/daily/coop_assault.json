@@ -374,7 +374,7 @@
             360
         ],
         "action": "Custom",
-        "custom_action": "guarded_click",
+        "custom_action": "coop_assault_start_battle",
         "post_delay": 1200,
         "next": [
             "CoopAssaultLoop"

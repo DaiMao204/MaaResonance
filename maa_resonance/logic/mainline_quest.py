@@ -1,6 +1,7 @@
 """Pure logic helpers for mainline quest tracking, target offset, and city search."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 try:
@@ -172,6 +173,69 @@ def select_best_quest_icon(
             "center": box_center(box),
         }
     return None
+
+
+def select_mainline_chapter(
+    icon_box: tuple[int, int, int, int],
+    entries: list[dict[str, Any]],
+) -> tuple[int, int, int, int] | None:
+    """Accept just the numbered dialogue on the same row as the active quest book."""
+    ix, iy = box_center(icon_box)
+    if not 1130 <= ix <= 1220:
+        return None
+    matches = set()
+    for entry in entries:
+        text = "".join(str(entry.get("text") or "").split())
+        if not re.fullmatch(r"\d{1,2}[-－—]\d{1,2}[\u4e00-\u9fff].*", text):
+            continue
+        if any(w in text for w in ("购买", "消耗", "兑换", "领取")):
+            continue
+        try:
+            if not 0.75 <= float(entry.get("score")) <= 1:
+                continue
+        except (TypeError, ValueError):
+            continue
+        box = _normalize_box(entry.get("box") or [entry.get(k) for k in ("x", "y", "w", "h")])
+        if box is None:
+            continue
+        x, y = box_center(box)
+        if 780 <= x <= 1070 and 260 <= y <= 690 and 12 <= y - iy <= 55:
+            matches.add(box)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def is_agency_menu_without_chapter(entries: list[dict[str, Any]]) -> bool:
+    """The regular 交谈 row replaces the numbered quest after the last local encounter."""
+    expected = {
+        "铁安局": (965, 178),
+        "驱逐任务": (832, 324),
+        "悬赏任务": (833, 408),
+        "案件处理": (835, 492),
+        "赴命奖章兑换": (833, 578),
+        "交谈": (815, 660),
+    }
+    seen = set()
+    for entry in entries:
+        text = "".join(str(entry.get("text") or "").split())
+        box = _normalize_box(entry.get("box") or [entry.get(k) for k in ("x", "y", "w", "h")])
+        if not text or not box:
+            continue
+        x, y = box_center(box)
+        if 720 <= x <= 1210 and 260 <= y <= 705 and re.search(r"\d+[-－—]\d+", text):
+            return False
+        if text in ("取消", "确定", "确认", "返回", "下一步", "跳过", "开始作战"):
+            return False
+        if text not in expected:
+            continue
+        try:
+            if not 0.8 <= float(entry.get("score")) <= 1:
+                continue
+        except (ValueError, TypeError):
+            continue
+        px, py = expected[text]
+        if abs(x - px) <= 50 and abs(y - py) <= 24:
+            seen.add(text)
+    return seen == expected.keys()
 
 
 def select_lobby_quest_button(

@@ -19,7 +19,7 @@ PIPELINE_PATH = (
 
 
 CITY_ORDER = [
-    {"city": "7号自由港", "template": "qhzyg.png", "aliases": ["7号自由港"]},
+    {"city": "7号自由港", "template": "qhzyg.png", "aliases": ["7号自由港", "七号自由港"]},
     {"city": "武林源", "aliases": ["武林源"]},
     {
         "city": "阿妮塔战备工厂",
@@ -57,6 +57,9 @@ CITY_ORDER = [
     },
     {"city": "栖羽站", "template": "xyz.png", "aliases": ["栖羽站"]},
     {"city": "岚心城", "template": "lxc.png", "aliases": ["岚心城"]},
+    {"city": "黑月游乐城", "aliases": ["黑月游乐城"]},
+    {"city": "维蒂林场", "aliases": ["维蒂林场"]},
+    {"city": "塔图站", "aliases": ["塔图站"]},
 ]
 
 ROUTE_MAP_TEXTS = ["路线图", "前往目的地", "当前站点", "当前城市", "图示", "导航至", "主线任务车站"]
@@ -110,6 +113,7 @@ def node(
     *,
     next_node: str | list[str] | None = None,
     on_error: str | list[str] | None = None,
+    read_only: bool = False,
     post_delay: int | None = None,
     timeout: int | None = None,
 ) -> dict[str, Any]:
@@ -117,6 +121,9 @@ def node(
         "recognition": recognition,
         "action": action_node,
     }
+    # No UI transition to settle when only consuming the recognition result.
+    if read_only:
+        result.update(pre_delay=0, post_delay=0)
     if post_delay is not None:
         result["post_delay"] = post_delay
     if timeout is not None:
@@ -140,6 +147,7 @@ def generate_pipeline() -> dict[str, Any]:
     pipeline["AccountProfileCityUnlockMapReady"] = node(
         reco("OCR", {"expected": [*ROUTE_MAP_TEXTS, *[item["city"] for item in CITY_ORDER]]}),
         action("DoNothing"),
+        read_only=True,
         next_node="AccountProfileCityUnlockZoomOut001",
     )
     pipeline["AccountProfileCityUnlockZoomOut001"] = node(
@@ -191,6 +199,7 @@ def generate_pipeline() -> dict[str, Any]:
         pipeline[f"{prefix}ExistingPanelTitle"] = node(
             reco("OCR", {"expected": item["aliases"], "roi": [690, 80, 560, 95]}),
             action("DoNothing"),
+            read_only=True,
             next_node=f"{prefix}PanelOcr",
             on_error=f"{prefix}PanelUnknown",
             timeout=1200,
@@ -220,6 +229,8 @@ def generate_pipeline() -> dict[str, Any]:
             on_error=f"{prefix}Unknown",
             timeout=1200,
         )
+        # Unlike ExistingPanelTitle, this fallback follows a new click, not a
+        # panel that MoveToCity has already waited for and inspected.
         pipeline[f"{prefix}PanelTitle"] = node(
             reco("OCR", {"expected": item["aliases"], "roi": [690, 80, 560, 95]}),
             action("DoNothing"),
@@ -230,12 +241,14 @@ def generate_pipeline() -> dict[str, Any]:
         pipeline[f"{prefix}PanelOcr"] = node(
             reco("OCR", {"expected": PANEL_TEXTS, "roi": [680, 80, 580, 620]}),
             custom_action("profile_city_unlock_probe", record_param),
+            read_only=True,
             next_node=f"{prefix}CloseDetail",
             on_error=f"{prefix}PanelUnknown",
         )
         pipeline[f"{prefix}PanelUnknown"] = node(
             reco("DirectHit"),
             custom_action("profile_city_unlock_probe", record_param),
+            read_only=True,
             next_node=f"{prefix}CloseDetail",
         )
         pipeline[f"{prefix}CloseDetail"] = node(
@@ -247,12 +260,14 @@ def generate_pipeline() -> dict[str, Any]:
         pipeline[f"{prefix}Unknown"] = node(
             reco("DirectHit"),
             custom_action("profile_city_unlock_probe", record_param),
+            read_only=True,
             next_node=next_move,
         )
 
     pipeline["AccountProfileCityUnlockComplete"] = node(
         reco("DirectHit"),
         custom_action("profile_city_unlock_complete"),
+        read_only=True,
         next_node="AccountProfileCityUnlockReturnHome",
     )
     pipeline["AccountProfileCityUnlockReturnHome"] = node(
@@ -272,12 +287,14 @@ def generate_pipeline() -> dict[str, Any]:
     pipeline["AccountProfileCityUnlockMainMapReady"] = node(
         reco("TemplateMatch", {"template": "main_map.png", "threshold": 0.88}),
         action("DoNothing"),
+        read_only=True,
         next_node="AccountProfileCityUnlockDone",
         on_error="AccountProfileCityUnlockDone",
     )
     pipeline["AccountProfileCityUnlockDone"] = node(
         reco("DirectHit"),
         action("DoNothing"),
+        read_only=True,
     )
     return pipeline
 
@@ -287,6 +304,7 @@ def main() -> None:
     PIPELINE_PATH.write_text(
         json.dumps(pipeline, ensure_ascii=False, indent=4) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     print(f"wrote {PIPELINE_PATH} ({len(pipeline)} nodes)")
 

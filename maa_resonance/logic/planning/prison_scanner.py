@@ -7,12 +7,13 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from maa_resonance.logic.planning.account_snapshot import PrisonOrder
 from maa_resonance.logic.planning.catalogs import load_prison_strategy_catalog
+from maa_resonance.logic.planning.ocr_amounts import entry_score
 from maa_resonance.logic.planning.prison_executor import PrisonExecutionPlan, PrisonRunReceipt
 from maa_resonance.logic.planning.prison_planner import PrisonPlanReport
 
 # 1280x720 整顿中心及相关页面关键坐标与宽容 OCR 区域（依据 LV2 / LV7 真机换算）
 PRISON_TOP_BAR_ROI: tuple[int, int, int, int] = (0, 0, 1280, 96)
-PRISON_OVERVIEW_GRID_ROI: tuple[int, int, int, int] = (0, 88, 1280, 565)
+PRISON_OVERVIEW_GRID_ROI: tuple[int, int, int, int] = (0, 88, 1280, 632)
 PRISON_BOTTOM_DOCK_ROI: tuple[int, int, int, int] = (0, 555, 760, 150)
 PRISON_BREAKOUT_MODAL_ROI: tuple[int, int, int, int] = (270, 12, 740, 190)
 
@@ -238,9 +239,10 @@ def _merge_horizontal_adjacent(
     *,
     max_gap_x: int = 34,
     max_row_diff: Optional[float] = None,
+    separate_prices: bool = False,
 ) -> list[dict[str, Any]]:
     """合并同一行相近的 OCR 拆字片段（如 'LV' + '7'、'整顿中心等级' + 'LV11'）。"""
-    items: list[tuple[int, int, int, int, str]] = []
+    items: list[tuple[int, int, int, int, str, float]] = []
     for entry in entries:
         if not isinstance(entry, Mapping):
             continue
@@ -250,11 +252,14 @@ def _merge_horizontal_adjacent(
         box = _entry_box(entry)
         if box is None:
             continue
-        items.append((*box, text))
+        items.append((*box, text, entry_score(entry) if separate_prices else 0.0))
 
     items.sort(key=lambda item: (round(item[1] / 18.0), item[0]))
     merged: list[dict[str, Any]] = []
-    for x, y, w, h, text in items:
+    for x, y, w, h, text, score in items:
+        item = {"text": text, "box": [x, y, w, h]}
+        if separate_prices:
+            item["score"] = score
         if merged:
             prev = merged[-1]
             px, py, pw, ph = prev["box"]
@@ -262,9 +267,13 @@ def _merge_horizontal_adjacent(
             same_row = abs((y + h / 2.0) - (py + ph / 2.0)) <= row_limit
             gap_x = x - (px + pw)
             if same_row and -8 <= gap_x <= max_gap_x:
+                # 两个紧贴的价格框各有斜线，合并后中间的余额与下一栏的价格无法区分。
+                if separate_prices and "/" in prev["text"] and "/" in text:
+                    merged.append(item)
+                    continue
                 # 防止「医务室LV1」与紧邻纯数字噪点「0」拼成「LV10」
                 if re.search(r"(?:LV|Lv|lv)\.?\s*\d+$", prev["text"]) and text.isdigit():
-                    merged.append({"text": text, "box": [x, y, w, h]})
+                    merged.append(item)
                     continue
                 nx = min(px, x)
                 ny = min(py, y)
@@ -272,8 +281,10 @@ def _merge_horizontal_adjacent(
                 ny2 = max(py + ph, y + h)
                 prev["text"] = f"{prev['text']}{text}"
                 prev["box"] = [nx, ny, nx2 - nx, ny2 - ny]
+                if separate_prices:
+                    prev["score"] = min(prev["score"], score)
                 continue
-        merged.append({"text": text, "box": [x, y, w, h]})
+        merged.append(item)
     return merged
 
 
@@ -369,6 +380,11 @@ def is_prison_overview_entries(
         return True
     dock_hits = sum(1 for kw in PRISON_DOCK_KEYWORDS if kw in dock_text)
     top_upper = top_text.upper()
+    # 平移后的白色底栏有时仅有一个可读按钮。仅当完整等级和三个数值栏均可核实时允许降级。
+    if dock_hits and any(k in dock_text for k in PRISON_EXCLUSIVE_DOCK_KEYWORDS):
+        hud = parse_prison_top_bar(top_entries)
+        if all(key in hud for key in ("level", "exp_next", "prisoners_capacity", "power_max")):
+            return True
     return (
         "LV" in top_upper
         and ("事项" in top_upper or "电力" in top_upper or "整顿" in top_upper)
@@ -444,6 +460,8 @@ def is_orders_screen_entries(entries: Sequence[Mapping[str, Any]]) -> bool:
     if "黑月服装订单" in joined or ("运输订单" in joined and "每周订单" in joined):
         return True
     upper = joined.upper()
+    if "需求物资" in joined and "删除订单" in joined and any(k in joined for k in ("物资不足", "交付订单", "记录订单")):
+        return True
     return "COLUMBA" in upper and any(kw in joined for kw in ("帮助", "订单", "交付", "删除"))
 
 
@@ -491,15 +509,17 @@ def parse_prison_top_bar(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]
         if frac is None:
             continue
         cur, cap = frac
-        if ("电力" in text or cap >= 1000) and "power_max" not in result:
-            result["power_used"] = cur
-            result["power_max"] = cap
-        elif ("囚犯" in text or (cx >= 580 and cap <= 300)) and "prisoners_capacity" not in result:
-            result["prisoners_current"] = cur
-            result["prisoners_capacity"] = cap
-        elif (cx < 580 or "经验" in text) and "exp_next" not in result and cap > 0:
-            result["exp"] = cur
-            result["exp_next"] = cap
+        # 高等级的经验上限同样超过 1000，不可按分母大小当作电力。
+        if "电力" in text or (cx >= 980 and cap >= 1000):
+            fields = ("power_used", "power_max")
+        elif "囚犯" in text or (cx >= 580 and cap <= 300):
+            fields = ("prisoners_current", "prisoners_capacity")
+        elif "经验" in text or (cx < 580 and cap > 0):
+            fields = ("exp", "exp_next")
+        else:
+            continue
+        if fields[0] not in result:
+            result[fields[0]], result[fields[1]] = cur, cap
 
     return result
 
@@ -568,6 +588,9 @@ def parse_prison_grid_buildings(
             matched_bid = "dormitory"
         elif workshop_match:
             matched_bid = "production_workshop"
+        elif re.fullmatch(r"造纤维(?:原料)?车间\s*LV\.?\s*(?:10|[1-9])", text, re.I):
+            # 总览右下翼可能切掉「人」字。仅完整后缀与有效等级并存时补认。
+            matched_bid = "raw_synthetic"
         else:
             for kw, bid in keyword_pairs:
                 if kw in text:
@@ -688,7 +711,10 @@ def parse_warehouse_screen(
 ) -> dict[str, Any]:
     """只读解析整顿中心「仓库」页面中的两仓库存占用、铁盟币、桦石与工票。"""
     result: dict[str, Any] = {}
-    clean_top_entries = _filter_top_bar_icon_noise(top_entries)
+    clean_top_entries = [
+        entry for entry in _filter_top_bar_icon_noise(top_entries)
+        if entry_score(entry) >= 0.80
+    ]
     all_entries = _merge_horizontal_adjacent(list(clean_top_entries) + list(body_entries))
 
     def _nearest_fraction_for(keyword: str) -> Optional[tuple[int, int]]:
@@ -941,7 +967,7 @@ def parse_drawer_wallet(drawer_entries: Sequence[Mapping[str, Any]]) -> dict[str
                 continue
         elif not (185 <= cy <= 240):
             continue
-        if not (145 <= cx <= 560):
+        if not (145 <= cx <= 560) or entry_score(entry) < 0.5:
             continue
         text = _clean_text(entry.get("text"))
         upper = text.upper()
@@ -950,16 +976,14 @@ def parse_drawer_wallet(drawer_entries: Sequence[Mapping[str, Any]]) -> dict[str
         val = parse_cn_number(text)
         if val is None:
             continue
-        if cx < 350:
+        if cx < 315:
             coin_candidates.append((cx, val))
-        else:
+        elif cx >= 390:
             huashi_candidates.append((cx, val))
 
-    if coin_candidates:
-        coin_candidates.sort(key=lambda item: (-item[1], item[0]))
+    if len({value for _, value in coin_candidates}) == 1:
         result["coins"] = coin_candidates[0][1]
-    if huashi_candidates:
-        huashi_candidates.sort(key=lambda item: item[0])
+    if len({value for _, value in huashi_candidates}) == 1:
         result["huashi"] = huashi_candidates[0][1]
     return result
 
@@ -993,7 +1017,7 @@ def _short_building_step(rec: Any) -> str:
         if rec.priority == "warning":
             return f"{short_name}(勿增)"
         if rec.priority == "high":
-            return f"{short_name}(补开)"
+            return f"{short_name}(核实数量)"
     if rec.building_id in ("confinement_room", "infirmary") and rec.priority == "blocker":
         return f"{short_name}(建LV1)"
     lv_match = re.search(r"LV(\d+)(?:[^→\d]*→[^L\d]*(?:先冲\s*)?(?:LV)?(\d+))?", action)
@@ -1013,7 +1037,7 @@ def _ladder_short_tag(prison_report: PrisonPlanReport) -> str:
     if dorm_n > cap_n or ws_n > cap_n:
         return f"超上限{cap_n}勿增"
     if dorm_n < cap_n or ws_n < cap_n:
-        return f"未满上限{cap_n}可补开"
+        return f"识别数低于上限{cap_n}，核实后再补开"
     if next_lv is not None:
         return f"LV{next_lv}开下套"
     return "已满6套"
@@ -1068,7 +1092,7 @@ def format_mxu_plain_summary(
         (
             f"资产：可用 {_short_coin_str(prison_report.spendable_coins)}币"
             f"（底线{_short_coin_str(prison_report.reserve_coins)}）| "
-            f"{prison_report.huashi_total:,}桦石 | {prison_report.work_tickets:,}工票"
+            f"{prison_report.huashi_total:,}桦石 | 工票{prison_report.work_ticket_label}"
         ),
     ]
 
@@ -1083,8 +1107,17 @@ def format_mxu_plain_summary(
         ods = prison_report.order_decisions
         n_del = sum(1 for o in ods if o.action == "deliver")
         n_prod = sum(1 for o in ods if o.action == "produce_then_deliver")
-        n_free = sum(1 for o in ods if o.action in ("delete_free", "skip_weekly", "skip_profit_phase"))
-        do_parts.append(f"黑月直交{n_del}/排产{n_prod}/免费删{n_free}")
+        n_free = sum(1 for o in ods if o.action == "delete_free")
+        do_parts.append(f"黑月建议直交{n_del}/排产{n_prod}/免费删{n_free}")
+        for action, count in (("deliver", n_del), ("produce_then_deliver", n_prod), ("delete_free", n_free)):
+            note = prison_report.order_scope_note(action)
+            if count and note and note not in do_parts:
+                do_parts.append(note)
+    if run_receipt is not None:
+        unresolved = [o.target for o in run_receipt.skipped
+                      if o.action_type == "order_deliver" and o.target.startswith("槽位#")]
+        if unresolved:
+            do_parts.append(f"{'、'.join(unresolved)}库存未核实")
 
     if execution_plan is not None:
         prod_targets = [s.target for s in execution_plan.do_actions if s.allowed and s.action_type == "produce_good"][:3]
@@ -1092,6 +1125,8 @@ def format_mxu_plain_summary(
         prod_targets = _fallback_produce_targets(prison_report)
     if prod_targets:
         do_parts.append(f"轮换造 {'/'.join(prod_targets)}")
+    elif prison_report.module_disabled("ws_start_prod"):
+        do_parts.append("本次未启用排产")
     elif not do_parts:
         do_parts.append("按高效白名单轮换排产")
     lines.append(f"做什么：{'；'.join(do_parts)}")
@@ -1101,19 +1136,27 @@ def format_mxu_plain_summary(
     buy_parts: list[str] = []
     if execution_plan is not None:
         allowed_buys = [s for s in execution_plan.buy_actions if s.allowed]
-        if any(s.action_type == "warehouse_coin_expand" for s in allowed_buys):
+        warehouse = next((s for s in execution_plan.buy_actions if s.action_type == "warehouse_coin_expand"), None)
+        if warehouse and warehouse.allowed:
             buy_parts.append("仓库仅点铁盟币扩容")
-        else:
-            buy_parts.append("资金触底暂缓扩仓")
+        elif warehouse and warehouse.blocked_reason:
+            buy_parts.append(warehouse.blocked_reason.rstrip("。"))
         ticket_buys = [s.target for s in allowed_buys if s.action_type == "exchange_ticket_buy"]
         if ticket_buys:
             buy_parts.append(f"工票兑{'/'.join(ticket_buys[:2])}")
+        elif any(s.target == "研发配方" and "没有可兑换" in s.blocked_reason for s in execution_plan.buy_actions):
+            buy_parts.append("本页无可兑配方，保留工票")
         else:
-            buy_parts.append("工票留换配方/拉普拉斯/胶卷")
+            buy_parts.append("保留工票")
         if any(s.action_type == "purchase_convert" for s in allowed_buys):
             buy_parts.append("采购安全转换")
     else:
-        buy_parts.append("仓库仅点铁盟币扩容")
+        if prison_report.warehouses_exhausted:
+            buy_parts.append("两仓本次可购买容量均为 0")
+        elif prison_report.module_disabled("warehouse_coin_expand"):
+            buy_parts.append("本次未启用铁盟币扩容")
+        else:
+            buy_parts.append("仓库仅点铁盟币扩容")
         buy_parts.append("工票留换配方/拉普拉斯/胶卷")
     lines.append(f"买什么：{'；'.join(buy_parts)}（{guard_note}）")
 
@@ -1121,9 +1164,13 @@ def format_mxu_plain_summary(
         stages_short = " → ".join(f"{s.stage_name}×{s.runs}" for s in growth_report.stage_allocations[:4])
         lines.append(f"{growth_report.weekday_name}体力：{stages_short}（+{growth_report.expected_total_prisoners}囚犯）")
 
+    if run_receipt is not None and run_receipt.entry_coins_delta:
+        lines.append(f"入场至自动操作前铁盟币变化 {run_receipt.entry_coins_delta:+,}，原因未核实，单独记录。")
+    if run_receipt is not None and run_receipt.interrupted_reason:
+        lines.append(f"流程中断：{run_receipt.interrupted_reason}")
     if run_receipt is not None and run_receipt.mode == "execute_safe_auto":
-        spent_coins = "未核实" if run_receipt.coins_before is None or run_receipt.coins_after is None else _short_coin_str(max(0, run_receipt.coins_before - run_receipt.coins_after))
-        spent_tickets = "未核实" if run_receipt.tickets_before is None or run_receipt.tickets_after is None else f"{max(0, run_receipt.tickets_before - run_receipt.tickets_after):,}"
+        spent_coins = "未核实" if run_receipt.coins_before is None or run_receipt.coins_after is None else f"{max(0, run_receipt.coins_before - run_receipt.coins_after):,}"
+        spent_tickets = "未核实" if run_receipt.tickets_before is None or run_receipt.tickets_after is None else f"{max(0, run_receipt.tickets_before - run_receipt.tickets_after):,}（账本）"
         spent_huashi = "未复测" if run_receipt.huashi_before is None or run_receipt.huashi_after is None else f"{max(0, run_receipt.huashi_before - run_receipt.huashi_after):,}"
         lines.append(
             f"本次执行：完成 {len(run_receipt.executed)} 项 / 跳过 {len(run_receipt.skipped)} 项 / "

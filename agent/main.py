@@ -37,6 +37,7 @@ import story_skip_action
 import team_formation_action
 from agent import wake_up_action
 from agent.utils.error_screenshots import maintain_error_screenshots
+from agent.utils.parent_guard import watch_parent
 from maa_resonance.logic import profile_parser
 
 
@@ -51,10 +52,6 @@ def print_runtime_diagnostics():
 def main():
     log_dir = os.environ.get("MAA_RESONANCE_LOG_DIR", "./debug")
     Tasker.set_log_dir(log_dir)
-    debug_enabled = os.environ.get("MAA_RESONANCE_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
-    if debug_enabled:
-        Tasker.set_debug_mode(True)
-    Tasker.set_reco_image_cache_limit(64)
 
     if len(sys.argv) < 2:
         print("Usage: python main.py <socket_id>")
@@ -77,4 +74,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with watch_parent():
+        main()

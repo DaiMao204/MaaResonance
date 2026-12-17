@@ -38,6 +38,53 @@ class MarketRefreshRuntimeTest(unittest.TestCase):
         self.log = stack.enter_context(patch.object(trade, "_append_user_log"))
         stack.enter_context(patch.object(trade, "_json_payload"))
 
+    def test_stale_market_never_waits_or_overwrites_a_working_route(self):
+        self.auto.return_value = self.plan("甲", "乙", source="cache")
+        previous = self.state["result"]
+        for step in range(3):
+            self.now.return_value = 1800 + 60 * step
+            self.assertTrue(trade._manual_two_city_refresh_market_before_buy(self.state, "甲"))
+            self.assertIs(self.state["result"], previous)
+            self.assertFalse(self.state.get("market_replan_failed"))
+        self.assertEqual(self.auto.call_count, 3)
+        path = Path(__file__).resolve().parents[1] / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json"
+        nodes = json.loads(path.read_text(encoding="utf8"))
+        prefix = "ManualTwoCityBusiness"
+        fail = nodes[prefix + "BuyPageReady"]["on_error"]
+        wait = prefix + "MarketWait"
+        self.assertNotIn(wait, fail)
+        self.assertNotIn(wait, nodes)
+
+    def test_unavailable_feed_keeps_existing_leg_in_manual_and_auto(self):
+        for auto in (True, False):
+            with self.subTest(auto=auto):
+                self.state["auto_route_enabled"] = auto
+                self.state.pop("market_retry_after", None)
+                fetch = self.auto if auto else self.manual
+                fetch.side_effect = trade.TradeMarketUnavailable("offline")
+                self.assertTrue(trade._manual_two_city_refresh_market_before_buy(self.state, "甲"))
+                self.assertEqual(trade._manual_two_city_active_leg()["sell_city"], "乙")
+                fetch.assert_called_once()
+                self.save.assert_not_called()
+
+    def test_empty_route_from_expired_feed_is_not_a_new_profit_verdict(self):
+        from maa_resonance.logic import manual_trade, planner
+
+        empty = planner.MarketData(buy_goods={}, sell_prices={}, tired={}, refresh_time=1200, interval=600)
+        for plan, params in (
+            (manual_trade.calculate_auto_two_city_trade, dict(departure_city="海角城")),
+            (manual_trade.calculate_manual_two_city_trade, dict(start_city="海角城", target_city="汇流塔")),
+        ):
+            with self.subTest(plan=plan.__name__), patch.object(manual_trade, "load_trade_market_data", return_value=empty), \
+                    patch.object(manual_trade, "plan_two_city_routes", return_value=[]):
+                self.now.return_value = 1800
+                with self.assertRaises(trade.TradeMarketUnavailable):
+                    plan(**params, require_uid=True, allow_default_account=True)
+                self.now.return_value = 1799
+                with self.assertRaises(RuntimeError) as failure:
+                    plan(**params, require_uid=True, allow_default_account=True)
+                self.assertNotIsInstance(failure.exception, trade.TradeMarketUnavailable)
+
     def test_expiry_boundary_and_stale_cache_retry(self):
         self.now.return_value = 1799
         self.assertTrue(trade._manual_two_city_refresh_market_before_buy(self.state, "甲"))
@@ -46,7 +93,7 @@ class MarketRefreshRuntimeTest(unittest.TestCase):
         self.auto.return_value = self.plan("甲", "丙", source="cache")
         self.assertTrue(trade._manual_two_city_refresh_market_before_buy(self.state, "甲"))
         self.assertEqual(self.auto.call_args.kwargs["departure_city"], "甲")
-        self.assertEqual(trade._manual_two_city_active_leg()["sell_city"], "丙")
+        self.assertEqual(trade._manual_two_city_active_leg()["sell_city"], "乙")
         self.now.return_value = 1859
         self.assertTrue(trade._manual_two_city_refresh_market_before_buy(self.state, "甲"))
         self.auto.assert_called_once()
@@ -89,6 +136,45 @@ class MarketRefreshRuntimeTest(unittest.TestCase):
             self.assertTrue(trade.ManualTwoCityBusinessDoneAction().run(None, None))
         self.auto.assert_not_called()
         self.manual.assert_not_called()
+
+    def test_reverse_start_keeps_city_budgets_and_requires_both_sales(self):
+        for auto in (False, True):
+            with self.subTest(auto=auto):
+                self.state.clear()
+                self.state.update(trade._manual_two_city_defaults(), result=self.plan("甲", "乙"),
+                                  auto_route_enabled=auto, run_mode="one_round", current_city="乙",
+                                  task_entry=trade.AUTO_TWO_CITY_TASK_ENTRY if auto else trade.MANUAL_TWO_CITY_TASK_ENTRY)
+                transfer = trade.ManualTwoCityBusinessInitialTransferNeededAction()
+                with patch.object(trade, "_ocr_texts", return_value=["乙"]):
+                    self.assertFalse(transfer.run(None, None))
+                self.assertEqual(self.state["active_leg_index"], 1)
+                self.assertEqual(trade._manual_two_city_buy_bargain_percent({}), 0)
+                self.state.update(trade_phase="sell", current_city="甲")
+                after_sell = trade.ManualTwoCityBusinessAfterSellAction()
+                self.assertTrue(after_sell.run(None, None))
+                self.assertEqual(self.state["completed_rounds"], 0)
+                self.assertEqual(self.state["active_leg_index"], 0)
+                # A market tick at the other endpoint must not change the return destination.
+                self.manual.return_value = self.plan("甲", "乙", stamp=1800)
+                self.assertTrue(trade._manual_two_city_refresh_market_before_buy(self.state, "甲"))
+                self.auto.assert_not_called()
+                self.assertEqual(trade._manual_two_city_active_leg()["sell_city"], "乙")
+                self.assertEqual(trade._manual_two_city_buy_bargain_percent({}), 20)
+                self.assertEqual(self.manual.call_args.kwargs["start_book"], 2)
+                self.state.update(trade_phase="sell", current_city="乙")
+                self.assertFalse(after_sell.run(None, None))
+                self.assertTrue(trade.ManualTwoCityBusinessDoneAction().run(None, None))
+
+    def test_continuous_reverse_start_counts_only_a_full_round(self):
+        self.state.update(current_city="乙", round_legs_completed=0, active_leg_index=1)
+        self.auto.return_value = self.plan("乙", "丙", stamp=1800)
+        after_sell = trade.ManualTwoCityBusinessAfterSellAction()
+        for city, rounds in (("甲", 0), ("乙", 1), ("丙", 1)):
+            self.state.update(trade_phase="sell", current_city=city)
+            self.assertTrue(after_sell.run(None, None))
+            self.assertEqual(self.state["completed_rounds"], rounds)
+            self.assertEqual(self.auto.call_count, rounds)
+        self.assertEqual(self.auto.call_args.kwargs["departure_city"], "乙")
 
     def test_default_round_starts_new_route_at_last_sale_city(self):
         self.state.update(active_leg_index=1, current_city="甲")

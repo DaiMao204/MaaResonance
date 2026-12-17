@@ -122,10 +122,10 @@ class IslandSnapshot(BaseModel):
     trash_station_level: int = 1
     stability_current: int = 0
     stability_max: int = 200
-    active_monsters: int = 0
+    active_monsters: Optional[int] = None
     visitors_current: int = 0
     visitors_capacity: int = 0
-    total_visitors: int = 0
+    total_visitors: int | None = None
     operating_days: int = 0
     facilities_count: int = 0
     decorations_count: int = 0
@@ -141,7 +141,7 @@ class IslandSnapshot(BaseModel):
     tax_rate_pct: float = 5.0
     invested_total: int = 0
     invest_remaining: int = 0
-    pending_revenue_coins: int = 0
+    pending_revenue_coins: Optional[int] = None
     today_revenue_coins: int = 0
     material_tickets: int = 0
     shell_coins: int = 0

@@ -854,6 +854,24 @@
                         "AccountProfileCityUnlockProbe017Unknown": {
                             "next": "AccountProfileCityUnlockProbe018MissingGate"
                         },
+                        "AccountProfileCityUnlockProbe018CloseDetail": {
+                            "next": "AccountProfileCityUnlockProbe019MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe018Unknown": {
+                            "next": "AccountProfileCityUnlockProbe019MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe019CloseDetail": {
+                            "next": "AccountProfileCityUnlockProbe020MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe019Unknown": {
+                            "next": "AccountProfileCityUnlockProbe020MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe020CloseDetail": {
+                            "next": "AccountProfileCityUnlockProbe021MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe020Unknown": {
+                            "next": "AccountProfileCityUnlockProbe021MissingGate"
+                        },
                         "AccountProfileCityUnlockProbe001MoveToCity": {
                             "action": {
                                 "type": "Custom",
@@ -1085,6 +1103,42 @@
                                     "custom_action": "profile_city_unlock_should_probe",
                                     "custom_action_param": {
                                         "city": "岚心城",
+                                        "probe_mode": "unavailable_missing"
+                                    }
+                                }
+                            }
+                        },
+                        "AccountProfileCityUnlockProbe019MissingGate": {
+                            "action": {
+                                "type": "Custom",
+                                "param": {
+                                    "custom_action": "profile_city_unlock_should_probe",
+                                    "custom_action_param": {
+                                        "city": "黑月游乐城",
+                                        "probe_mode": "unavailable_missing"
+                                    }
+                                }
+                            }
+                        },
+                        "AccountProfileCityUnlockProbe020MissingGate": {
+                            "action": {
+                                "type": "Custom",
+                                "param": {
+                                    "custom_action": "profile_city_unlock_should_probe",
+                                    "custom_action_param": {
+                                        "city": "维蒂林场",
+                                        "probe_mode": "unavailable_missing"
+                                    }
+                                }
+                            }
+                        },
+                        "AccountProfileCityUnlockProbe021MissingGate": {
+                            "action": {
+                                "type": "Custom",
+                                "param": {
+                                    "custom_action": "profile_city_unlock_should_probe",
+                                    "custom_action_param": {
+                                        "city": "塔图站",
                                         "probe_mode": "unavailable_missing"
                                     }
                                 }

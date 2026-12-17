@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,9 @@ import re
 from typing import Any
 
 import numpy as np
+
+from maa_resonance.logic.consumption_ocr import trusted_entry
+from maa_resonance.logic.numeric_ocr import parse_fraction
 
 # ---------------------------------------------------------------------------
 # Default conservative user configuration
@@ -40,6 +44,8 @@ EXCHANGE_LIST_ROI: tuple[int, int, int, int] = (580, 145, 695, 560)
 EXCHANGE_SCROLL_DOWN_SWIPE: tuple[int, int, int, int] = (900, 560, 900, 320)
 
 SHOP_POPUP_ROI: tuple[int, int, int, int] = (280, 160, 740, 430)
+# Keep the slider and +/- buttons out of the single-line read.
+CHAMBER_QUANTITY_ROI: tuple[int, int, int, int] = (600, 353, 80, 21)
 SHOP_POPUP_CANCEL_FALLBACK: tuple[int, int] = (349, 534)
 SHOP_POPUP_CONFIRM_FALLBACK: tuple[int, int] = (983, 534)
 SHOP_POPUP_MIN_FALLBACK: tuple[int, int] = (386, 377)
@@ -137,6 +143,10 @@ def normalize_shop_item_name(text: Any) -> str:
         .replace("'", "")
     )
     cleaned = re.sub(r"[×xX]\d+$", "", cleaned)
+    # The Fuming shelf OCR can alternate between 一 and a hyphen on this
+    # item. Keep the same identity for purchase deduplication and receipts.
+    if cleaned == "-般武装改造凭证":
+        return "一般武装改造凭证"
     return cleaned
 
 
@@ -260,6 +270,7 @@ def compute_rule_remaining_quota(
     *,
     remaining: int | None,
     limit_total: int | None = None,
+    confirmed: int = 0,
 ) -> int | None:
     """Compute remaining buyable quantity under ``rule.max_buy``."""
     if rule.max_buy is None:
@@ -267,8 +278,10 @@ def compute_rule_remaining_quota(
     cap = max(0, int(rule.max_buy))
     if limit_total is not None and limit_total > 0 and remaining is not None:
         rem = max(0, int(remaining))
-        already_bought = max(0, int(limit_total) - rem)
+        # Shelf and receipts describe the same purchases. Do not add them.
+        already_bought = max(confirmed, int(limit_total) - rem)
         return min(rem, max(0, cap - already_bought))
+    cap = max(0, cap - confirmed)
     if remaining is not None:
         return min(max(0, int(remaining)), cap)
     return cap
@@ -394,21 +407,22 @@ def parse_reserve_amount(raw_value: Any, default: int = 0) -> int:
 
 def parse_compact_number(text: Any) -> int | None:
     """Parse integers or compact suffixes like '30.3k', '33.6m', '1.5w', '50万'."""
-    cleaned = _clean(text).translate(_DIGIT_CONFUSIONS).replace(",", "")
-    if not cleaned:
+    raw = str(text if text is not None else "").strip()
+    if not re.search(r"\d", raw):
         return None
-    m = re.search(r"(\d+(?:\.\d+)?)\s*([kKmMwW万]?)", cleaned)
+    cleaned = raw.translate(_DIGIT_CONFUSIONS).replace("，", ",")
+    # Require the complete field, including any grouped thousands and units.
+    # A partial match on "5，000" or "5 000" would authorize a price of 5.
+    m = re.fullmatch(r"(\d{1,3}(?:,\d{3})+|\d{1,3}(?:\s+\d{3})+|\d+)(?:(\.\d+)?\s*([kKmMwW万]))?", cleaned)
     if not m:
         return None
-    val = float(m.group(1))
-    unit = m.group(2).lower()
-    if unit == "k":
-        return int(round(val * 1000))
-    if unit == "m":
-        return int(round(val * 1000000))
-    if unit in ("w", "万"):
-        return int(round(val * 10000))
-    return int(round(val))
+    number, fraction, unit = m.groups("")
+    digits = re.sub(r"[,\s]", "", number)
+    if len(digits) + len(fraction) > 20:
+        return None
+    scale = {"": 1, "k": 1000, "m": 1000000, "w": 10000, "万": 10000}[unit.lower()]
+    value = Decimal(digits + fraction) * scale
+    return int(value) if value == value.to_integral_value() else None
 
 
 def parse_exchange_cost_pair(text: Any) -> tuple[int, int] | None:
@@ -419,31 +433,38 @@ def parse_exchange_cost_pair(text: Any) -> tuple[int, int] | None:
 
 def parse_exchange_cost_pairs(text: Any) -> list[tuple[int, int]]:
     """Parse one or more 'balance/cost' pairs from an exchange cost OCR string."""
-    raw = re.sub(
-        r"(?<=\d),(?=\d)",
-        "",
-        str(text or "").strip().translate(_DIGIT_CONFUSIONS),
-    )
-    if not raw:
-        return []
-    out: list[tuple[int, int]] = []
-    for m in re.finditer(r"(\d+(?:\.\d+)?\s*[kKmMwW万]?)\s*/\s*(\d+(?:\.\d+)?\s*[kKmMwW万]?)", raw):
-        bal = parse_compact_number(m.group(1))
-        cost = parse_compact_number(m.group(2))
-        if bal is not None and cost is not None and cost > 0:
-            out.append((bal, cost))
+    return [(balance, cost) for balance, cost, _ in _exchange_cost_fields(text)]
+
+
+def _exchange_cost_fields(text: Any) -> list[tuple[int, int, str]]:
+    """Preserve the balance label. 95.3k is not an exact count of 95,300."""
+    raw = re.sub(r"\s*/\s*", "/", str(text or "").strip())
+    # In a merged multi-currency box, whitespace is the pair boundary. If
+    # there are extra fragments, the split is ambiguous: reject the whole row.
+    fields = raw.split() if raw.count("/") > 1 else [raw]
+    out: list[tuple[int, int, str]] = []
+    for field in fields:
+        lhs, _, rhs = field.partition("/")
+        bal = parse_compact_number(lhs)
+        cost = parse_compact_number(rhs)
+        if bal is None or cost is None or cost <= 0:
+            return []
+        out.append((bal, cost, lhs))
     return out
 
 
 def parse_hq_limit_badge(text: Any) -> tuple[str, int, int] | None:
     """Parse HQ limit badge like '每日限购5/5', '每周限购0/3' (including OCR typo '每固'), '每月限购4/4'."""
     cleaned = _clean(text).translate(_DIGIT_CONFUSIONS)
-    m = re.search(r"每([日周固月])限购(\d+)/(\d+)", cleaned)
+    m = re.search(r"每([日周固月])限购(.+)$", cleaned)
     if not m:
+        return None
+    pair = parse_fraction(m[2])
+    if not pair or pair[0] > pair[1]:
         return None
     ch = m.group(1)
     period = "daily" if ch == "日" else "monthly" if ch == "月" else "weekly"
-    return period, int(m.group(2)), int(m.group(3))
+    return period, *pair
 
 
 def parse_exchange_limit_badge(text: Any) -> tuple[str, int] | None:
@@ -534,23 +555,19 @@ def classify_fuming_medal_slot(bgr_image: Any, cost_box: tuple[int, int, int, in
 
 def parse_hq_balances(entries: list[dict[str, Any]]) -> dict[str, int | None]:
     """Extract HQ shop top-bar balances {'ticket': int|None, 'gold': int|None}."""
-    ticket: int | None = None
-    gold: int | None = None
+    balances: dict[str, list[int | None]] = {"ticket": [], "gold": []}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        cleaned = _clean(entry.get("text")).translate(_DIGIT_CONFUSIONS).replace(",", "")
-        if not re.fullmatch(r"\d+", cleaned):
+        raw = str(entry.get("text") or "").strip()
+        if not re.search(r"\d", raw):
             continue
         center = _entry_center(entry)
         if center is None:
             continue
-        val = int(cleaned)
-        if center[0] < 985:
-            ticket = val
-        else:
-            gold = val
-    return {"ticket": ticket, "gold": gold}
+        val = parse_compact_number(raw) if trusted_entry(entry) else None
+        balances["ticket" if center[0] < 985 else "gold"].append(val)
+    return {key: values[0] if len(values) == 1 else None for key, values in balances.items()}
 
 
 def _is_hq_noise_text(cleaned: str) -> bool:
@@ -576,7 +593,7 @@ def parse_hq_shop_cards(
     for col_idx in (0, 1):
         col_entries: list[tuple[tuple[int, int, int, int], tuple[int, int], str]] = []
         for entry in entries:
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or not trusted_entry(entry):
                 continue
             box = _entry_box(entry)
             center = _entry_center(entry)
@@ -636,7 +653,7 @@ def parse_hq_shop_cards(
                 if ("已售" in cleaned or "SOLDOUT" in cleaned.upper()) and -25 <= (cy - name_cy) <= 55:
                     sold_out = True
                     continue
-                digits_str = cleaned.translate(_DIGIT_CONFUSIONS).replace(",", "")
+                digits_str = cleaned.translate(_DIGIT_CONFUSIONS).replace(",", "").replace("，", "")
                 m_price = re.fullmatch(r"[^\d/\s]?(\d+)", digits_str)
                 # Price sits below the item name on the right side of the card.
                 if (
@@ -696,6 +713,7 @@ def parse_exchange_shop_rows(
 ) -> list[dict[str, Any]]:
     """Parse vertical EXCHANGE STATION rows (Fuming Shop / Chamber Mileage)."""
     norm_entries: list[tuple[tuple[int, int, int, int], tuple[int, int], str]] = []
+    uncertain_cost_rows: list[int] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -705,6 +723,16 @@ def parse_exchange_shop_rows(
             continue
         raw = str(entry.get("text") or "").strip()
         if not raw:
+            continue
+        in_price_column = 805 <= center[0] <= 1115
+        # A clipped suffix may sit just outside the normal price column.
+        if (not in_price_column and 755 <= center[0] <= 1165
+                and re.fullmatch(r"[\d/.,，kKmMwW万]+", _clean(raw))):
+            uncertain_cost_rows.append(center[1])
+            continue
+        if not trusted_entry(entry):
+            if in_price_column and re.search(r"[\d/.,，kKmMwW万]", raw):
+                uncertain_cost_rows.append(center[1])
             continue
         norm_entries.append((box, center, raw))
 
@@ -735,8 +763,8 @@ def parse_exchange_shop_rows(
         remaining: int | None = None
         sold_out = False
         exchange_btn_pt: tuple[int, int] | None = None
-        cost_entries: list[tuple[int, tuple[int, int, int, int], tuple[int, int]]] = []
-        incomplete_cost = False
+        cost_entries: list[tuple[int, tuple[int, int, int, int], tuple[int, int, str]]] = []
+        incomplete_cost = any(-24 <= y - name_cy <= 26 for y in uncertain_cost_rows)
 
         for box, (cx, cy), raw in norm_entries:
             cleaned = _clean(raw)
@@ -759,18 +787,21 @@ def parse_exchange_shop_rows(
                 continue
             if 805 <= cx <= 1115 and -24 <= (cy - name_cy) <= 26:
                 # Preserve spaces separating two currencies in a single OCR box.
-                pairs = parse_exchange_cost_pairs(raw)
-                if len(pairs) != raw.count("/") or (not pairs and re.search(r"\d", raw)):
+                pairs = _exchange_cost_fields(raw)
+                if not pairs and (re.search(r"[\d/]", raw) or re.fullmatch(r"[.,，kKmMwW万]+", cleaned)):
                     incomplete_cost = True
-                for idx_p, (bal, cost) in enumerate(pairs):
+                for idx_p, pair in enumerate(pairs):
                     sub_box = (box[0] + idx_p * 88, box[1], max(60, box[2] // max(1, len(pairs))), box[3])
-                    cost_entries.append((cx + idx_p * 88, sub_box, (bal, cost)))
+                    cost_entries.append((cx + idx_p * 88, sub_box, pair))
 
         cost_entries.sort(key=lambda item: item[0])
         costs: list[dict[str, Any]] = []
-        for _cx, cbox, (bal, cost) in cost_entries:
+        balance_texts: dict[str, str | None] = {}
+        for _cx, cbox, (bal, cost, label) in cost_entries:
             medal = classify_fuming_medal_slot(bgr_image, cbox) if classify_medal else "mileage"
             costs.append({"balance": bal, "unit_cost": cost, "medal": medal})
+            # Two inputs labelled mileage can include an unrelated material.
+            balance_texts[medal] = None if medal in balance_texts else label
 
         # A second medal icon can survive OCR even when its balance/cost text disappears.
         if classify_medal and len(cost_entries) == 1:
@@ -791,11 +822,60 @@ def parse_exchange_shop_rows(
                 "remaining": remaining,
                 "sold_out": sold_out,
                 "costs": [] if incomplete_cost else costs,
+                "balance_texts": {} if incomplete_cost else balance_texts,
                 "exchange_point": exchange_btn_pt,
                 "cy": name_cy,
             }
         )
     return rows
+
+
+def exchange_balance_after(item: dict[str, Any], rows: list[dict[str, Any]], currency: str) -> str | None:
+    """Read a shelf label only from consistent, unambiguous slots of this currency."""
+    labels: set[str] = set()
+    names: set[str] = set()
+    for row in rows:
+        label = row.get("balance_texts", {}).get(currency)
+        if not label:
+            continue
+        labels.add(label)
+        names.add(row["name"])
+    # A sold-out item can vanish. Require two other items to agree then.
+    if len(labels) == 1 and (item["name"] in names or len(names) >= 2):
+        return next(iter(labels))
+    return None
+
+
+def parse_chamber_minimum(entries: list[dict[str, Any]]) -> int | None:
+    """Read an explicit 1/N after selecting 最少. Never reconstruct a missing slash."""
+    if len(entries) != 1 or not trusted_entry(entries[0]) or float(entries[0].get("score", 0)) < 0.8:
+        return None
+    pair = parse_fraction(entries[0].get("text"), max_digits=3)
+    return pair[1] if pair and pair[0] == 1 else None
+
+
+def _chamber_quote(entries: list[dict[str, Any]], item_name: str) -> tuple[int, int] | None:
+    """Cross-check the mileage shown under the input icon and the named output count."""
+    prices = []
+    counts = []
+    for entry in entries:
+        center = _entry_center(entry)
+        if not center:
+            continue
+        cx, cy = center
+        text = _clean(entry.get("text"))
+        if 430 <= cx <= 545 and 275 <= cy <= 315:
+            if not trusted_entry(entry) or not re.fullmatch(r"[1-9][0-9]{0,7}", text):
+                return None
+            prices.append(int(text))
+        if 320 <= cx <= 960 and 410 <= cy <= 475 and "兑换" in text:
+            match = re.fullmatch(r"确认消耗以上素材兑换(.+?)[×xX]([1-9][0-9]{0,3})吗[?？]?", text)
+            if not trusted_entry(entry) or not match or normalize_shop_item_name(match[1]) != item_name:
+                return None
+            counts.append(int(match[2]))
+    if len(prices) == len(counts) == 1:
+        return prices[0], counts[0]
+    return None
 
 
 def parse_shop_confirm_popup(
@@ -817,6 +897,8 @@ def parse_shop_confirm_popup(
     hq_price_box: tuple[int, int, int, int] | None = None
     item_name: str = ""
     hq_name_candidates: list[str] = []
+    invalid_price = False
+    invalid_qty = False
 
     for entry in entries:
         if not isinstance(entry, dict):
@@ -828,6 +910,12 @@ def parse_shop_confirm_popup(
         cx, cy = center
         cleaned = _clean(entry.get("text"))
         if not cleaned:
+            continue
+        if not trusted_entry(entry):
+            if 480 <= cx <= 800 and 345 <= cy <= 405 and re.search(r"[\d/]", cleaned):
+                invalid_qty = True
+            if 625 <= cx <= 860 and 425 <= cy <= 475 and re.search(r"[\d.,，kKmMwW万]", cleaned):
+                invalid_price = True
             continue
 
         if 495 <= cy <= 565:
@@ -851,19 +939,25 @@ def parse_shop_confirm_popup(
             if cleaned == "最多":
                 max_pt = center
                 continue
-            qty_m = re.fullmatch(r"(\d+)/(\d+)", cleaned.translate(_DIGIT_CONFUSIONS))
-            if qty_m and 480 <= cx <= 800:
-                cur_qty = int(qty_m.group(1))
-                max_qty = int(qty_m.group(2))
+            qty = parse_fraction(cleaned.translate(_DIGIT_CONFUSIONS))
+            if qty and 480 <= cx <= 800:
+                if cur_qty is not None:
+                    invalid_qty = True
+                cur_qty, max_qty = qty
                 continue
+            if 480 <= cx <= 800 and re.search(r"[/／]", cleaned):
+                invalid_qty = True
 
         if shop_kind == "hq":
             if 420 <= cx <= 860 and 285 <= cy <= 340 and re.search(r"[\u4e00-\u9fff]", cleaned):
                 hq_name_candidates.append(normalize_shop_item_name(cleaned))
             if 625 <= cx <= 860 and 425 <= cy <= 475:
-                digits = cleaned.translate(_DIGIT_CONFUSIONS).replace(",", "")
-                if re.fullmatch(r"\d+", digits):
-                    price = int(digits)
+                if re.search(r"[\d.,，kKmMwW万]", cleaned):
+                    if price is not None:
+                        invalid_price = True
+                    price = parse_compact_number(entry["text"])
+                    if price is None:
+                        invalid_price = True
                     hq_price_box = box
         else:
             if 320 <= cx <= 960 and 410 <= cy <= 475:
@@ -878,24 +972,32 @@ def parse_shop_confirm_popup(
         item_name = "".join(hq_name_candidates)
 
     currency = "unknown"
-    if shop_kind == "hq" and isinstance(bgr_image, np.ndarray):
-        if hq_price_box is not None:
+    if shop_kind == "hq":
+        currency = "huashi_or_unknown"
+        if (isinstance(bgr_image, np.ndarray) and hq_price_box is not None and not invalid_price
+                and not any("桦石" in _clean(e.get("text")) for e in entries if isinstance(e, dict))):
+            # The icon is centered at x≈615 even when the number is only
+            # two digits. A price-relative crop may see only its right edge.
+            fixed = classify_hq_currency_patch(bgr_image, 575, 430, 650, 472)
             px, py, _pw, ph = hq_price_box
-            currency = classify_hq_currency_patch(
+            relative = classify_hq_currency_patch(
                 bgr_image,
                 px - 40,
                 py - 6,
                 px + 8,
                 py + max(28, ph + 8),
             )
-        else:
-            currency = classify_hq_currency_patch(bgr_image, 575, 430, 650, 472)
+            # A mixed relative crop is also classified as unknown. Require
+            # the combined area to exclude a second adjacent currency.
+            combined = classify_hq_currency_patch(bgr_image, 575, 430, max(650, px + 8), 472)
+            if combined == fixed and relative in (fixed, "huashi_or_unknown"):
+                currency = fixed
 
-    return {
+    popup = {
         "item_name": item_name,
-        "cur_qty": cur_qty,
+        "cur_qty": None if invalid_qty else cur_qty,
         "max_qty": max_qty,
-        "price": price,
+        "price": None if invalid_price else price,
         "currency": currency,
         "min_pt": min_pt or SHOP_POPUP_MIN_FALLBACK,
         "dec_pt": dec_pt or SHOP_POPUP_DEC_FALLBACK,
@@ -904,6 +1006,11 @@ def parse_shop_confirm_popup(
         "cancel_pt": cancel_pt or SHOP_POPUP_CANCEL_FALLBACK,
         "confirm_pt": confirm_pt or SHOP_POPUP_CONFIRM_FALLBACK,
     }
+    if shop_kind == "chamber":
+        popup["chamber_quote"] = _chamber_quote(entries, item_name)
+        popup["invalid_quantity"] = invalid_qty
+        popup["minimum_visible"] = min_pt is not None and 350 <= min_pt[0] <= 425
+    return popup
 
 
 def plan_affordable_quantity(balance: int, reserve: int, unit_cost: int, max_qty: int) -> int:
@@ -922,25 +1029,25 @@ def affordable_exchange_quantity(
     *,
     shop_kind: str,
     allow_gold_medal: bool,
-) -> int:
-    """Limit an exchange by every required currency; unknown or duplicate slots are ambiguous."""
-    allowed = {"mileage"} if shop_kind == "chamber" else {"purple_medal"}
-    if shop_kind == "fuming" and allow_gold_medal:
-        allowed.add("gold_medal")
+) -> int | None:
+    """Return None for an unreadable quote, zero for a verified policy or budget limit."""
+    known = {"mileage"} if shop_kind == "chamber" else {"purple_medal", "gold_medal"}
     limits: list[int] = []
     seen: set[str] = set()
     for slot in costs:
         medal = slot.get("medal")
         balance = slot.get("balance")
         unit_cost = slot.get("unit_cost")
-        if medal not in allowed or medal in seen or not isinstance(balance, int):
-            return 0
+        if medal not in known or medal in seen or not isinstance(balance, int) or balance < 0:
+            return None
         if not isinstance(unit_cost, int) or unit_cost <= 0:
-            return 0
+            return None
         seen.add(medal)
         keep = 0 if medal == "gold_medal" else reserve
         limits.append(max(0, balance - keep) // unit_cost)
-    return min(limits, default=0)
+    if "gold_medal" in seen and not allow_gold_medal:
+        return 0
+    return min(limits, default=None)
 
 
 # ---------------------------------------------------------------------------
@@ -1022,6 +1129,8 @@ def should_run_shop(
     record = acct.get(shop_key)
     if not isinstance(record, dict):
         return True, "first_run"
+    if record.get("incomplete"):
+        return True, "incomplete"
     if str(record.get("config_hash") or "") != str(config_hash):
         return True, "config_changed"
     next_run_str = str(record.get("next_run_at") or "").strip()
@@ -1031,6 +1140,68 @@ def should_run_shop(
     if now >= next_run_dt:
         return True, "due"
     return False, next_run_str
+
+
+def _shop_record(state: dict[str, Any], uid: str, shop_key: str) -> dict[str, Any]:
+    uid_key = str(uid or "default").strip() or "default"
+    accounts = state.setdefault("accounts", {})
+    if not isinstance(accounts, dict):
+        accounts = {}
+        state["accounts"] = accounts
+    acct = accounts.setdefault(uid_key, {})
+    if not isinstance(acct, dict):
+        acct = {}
+        accounts[uid_key] = acct
+    if not isinstance(acct.get(shop_key), dict):
+        acct[shop_key] = {}
+    return acct[shop_key]
+
+
+def record_shop_receipt(
+    state: dict[str, Any], uid: str, shop_key: str, now: datetime,
+    item: dict[str, Any], quantity: int, evidence: str, total_price: int | None,
+) -> dict[str, Any]:
+    """Keep confirmed purchases independent of the last *completed* scan."""
+    record = _shop_record(state, uid, shop_key)
+    receipts = record.get("receipts")
+    if not isinstance(receipts, list):
+        receipts = []
+    receipt = {
+        "time": format_timestamp(now), "name": item["name"], "period": item["period"],
+        "quantity": quantity, "evidence": evidence,
+        "reset_at": format_timestamp(compute_next_refresh_time(now, item["period"])),
+    }
+    if shop_key == "black_moon_hq":
+        receipt.update(currency=item["currency"], total_price=total_price)
+    else:
+        receipt["quoted_costs"] = [
+            {"currency": c["medal"], "total_price": c["unit_cost"] * quantity,
+             "balance_before_text": item.get("balance_texts", {}).get(c["medal"])}
+            for c in item["costs"]
+        ]
+    record["receipts"] = [
+        r for r in receipts if isinstance(r, dict) and str(r.get("reset_at", "")) > receipt["time"]
+    ] + [receipt]
+    record["incomplete"] = True
+    return receipt
+
+
+def current_hq_purchases(state: dict[str, Any], uid: str, now: datetime) -> dict[tuple[str, str, str], int]:
+    """The HQ caps are per refresh. Exchange caps are per invocation."""
+    record = state
+    for key in ("accounts", str(uid), "black_moon_hq"):
+        record = record.get(key)
+        if not isinstance(record, dict):
+            return {}
+    totals: dict[tuple[str, str, str], int] = {}
+    receipts = record.get("receipts")
+    if isinstance(receipts, list):
+        for r in receipts:
+            if (isinstance(r, dict) and isinstance(r.get("quantity"), int) and r["quantity"] > 0
+                    and str(r.get("reset_at", "")) > format_timestamp(now)):
+                key = (str(r.get("name")), str(r.get("period")), str(r.get("currency")))
+                totals[key] = totals.get(key, 0) + r["quantity"]
+    return totals
 
 
 def update_shop_schedule_state(
@@ -1044,21 +1215,14 @@ def update_shop_schedule_state(
     summary: str = "",
 ) -> None:
     """Update per-UID shop scheduling entry in-place."""
-    uid_key = str(uid or "default").strip() or "default"
-    accounts = state.setdefault("accounts", {})
-    if not isinstance(accounts, dict):
-        accounts = {}
-        state["accounts"] = accounts
-    acct = accounts.setdefault(uid_key, {})
-    if not isinstance(acct, dict):
-        acct = {}
-        accounts[uid_key] = acct
-    acct[shop_key] = {
+    record = _shop_record(state, uid, shop_key)
+    record.pop("incomplete", None)
+    record.update({
         "config_hash": str(config_hash),
         "last_run_at": format_timestamp(now),
         "next_run_at": format_timestamp(next_run),
         "summary": str(summary),
-    }
+    })
 
 
 def load_auto_shop_state(path: Path = DEFAULT_AUTO_SHOP_STATE_PATH) -> dict[str, Any]:

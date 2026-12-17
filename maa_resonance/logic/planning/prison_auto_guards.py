@@ -6,7 +6,9 @@ from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 
+from maa_resonance.logic.numeric_ocr import normalize_number, parse_fraction, parse_integer, unique_value
 from maa_resonance.logic.planning.catalogs import load_prison_strategy_catalog
+from maa_resonance.logic.planning.ocr_amounts import entry_score, parse_quoted_pair
 from maa_resonance.logic.planning.prison_scanner import (
     LOCKED_HINTS,
     ORDER_UI_STOPWORDS,
@@ -14,7 +16,6 @@ from maa_resonance.logic.planning.prison_scanner import (
     _clean_text,
     _entry_box,
     _entry_center,
-    _filter_top_bar_icon_noise,
     _known_order_item_names,
     _merge_horizontal_adjacent,
     _parse_fraction,
@@ -37,6 +38,8 @@ ORDERS_SLOT_POINTS: tuple[tuple[int, int], ...] = (
     (1165, 340),
     (1165, 415),
     (1165, 490),
+    (1165, 564),
+    (1165, 639),
 )
 ORDERS_RIGHT_SLOTS_ROI: tuple[int, int, int, int] = (1030, 90, 240, 560)
 
@@ -219,6 +222,7 @@ def _safe_merge(
     *,
     max_gap_x: int = 10,
     max_row_diff: float = 12.0,
+    separate_prices: bool = False,
 ) -> list[dict[str, Any]]:
     """合并同一行相近带框 OCR 条目，同时保留无坐标框条目以兼容轻量单元测试输入。"""
     boxed: list[Mapping[str, Any]] = []
@@ -231,8 +235,10 @@ def _safe_merge(
         else:
             text = _clean_text(entry.get("text"))
             if text:
-                unboxed.append({"text": text})
-    merged = _merge_horizontal_adjacent(boxed, max_gap_x=max_gap_x, max_row_diff=max_row_diff)
+                unboxed.append({"text": text, "score": entry_score(entry)})
+    merged = _merge_horizontal_adjacent(
+        boxed, max_gap_x=max_gap_x, max_row_diff=max_row_diff, separate_prices=separate_prices,
+    )
     return merged + unboxed
 
 
@@ -361,6 +367,60 @@ def is_orders_foyer_entries(entries: Sequence[Mapping[str, Any]]) -> bool:
     )
 
 
+def parse_order_stock(raw: str, demand: int) -> int | None:
+    """只读独立库存格，兼容件数和已有/需求。分母必须与本张订单的需求量一致。"""
+    text = normalize_number(raw)
+    text = re.sub(r"^(?:现有|库存)[:：]?", "", text).lstrip("×xX").removesuffix("件")
+    if re.search(r"(?:^|/)0\d", text):
+        return None  # 数字框裁掉首位时常见 059 等尾数
+    if "/" in text:
+        pair = parse_fraction(text, max_digits=6)
+        return pair[0] if pair and pair[1] == demand else None
+    return parse_integer(text, max_digits=6)
+
+
+def order_stock_digit_count_matches(frame: Any, stock: int) -> bool:
+    """确认库存冲突仅因数字行末尾多读一位，不能从像素直接推断库存。"""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[:2] != (720, 1280) or frame.shape[2] < 3:
+        return False
+    # 交付按钮图标下方为居中的白色数字，背景花纹为金色。只计完整的独立字符。
+    strip = frame[640:656, 814:874, :3]
+    mask = strip.min(axis=2) > 135
+    edges = np.flatnonzero(np.diff(np.r_[0, mask.any(axis=0), 0]))
+    if len(edges) != 2 * len(str(stock)) or abs(int(edges[0] + edges[-1]) - 60) > 6:
+        return False
+    return all(2 <= right - left <= 10 and 8 <= mask[:, left:right].any(axis=1).sum() <= 15
+               for left, right in edges.reshape(-1, 2))
+
+
+def confirm_zero_order_stock(frame: Any, probes: Sequence[tuple[int | None, float]]) -> bool:
+    """缺货按钮未读到数量时，仅核对 OCR 提出的单个 0，供规划使用。"""
+    # 防弹背心的最窄高度裁剪曾将 0 读作 10。只接受比三个 0 都弱的这个冲突。
+    zeros = sorted(score for value, score in probes if value == 0)
+    if (len(probes) != 4 or len(zeros) < 3 or not all(.40 <= score <= 1 for score in zeros) or zeros[-2] < .60
+            or any(value != 0 and not (value == 10 and 0 < score < .40) for value, score in probes)):
+        return False
+    if not order_stock_digit_count_matches(frame, 0):
+        return False
+
+    # 先排除多位数，再核实白字轮廓。0 的中央两列必须留空，两侧连续，上下封口。
+    mask = frame[640:656, 814:874, :3].min(axis=2) > 135
+    rows, cols = np.nonzero(mask)
+    glyph = mask[rows.min():rows.max() + 1, cols.min():cols.max() + 1]
+    height, width = glyph.shape
+    if not (10 <= height <= 13 and 6 <= width <= 8):
+        return False
+    center = width // 2
+    middle = glyph[2:-2]
+    return bool(
+        glyph[:2, center:center + 2].all(axis=1).any()
+        and glyph[-2:, center:center + 2].all(axis=1).any()
+        and not middle[:, center:center + 2].any()
+        and middle[:, :center].any(axis=1).all()
+        and middle[:, center + 2:].any(axis=1).all()
+    )
+
+
 def parse_single_order_card(
     body_entries: Sequence[Mapping[str, Any]],
     btn_entries: Sequence[Mapping[str, Any]],
@@ -417,8 +477,7 @@ def parse_single_order_card(
 
     merged_btn = _merge_horizontal_adjacent(btn_entries, max_gap_x=20, max_row_diff=14.0)
     btn_parts: list[str] = []
-    stock_owned = 0
-    stock_known = False
+    stock_values: list[int] = []
     for entry in merged_btn:
         text = _clean_text(entry.get("text"))
         if not text:
@@ -426,24 +485,19 @@ def parse_single_order_card(
         btn_parts.append(text)
         center = _entry_center(entry)
         cx = center[0] if center else 750
-        if 600 <= cx <= 885 and "/" not in text:
-            cleaned_stock = text.replace(",", "").replace("，", "")
-            if re.fullmatch(r"\d{1,6}", cleaned_stock):
-                stock_owned = int(cleaned_stock)
-                stock_known = True
-            else:
-                parsed = parse_cn_number(cleaned_stock)
-                if parsed is not None and any(ch.isdigit() for ch in cleaned_stock):
-                    stock_owned = parsed
-                    stock_known = True
+        if 600 <= cx <= 885:
+            stock = parse_order_stock(text, demand_qty)
+            if stock is not None:
+                stock_values.append(stock)
 
+    stock_owned = unique_value(stock_values)
     btn_text = "".join(btn_parts)
     deliverable = ("交付" in btn_text) and ("不足" not in btn_text)
     return {
         "item_name": item_name,
         "quantity": int(demand_qty),
-        "stock_owned": int(stock_owned),
-        "stock_known": stock_known,
+        "stock_owned": stock_owned if stock_owned is not None else 0,
+        "stock_known": stock_owned is not None,
         "deliverable": deliverable,
         "button_text": btn_text,
         "order_type": resolved_type,
@@ -461,27 +515,29 @@ def _extract_pill_numeric(
     *,
     min_num_cx: int,
 ) -> Optional[int]:
-    cleaned = _filter_top_bar_icon_noise(entries)
-    merged = _merge_horizontal_adjacent(cleaned, max_gap_x=10, max_row_diff=12.0)
-    candidates: list[tuple[int, int, int]] = []
-    for entry in merged:
-        text = _clean_text(entry.get("text"))
-        if not text or "/" in text:
+    # 商店右上角的金额在窗口入场时从上方滑入。此时可能同时读到
+    # 背景的电力分数和只剩半行的金额，不能按最长数字或历史位数补全。
+    candidates: set[int] = set()
+    for entry in entries:
+        if not isinstance(entry, Mapping):
             continue
-        digits = re.sub(r"[^0-9kKmM.]", "", text)
-        if not any(ch.isdigit() for ch in digits):
+        box = _entry_box(entry)
+        if box is None:
             continue
-        center = _entry_center(entry)
-        cx = center[0] if center else min_num_cx
-        if center is not None and cx < min_num_cx:
+        x, y, width, height = box
+        if x + width / 2 < min_num_cx:
             continue
-        val = parse_cn_number(text)
-        if val is not None:
-            candidates.append((len(digits), cx, val))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return candidates[0][2]
+        text = normalize_number(str(entry.get("text") or ""))
+        if not re.search(r"[0-9]", text):
+            continue
+        if (not 14 <= height <= 32 or not 25 <= y + height / 2 <= 46
+                or width <= 0 or entry_score(entry) < 0.95):
+            return None
+        value = parse_integer(text)
+        if value is None:
+            return None
+        candidates.add(value)
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 def parse_exchange_shop_top_bar(
@@ -517,7 +573,7 @@ def parse_exchange_shop_recipe_rows(
     )
     row_bands = ((145, 275), (276, 405), (406, 535), (536, 668))
     # 使用紧邻间隔避免把相邻材料格（如 31.8m/180k 与 7.7k/1.8k）误合并
-    merged = _safe_merge(body_entries, max_gap_x=6, max_row_diff=12.0)
+    merged = _safe_merge(body_entries, max_gap_x=6, separate_prices=True)
 
     buckets: list[list[dict[str, Any]]] = [[] for _ in row_bands]
     for entry in merged:
@@ -547,9 +603,10 @@ def parse_exchange_shop_recipe_rows(
             continue
 
         base_good = next((g for g in rush_names if g in recipe_name), "")
-        locked = ("LEVEL" in upper) or ("等级" in joined) or ("已售罄" in joined)
+        sold_out = "已售罄" in joined or "已兑换完" in joined
+        locked = ("LEVEL" in upper) or ("等级" in joined) or sold_out
         rem_match = re.search(r"剩余\s*(\d+)\s*次", joined)
-        remaining = int(rem_match.group(1)) if rem_match else (0 if "已售罄" in joined else 1)
+        remaining = 0 if sold_out else int(rem_match.group(1)) if rem_match else 1
 
         coin_cost = 0
         ticket_cost = 0
@@ -559,17 +616,12 @@ def parse_exchange_shop_recipe_rows(
                 continue
             center = _entry_center(entry)
             cx = center[0] if center else 750
-            for _owned_raw, cost_raw in re.findall(
-                r"([0-9]+(?:\.[0-9]+)?[kKmMwW万亿]?)\s*/\s*([0-9]+(?:\.[0-9]+)?[kKmMwW万亿]?)",
-                t,
-            ):
-                cost_val = parse_cn_number(cost_raw)
-                if cost_val is None or cost_val <= 0:
-                    continue
-                if 650 <= cx < 785:
-                    coin_cost = cost_val if coin_cost == 0 else -1
-                elif 785 <= cx < 900:
-                    ticket_cost = cost_val if ticket_cost == 0 else -1
+            pair = parse_quoted_pair(entry, bucket, _entry_center, billion_balance_side="left" if 650 <= cx < 785 else None)
+            cost_val = pair[1] if pair else -1
+            if 650 <= cx < 785:
+                coin_cost = cost_val if coin_cost == 0 else -1
+            elif 785 <= cx < 900:
+                ticket_cost = cost_val if ticket_cost == 0 else -1
 
         if not locked and (coin_cost <= 0 or ticket_cost <= 0):
             continue
@@ -619,7 +671,7 @@ def parse_room_build_panel(
     btn_entries: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """解析房间建造面板（建造按钮可行性、所需铁盟币与所需工票）。"""
-    merged_panel = _safe_merge(panel_entries, max_gap_x=6, max_row_diff=12.0)
+    merged_panel = _safe_merge(panel_entries, max_gap_x=6, separate_prices=True)
     merged_btn = _safe_merge(btn_entries, max_gap_x=14, max_row_diff=12.0)
 
     btn_text = "".join(_clean_text(e.get("text")) for e in merged_btn)
@@ -643,25 +695,16 @@ def parse_room_build_panel(
         cy = center[1] if center else 520
         if not (430 <= cy <= 570):
             continue
-        parsed_vals: list[int] = []
-        for cost_raw, _owned_raw in re.findall(
-            r"([0-9]+(?:\.[0-9]+)?[kKmMwW万亿]?)\s*/\s*([0-9]+(?:\.[0-9]+)?[kKmMwW万亿]?)",
-            text,
-        ):
-            cost_val = parse_cn_number(cost_raw)
-            if cost_val is not None:
-                parsed_vals.append(cost_val)
-        if len(parsed_vals) >= 2 and cx < 1010:
-            if required_coins is None:
-                required_coins = parsed_vals[0]
-            if required_tickets is None:
-                required_tickets = parsed_vals[1]
-        elif len(parsed_vals) == 1:
-            cost_val = parsed_vals[0]
-            if cx < 890 and required_coins is None:
-                required_coins = cost_val
-            elif 890 <= cx < 1010 and required_tickets is None:
-                required_tickets = cost_val
+        if cx >= 1010:
+            continue
+        pair = parse_quoted_pair(entry, merged_panel, _entry_center, billion_balance_side="right" if cx < 890 else None)
+        if pair is None or (cx < 890 and pair[0] == 0) or (required_coins if cx < 890 else required_tickets) is not None:
+            required_coins = required_tickets = None
+            break
+        if cx < 890:
+            required_coins = pair[0]
+        else:
+            required_tickets = pair[0]
 
     return {
         "can_build": can_build,
@@ -669,6 +712,20 @@ def parse_room_build_panel(
         "required_tickets": required_tickets,
         "status_text": btn_text or panel_text,
     }
+
+
+def is_warehouse_purchase_exhausted(entries: Sequence[Mapping[str, Any]]) -> bool:
+    """仓库容量购买卡上明确显示左栏可购买容量数为 0 时，不再尝试打开购买弹窗。"""
+    left = [
+        (pt[1], _clean_text(e.get("text")))
+        for e in entries if isinstance(e, Mapping) and entry_score(e) >= 0.5
+        if (pt := _entry_center(e)) is not None and 380 <= pt[0] <= 620
+    ]
+    return (
+        any("仓库容量购买" in text for _, text in left)
+        and any("可购买容量数" in text for _, text in left)
+        and {text for y, text in left if y >= 500 and text.isdigit()} == {"0"}
+    )
 
 
 def parse_warehouse_modal_remaining(
@@ -713,28 +770,46 @@ def compute_warehouse_slider_x(target_qty: int, max_qty: int) -> int:
 
 def parse_predeposit_balance(bal_entries: Sequence[Mapping[str, Any]]) -> Optional[int]:
     """解析原料车间生产页左下角「铁盟币存量」数值。"""
-    merged = _safe_merge(bal_entries, max_gap_x=14, max_row_diff=12.0)
-    for entry in merged:
-        text = _clean_text(entry.get("text"))
-        if not text or not any(ch.isdigit() for ch in text):
-            continue
-        val = parse_cn_number(text)
-        if val is not None:
-            return val
-    return None
+    merged = _safe_merge(bal_entries, max_gap_x=14, max_row_diff=12.0, separate_prices=True)
+    return unique_value(
+        parse_integer(re.sub(r"^铁?盟币存量[：:]?", "", _clean_text(entry.get("text"))), max_digits=8)
+        for entry in merged if entry_score(entry) >= 0.8
+    )
 
 
 def parse_predeposit_modal_qty(
     qty_entries: Sequence[Mapping[str, Any]],
 ) -> Optional[tuple[int, int]]:
     """解析原料预存弹窗中的「当前选中 / 上限」分数（如 1 / 2500000）。"""
-    merged = _safe_merge(qty_entries, max_gap_x=14, max_row_diff=12.0)
-    for entry in merged:
-        text = _clean_text(entry.get("text"))
-        frac = _parse_fraction(text)
-        if frac is not None and frac[1] > 0:
-            return frac
-    return None
+    merged = _safe_merge(qty_entries, max_gap_x=14, max_row_diff=12.0, separate_prices=True)
+    pair = unique_value(
+        parse_fraction(_clean_text(entry.get("text"))) for entry in merged if entry_score(entry) >= 0.8
+    )
+    return pair if pair and 0 < pair[0] <= pair[1] else None
+
+
+def predeposit_split_pair(
+    whole: Sequence[Mapping[str, Any]], left: Sequence[Mapping[str, Any]], right: Sequence[Mapping[str, Any]],
+    *, expected_limit: int,
+) -> tuple[int, int] | None:
+    """仅在分区重读取得独立分隔符、两端整数和已知上限一致时接受粘连行。"""
+    def digits(entries: Sequence[Mapping[str, Any]]) -> str:
+        parts = sorted(entries, key=lambda row: (_entry_center(row) or (0, 0))[0])
+        return "".join(_clean_text(e.get("text")) for e in parts).replace(" ", "").replace("／", "/")
+
+    if not whole or any(entry_score(e) < 0.85 for e in (*whole, *left, *right)):
+        return None
+    # 第一次识别中 OCR 常将斜杠读成 1。分区重读必须独立读到斜杠。
+    a, b = digits(left), digits(right)
+    if not a.endswith("/") and not b.startswith("/"):
+        return None
+    a, b = a.removesuffix("/"), b.removeprefix("/")
+    current, limit = parse_integer(a, max_digits=8), parse_integer(b, max_digits=8)
+    if not current or not limit or current > limit or limit != expected_limit:
+        return None
+    if digits(whole) not in (a + "1" + b, a + "/" + b, a + b):
+        return None
+    return current, limit
 
 
 def compute_predeposit_slider_x(target_coins: int, max_coins: int) -> int:
@@ -1070,7 +1145,7 @@ def parse_exchange_shop_item_rows(
     whitelist = ("拉普拉斯协议", "自观测胶卷")
     blocked_keywords = ("桦石", "逮捕令", "帮帮券", "囚服", "LEVEL", "等级", "解锁", "已售罄", "已兑换完")
     row_bands = ((132, 275), (276, 405), (406, 535), (536, 668))
-    merged = _safe_merge(body_entries, max_gap_x=6, max_row_diff=12.0)
+    merged = _safe_merge(body_entries, max_gap_x=6, max_row_diff=12.0, separate_prices=True)
 
     buckets: list[list[dict[str, Any]]] = [[] for _ in row_bands]
     for entry in merged:
@@ -1110,16 +1185,11 @@ def parse_exchange_shop_item_rows(
             cx = center[0] if center else 760
             if cx >= 920:
                 continue
-            for _owned_raw, cost_raw in re.findall(
-                r"([0-9]+(?:\.[0-9]+)?[kKmMwW万亿]?)\s*/\s*([0-9]+(?:\.[0-9]+)?[kKmMwW万亿]?)",
-                t,
-            ):
-                cost_val = parse_cn_number(cost_raw)
-                if cost_val is not None and cost_val > 0:
-                    ticket_cost = cost_val
-                    break
-            if ticket_cost > 0:
+            pair = parse_quoted_pair(entry, bucket, _entry_center)
+            if pair is None or ticket_cost:
+                ticket_cost = 0
                 break
+            ticket_cost = pair[1]
 
         if ticket_cost <= 0:
             continue
@@ -1311,7 +1381,7 @@ def parse_workshop_machine_upgrade_cost(
     btn_entries: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """解析车间编辑「机器升级」按钮可行性与右侧双栏消费（UI 为 owned/required，取后者）。"""
-    merged_cost = _safe_merge(cost_entries, max_gap_x=6, max_row_diff=12.0)
+    merged_cost = _safe_merge(cost_entries, max_gap_x=6, separate_prices=True)
     merged_btn = _safe_merge(btn_entries, max_gap_x=12, max_row_diff=12.0)
 
     btn_text = "".join(_clean_text(e.get("text")) for e in merged_btn)
@@ -1333,24 +1403,14 @@ def parse_workshop_machine_upgrade_cost(
             continue
         center = _entry_center(entry)
         cx = center[0] if center else 1000
-        parsed_vals: list[int] = []
-        for _owned_raw, req_raw in re.findall(
-            r"([0-9]+(?:\.[0-9]+)?[kKmMwW万亿]?)\s*/\s*([0-9]+(?:\.[0-9]+)?[kKmMwW万亿]?)",
-            text,
-        ):
-            val = parse_cn_number(req_raw)
-            if val is not None:
-                parsed_vals.append(val)
-        if len(parsed_vals) >= 2:
-            if required_coins is None:
-                required_coins = parsed_vals[0]
-            if required_tickets is None:
-                required_tickets = parsed_vals[1]
-        elif len(parsed_vals) == 1:
-            if cx < 1038 and required_coins is None:
-                required_coins = parsed_vals[0]
-            elif cx >= 1038 and required_tickets is None:
-                required_tickets = parsed_vals[0]
+        pair = parse_quoted_pair(entry, merged_cost, _entry_center, billion_balance_side="left" if cx < 1038 else None)
+        if pair is None or (cx < 1038 and pair[1] == 0) or (required_coins if cx < 1038 else required_tickets) is not None:
+            required_coins = required_tickets = None
+            break
+        if cx < 1038:
+            required_coins = pair[1]
+        else:
+            required_tickets = pair[1]
 
     return {
         "can_upgrade": can_upgrade,
@@ -1511,6 +1571,44 @@ def has_overview_room_claim_badge(
     return False
 
 
+def confirmed_prison_reward(entries: Sequence[Mapping[str, Any]]) -> bool:
+    """点击空白前同时核对奖励标题和底部退出说明，单独的获得字样或提示均不足。"""
+    title = tip = False
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        text = _clean_text(entry.get("text"))
+        if any(word in text for word in ("是否", "消耗", "确认", "取消", "丢失", "购买")):
+            return False
+        pt = _entry_center(entry)
+        if not pt or entry_score(entry) < .8:
+            continue
+        if 450 <= pt[0] <= 830 and 110 <= pt[1] <= 310:
+            title |= text in ("获得物品", "获得奖励", "制作完成", "生产完成", "领取成功")
+        if 450 <= pt[0] <= 830 and 650 <= pt[1] <= 715:
+            tip |= bool(re.fullmatch(r"(?:触碰|点击|轻触)(?:空白区域|空白处|空白|任意位置|任意区域)(?:退出|关闭|继续)", text))
+    return title and tip
+
+
+def confirmed_prison_release_cards(entries: Sequence[Mapping[str, Any]]) -> bool:
+    """日报的页眉暂时缺字时，核实底部通缉令字样和右侧的囚犯编号。"""
+    warrant = serial = False
+    for entry in entries:
+        if not isinstance(entry, Mapping) or entry_score(entry) < .8:
+            continue
+        pt = _entry_center(entry)
+        if not pt:
+            continue
+        text = _clean_text(entry.get("text")).upper().replace(" ", "")
+        if any(word in text for word in ("确认", "是否", "取消", "消耗", "购买")):
+            return False
+        if 250 <= pt[0] <= 560 and 630 <= pt[1] <= 710:
+            warrant |= "ARRESTWARRANT" in text
+        if 810 <= pt[0] <= 1020 and 110 <= pt[1] <= 550:
+            serial |= bool(re.fullmatch(r"编号[：:]?[0-9]{4,8}", text))
+    return warrant and serial
+
+
 def is_prison_reward_popup_entries(entries: Sequence[Mapping[str, Any]]) -> bool:
     """判定是否出现领取产物/奖励后的「获得物品 / 制作完成 / 触碰空白区域退出」弹层。"""
     joined = "".join(_clean_text(e.get("text")) for e in _safe_merge(entries, max_gap_x=12, max_row_diff=12.0))
@@ -1635,15 +1733,28 @@ def is_warehouse_overflow_confirm_modal_entries(entries: Sequence[Mapping[str, A
     return any(kw in joined for kw in ("取消", "确认", "丢失部分物品", "即将达到上限"))
 
 
-def find_warehouse_overflow_cancel_point(entries: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
-    """在仓库上限确认弹窗中定位左侧「取消」按钮中心坐标，严禁返回右侧「确认」。"""
-    for entry in _safe_merge(entries, max_gap_x=10, max_row_diff=12.0):
+def find_warehouse_overflow_cancel_point(entries: Sequence[Mapping[str, Any]]) -> tuple[int, int] | None:
+    """只接受同帧的溢出警告及已落位的左侧取消按钮。入场动画只有警告时不可点。"""
+    warnings = []
+    targets = set()
+    for entry in entries:
+        if not isinstance(entry, Mapping) or entry_score(entry) < .8:
+            continue
+        pt = _entry_center(entry)
+        if not pt:
+            continue
         text = _clean_text(entry.get("text"))
-        if "取消" in text:
-            pt = _entry_center(entry)
-            if pt is not None and pt[0] < 640 and pt[1] >= 440:
-                return pt
-    return PRISON_WAREHOUSE_OVERFLOW_CANCEL_POINT
+        if 320 <= pt[0] <= 960 and 325 <= pt[1] <= 380:
+            warnings.append(entry)
+        if 275 <= pt[0] <= 410 and 480 <= pt[1] <= 520:
+            if text in ("确定", "确认"):
+                return None
+            if text == "取消":
+                box = _entry_box(entry)
+                targets.add((round(box[0] + box[2] / 2), round(box[1] + box[3] / 2)) if box else pt)
+    if len(targets) != 1 or not is_warehouse_full_hint_entries(warnings):
+        return None
+    return next(iter(targets))
 
 
 def should_predeposit_raw_workshop(

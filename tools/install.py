@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -120,6 +121,17 @@ def install_deps():
             install_path / "maafw" / "MaaAgentBinary",
             dirs_exist_ok=True,
         )
+        if os_name == "win" and arch == "x86_64":
+            plugins = install_path / "maafw" / "plugins"
+            plugins.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=working_dir / "deps") as build:
+                subprocess.run(
+                    ["cmd.exe", "/d", "/c", r"tools\build_cache_plugin.cmd"],
+                    cwd=working_dir,
+                    env={**os.environ, "MAA_PLUGIN_BUILD": build},
+                    check=True,
+                )
+                shutil.copy2(Path(build) / "MaaResonanceCache.dll", plugins)
         return
 
     if os_name == "android":

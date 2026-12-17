@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from maa_resonance.logic.consumption_ocr import trusted_entry
+
 
 @dataclass(frozen=True)
 class ClarityCardSpec:
@@ -118,12 +120,13 @@ def parse_clarity_status(ocr_entries: list[dict[str, Any]]) -> dict[str, int] | 
         # Focus on the left Clarity readout area when box coordinates are present.
         if center is not None and (center[0] > 480 or center[1] < 320 or center[1] > 500):
             continue
-        match = re.search(r"(\d{1,4})\s*/\s*(\d{2,4})", text)
+        match = re.search(r"(?<!\d)(\d{1,6})\s*/\s*(\d{2,4})(?!\d)", text)
         if not match:
             continue
         current = int(match.group(1))
         total = int(match.group(2))
-        if total > 0 and 0 <= current <= total * 2:
+        # The picker can show well over twice the natural recovery cap (1022/318).
+        if total > 0:
             return {
                 "current": current,
                 "total": total,
@@ -137,10 +140,10 @@ def parse_clarity_cards(ocr_entries: list[dict[str, Any]]) -> list[dict[str, Any
     cards: list[dict[str, Any]] = []
     for spec in CLARITY_CARDS:
         card_texts: list[str] = []
-        count: int | None = None
+        counts: set[int] = set()
         is_limited = False
         unavailable = False
-        huashi_remaining: int | None = None
+        uncertain = False
 
         for entry in ocr_entries or ():
             if not isinstance(entry, dict):
@@ -151,25 +154,33 @@ def parse_clarity_cards(ocr_entries: list[dict[str, Any]]) -> list[dict[str, Any
             center = _entry_center(entry)
             if not _point_in_roi(center, spec.card_roi):
                 continue
+            in_count = _point_in_roi(center, spec.count_roi)
+            if not trusted_entry(entry):
+                if (in_count and re.search(r"[\dOo]", text)) or any(kw in text for kw in _UNAVAILABLE_KEYWORDS):
+                    uncertain = True
+                continue
             card_texts.append(text)
             if any(kw in text for kw in _LIMITED_KEYWORDS):
                 is_limited = True
             if any(kw in text for kw in _UNAVAILABLE_KEYWORDS):
                 unavailable = True
 
-            if spec.kind == "huashi":
-                limit_match = re.search(r"(\d{1,2})\s*/\s*8", text.replace("O", "0").replace("o", "0"))
+            if spec.kind == "huashi" and in_count:
+                limit_match = re.search(r"(?<!\d)([0-8])\s*/\s*8(?!\d)", text.replace("O", "0").replace("o", "0"))
                 if limit_match:
-                    huashi_remaining = int(limit_match.group(1))
-                    if huashi_remaining <= 0:
-                        unavailable = True
-            elif _point_in_roi(center, spec.count_roi):
+                    counts.add(int(limit_match.group(1)))
+            elif in_count:
                 norm = text.replace("O", "0").replace("o", "0").strip()
-                if re.fullmatch(r"\d{1,4}", norm):
-                    count = int(norm)
+                if re.fullmatch(r"\d{1,9}|\d{1,3}(?:[,，]\d{3}){1,2}", norm):
+                    counts.add(int(norm.replace(",", "").replace("，", "")))
+                elif re.search(r"\d", norm):
+                    uncertain = True
 
-        if count == 0 or not card_texts:
-            unavailable = True
+        if uncertain or len(counts) > 1 or (unavailable and any(counts)):
+            count, unavailable = None, False
+        else:
+            count = next(iter(counts), None)
+            unavailable = unavailable or count == 0
 
         cards.append(
             {
@@ -178,7 +189,7 @@ def parse_clarity_cards(ocr_entries: list[dict[str, Any]]) -> list[dict[str, Any
                 "kind": spec.kind,
                 "restore": spec.restore,
                 "order": spec.order,
-                "count": huashi_remaining if spec.kind == "huashi" else count,
+                "count": count,
                 "is_limited": is_limited,
                 "unavailable": unavailable,
                 "tap_point": spec.tap_point,
@@ -276,6 +287,50 @@ def popup_reports_no_stock(ocr_entries: list[dict[str, Any]]) -> bool:
 _CONFIRM_POPUP_CONTEXT_KEYWORDS = ("当前澄明度", "补充后澄明度", "恢复后澄明度", "使用后澄明度", "补充次数", "恢复次数")
 
 
+def clarity_popup_single_use(entries: list[dict[str, Any]]) -> bool:
+    """A quantity selector must positively show one use before submitting."""
+    controls = {"最少", "最多", "-1", "+1"}
+    control_rows: list[int] = []
+    status_rows: list[int] = []
+    for entry in entries:
+        point = _entry_center(entry)
+        if point is None or not _point_in_roi(point, CLARITY_POPUP_ROI):
+            continue
+        text = "".join(str(entry.get("text") or "").split())
+        if text in controls:
+            control_rows.append(point[1])
+        elif "澄明度" in text:
+            status_rows.append(point[1])
+    selector = bool(control_rows)
+    selected = False
+    for entry in entries:
+        text = "".join(str(entry.get("text") or "").split())
+        center = _entry_center(entry)
+        if center and not _point_in_roi(center, CLARITY_POPUP_ROI):
+            continue
+        if text in controls or any(label in text for label in ("补充次数", "恢复次数", "使用次数")):
+            selector = True
+        if clarity_popup_item_keys([entry]):
+            for amount in re.findall(r"(?:[xX×]|使用|消耗)(\d+)", text):
+                if not trusted_entry(entry) or int(amount) != 1:
+                    return False
+            continue
+        if center and not (480 <= center[0] <= 800 and 250 <= center[1] <= 500):
+            continue
+        if center and control_rows and not any(abs(center[1] - y) <= 24 for y in control_rows):
+            continue
+        if center and not control_rows and any(abs(center[1] - y) <= 16 for y in status_rows):
+            continue
+        match = re.fullmatch(r"(?:请选择)?(?:(?:补充|使用|恢复)次数[:：]?)?(\d+)(?:/(\d+))?次?", text)
+        if match:
+            if not trusted_entry(entry) or int(match[1]) != 1 or int(match[2] or 1) <= 0:
+                return False
+            selected = True
+        elif "/" in text and re.search(r"\d", text):
+            return False
+    return selected or not selector
+
+
 def clarity_popup_item_keys(ocr_entries: list[dict[str, Any]]) -> set[str]:
     """Read item names in the dialog, ignoring the picker cards visible behind it."""
     keys = set()
@@ -326,6 +381,8 @@ def find_clarity_popup_button(
             continue
         cx, cy = center
         if not (240 <= cx <= 1120 and 320 <= cy <= 660):
+            continue
+        if (kind == "confirm") != (cx >= 640):
             continue
         matches.append((cx, cy, text))
 

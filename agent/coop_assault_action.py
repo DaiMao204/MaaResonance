@@ -8,9 +8,10 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
-from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, tap_point
+from agent.consumption_ocr import ocr_roi
+from agent.utils.action_helpers import parse_action_param, poll_screen, tap_point
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
-from agent.utils.input_guard import safe_screencap, sleep_with_stop
+from agent.utils.input_guard import resolve_click_target_point, safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import dismiss_reward_popup_if_present, is_stopping, return_to_lobby
 from agent.utils.network_guard import exit_on_network_restart, retry_on_network_restart
 from maa_resonance.logic.coop_assault import (
@@ -55,7 +56,7 @@ def _task_state(context: Context, argv: Any) -> dict[str, Any]:
         _COOP_STATE_BY_TASK.pop(next(iter(_COOP_STATE_BY_TASK)))
     return _COOP_STATE_BY_TASK.setdefault(
         key,
-        {"initial_remaining": None, "steps": 0, "done": False},
+        {"initial_remaining": None, "submitted": 0, "prepared": None, "steps": 0, "done": False},
     )
 
 
@@ -73,6 +74,16 @@ def _resolve_coop_params(context: Context, argv: Any, param_attr: str) -> dict[s
     return merged
 
 
+def _matches_quota(state: dict[str, Any], remaining: int, limit: int) -> bool:
+    """Only issue another start once each previous start has a matching debit."""
+    submitted = state["submitted"]
+    initial = state["initial_remaining"]
+    return (
+        remaining > 0 and (limit <= 0 or submitted < limit)
+        and (initial is None or initial - remaining == submitted)
+    )
+
+
 def _should_fight_now(
     context: Context,
     image: Any,
@@ -86,7 +97,7 @@ def _should_fight_now(
         return False, False, None
 
     rem_entries = ocr_roi(context, image, f"{prefix}Rem", COOP_REMAINING_ROI)
-    rem_pair = parse_coop_remaining_attempts(rem_entries) or parse_coop_remaining_attempts(full_entries)
+    rem_pair = parse_coop_remaining_attempts([*rem_entries, *full_entries])
     if rem_pair is None:
         return True, False, None
 
@@ -97,13 +108,8 @@ def _should_fight_now(
 
     params = _resolve_coop_params(context, argv, param_attr)
     max_runs = int(params.get("max_runs", 0) or 0)
-    runs_done = max(0, int(state["initial_remaining"]) - remaining)
     step_cap = (max_runs if max_runs > 0 else 10) + 3
-    should_fight = (
-        remaining > 0
-        and (max_runs <= 0 or runs_done < max_runs)
-        and int(state["steps"]) < step_cap
-    )
+    should_fight = _matches_quota(state, remaining, max_runs) and int(state["steps"]) < step_cap
     return True, should_fight, rem_pair
 
 
@@ -141,8 +147,9 @@ class CoopAssaultShouldFinishRecognition(CustomRecognition):
             params = _resolve_coop_params(context, argv, "custom_recognition_param")
             limit = int(params.get("max_runs", 0) or 0)
             remaining = rem_pair[0]
-            initial = _task_state(context, argv)["initial_remaining"]
-            if remaining == 0 or (limit > 0 and initial - remaining >= limit):
+            state = _task_state(context, argv)
+            if (state["initial_remaining"] - remaining == state["submitted"]
+                    and (remaining == 0 or (limit > 0 and state["submitted"] >= limit))):
                 return CustomRecognition.AnalyzeResult(box=[990, 15, 260, 60], detail={"remaining": rem_pair})
         return None
 
@@ -163,6 +170,7 @@ class CoopAssaultEnterHubAction(CustomAction):
     @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _task_state(context, argv)
+        state["prepared"] = None
 
         prefix = f"{argv.node_name}_Hub"
         params = _resolve_coop_params(context, argv, "custom_action_param")
@@ -223,34 +231,39 @@ class CoopAssaultEnterHubAction(CustomAction):
         return CustomAction.RunResult(success=not is_stopping(context))
 
 
+def _wait_for_prepare(context: Context, prefix: str) -> Any | None:
+    for attempt in range(5):
+        img = safe_screencap(context)
+        if img is None:
+            return None
+        entries = ocr_roi(context, img, f"{prefix}Prep{attempt}", [300, 80, 820, 520])
+        if is_coop_prepare_entries(entries):
+            return img
+        if not sleep_with_stop(context, 0.5):
+            return None
+    return None
+
+
 def _select_difficulty_and_enter(
     context: Context,
     prefix: str,
     preferred_difficulty: int,
+    img: Any = None,
 ) -> bool:
-    for attempt in range(5):
-        img = safe_screencap(context)
-        if img is None:
-            return False
-        entries = ocr_roi(context, img, f"{prefix}Prep{attempt}", [300, 80, 820, 520])
-        if not is_coop_prepare_entries(entries):
-            if not sleep_with_stop(context, 0.5):
-                return False
-            continue
-        unlocked = detect_unlocked_coop_difficulties(img)
-        chosen_diff, diff_pt = choose_coop_difficulty_point(unlocked, preferred_difficulty)
-        if not tap_point(context, f"{prefix}Diff{chosen_diff}", diff_pt):
-            return False
-        if not sleep_with_stop(context, 0.55):
-            return False
-        enter_entries = ocr_roi(context, img, f"{prefix}PrepBtn", COOP_PREPARE_ENTER_ROI)
-        enter_pt = find_coop_prepare_enter_point(enter_entries)
-        if not tap_point(context, f"{prefix}EnterFormation", enter_pt):
-            return False
-        if not sleep_with_stop(context, 1.25):
-            return False
-        return True
-    return False
+    if img is None:
+        img = _wait_for_prepare(context, prefix)
+    if img is None:
+        return False
+    unlocked = detect_unlocked_coop_difficulties(img)
+    chosen_diff, diff_pt = choose_coop_difficulty_point(unlocked, preferred_difficulty)
+    if not tap_point(context, f"{prefix}Diff{chosen_diff}", diff_pt) or not sleep_with_stop(context, 0.55):
+        return False
+    current = _wait_for_prepare(context, f"{prefix}Verify")
+    if current is None:
+        return False
+    enter_entries = ocr_roi(context, current, f"{prefix}PrepBtn", COOP_PREPARE_ENTER_ROI)
+    enter_pt = find_coop_prepare_enter_point(enter_entries)
+    return tap_point(context, f"{prefix}EnterFormation", enter_pt) and sleep_with_stop(context, 1.25)
 
 
 @AgentServer.custom_action("coop_assault_prepare_and_enter")
@@ -261,34 +274,49 @@ class CoopAssaultPrepareAndEnterAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _task_state(context, argv)
         state["steps"] = int(state["steps"]) + 1
+        state["prepared"] = None
         prefix = f"{argv.node_name}_Fight{state['steps']}"
         params = _resolve_coop_params(context, argv, "custom_action_param")
         preference = str(params.get("boss_preference") or "alive_first")
         preferred_diff = int(params.get("preferred_difficulty", 0) or 0)
+        max_runs = int(params.get("max_runs", 0) or 0)
 
-        img = safe_screencap(context)
-        if img is None:
-            return CustomAction.RunResult(success=False)
-        full_entries = ocr_roi(context, img, f"{prefix}Scan", [0, 0, 1280, 720])
-        slots = parse_coop_boss_slots(full_entries)
-        chosen_slot = choose_coop_boss_slot(slots, preference=preference)
-        if chosen_slot is None:
-            print("[CoopAssault] 未能识别到可挑战的 BOSS 节点。", flush=True)
-            return CustomAction.RunResult(success=False)
-
-        print(
-            f"[CoopAssault] 选择讨伐目标：{chosen_slot['name']} "
-            f"(slot={chosen_slot['slot']}, hp={chosen_slot['hp_pct']}%)",
-            flush=True,
-        )
-        if not tap_point(context, f"{prefix}BossTap", chosen_slot["tap_point"]):
-            return CustomAction.RunResult(success=False)
-        if not sleep_with_stop(context, 1.1):
-            return CustomAction.RunResult(success=False)
-
-        if not _select_difficulty_and_enter(context, prefix, preferred_diff):
-            return CustomAction.RunResult(success=False)
-        return CustomAction.RunResult(success=not is_stopping(context))
+        tried: set[str] = set()
+        before = None
+        for attempt in range(3):
+            img = safe_screencap(context)
+            if img is None or is_stopping(context):
+                return CustomAction.RunResult(success=False)
+            entries = ocr_roi(context, img, f"{prefix}Scan{attempt}", [0, 0, 1280, 720])
+            if not is_coop_boss_map_entries(entries) or is_coop_prepare_entries(entries):
+                return CustomAction.RunResult(success=False)
+            local = ocr_roi(context, img, f"{prefix}Remaining{attempt}", COOP_REMAINING_ROI)
+            remaining = parse_coop_remaining_attempts([*local, *entries])
+            if not remaining or not _matches_quota(state, remaining[0], max_runs) or (before and remaining != before):
+                return CustomAction.RunResult(success=False)
+            before = remaining
+            if state["initial_remaining"] is None:
+                state["initial_remaining"] = remaining[0]
+            slots = [s for s in parse_coop_boss_slots(entries, img) if s["slot"] not in tried]
+            chosen = choose_coop_boss_slot(slots, preference=preference)
+            if not chosen:
+                print("[CoopAssault] 指定目标已锁定或未找到可挑战的 BOSS。", flush=True)
+                return CustomAction.RunResult(success=False)
+            print(f"[CoopAssault] 选择讨伐目标：{chosen['name']} (slot={chosen['slot']}, hp={chosen['hp_pct']}%)", flush=True)
+            tried.add(chosen["slot"])
+            if not tap_point(context, f"{prefix}BossTap", chosen["tap_point"]) or not sleep_with_stop(context, 1.1):
+                return CustomAction.RunResult(success=False)
+            prepared = _wait_for_prepare(context, prefix)
+            if prepared is not None:
+                ok = _select_difficulty_and_enter(context, prefix, preferred_diff, prepared)
+                if ok:
+                    state["prepared"] = remaining[0]
+                return CustomAction.RunResult(success=ok and not is_stopping(context))
+            # Only the automatic mode may try another target, and only after
+            # rechecking both the map and remaining quota on a fresh frame.
+            if preference != "alive_first":
+                break
+        return CustomAction.RunResult(success=False)
 
 
 @AgentServer.custom_action("coop_assault_select_diff_and_enter")
@@ -301,6 +329,23 @@ class CoopAssaultSelectDiffAndEnterAction(CustomAction):
         preferred_diff = int(params.get("preferred_difficulty", 0) or 0)
         ok = _select_difficulty_and_enter(context, f"{argv.node_name}_Modal", preferred_diff)
         return CustomAction.RunResult(success=ok and not is_stopping(context))
+
+
+@AgentServer.custom_action("coop_assault_start_battle")
+class CoopAssaultStartBattleAction(CustomAction):
+    """Consume a single map authorization before clicking START BATTLE."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        state = _task_state(context, argv)
+        limit = int(_resolve_coop_params(context, argv, "custom_action_param").get("max_runs", 0) or 0)
+        remaining = state["prepared"]
+        point = resolve_click_target_point(getattr(argv, "box", None))
+        if point is None or remaining is None or not _matches_quota(state, remaining, limit):
+            print("[CoopAssault] 未核实新的讨伐次数或已达上限，停止出击。", flush=True)
+            return False
+        state["prepared"] = None
+        state["submitted"] += 1
+        return tap_point(context, f"{argv.node_name}Guarded", point)
 
 
 @AgentServer.custom_action("coop_assault_claim_and_finish")

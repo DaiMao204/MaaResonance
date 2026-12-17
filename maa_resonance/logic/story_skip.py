@@ -95,7 +95,7 @@ def find_story_confirm_point(center_entries: list[dict[str, Any]]) -> tuple[int,
         if "".join(_entry_text(entry).split()) not in ("确认", "确定", "确认跳过", "确定跳过"):
             continue
         cx, cy = _entry_center(entry)
-        if 360 <= cy <= 560 and 300 <= cx <= 980:
+        if 360 <= cy <= 560 and 300 <= cx <= 1020:
             buttons.append((cx, cy))
     return buttons[0] if len(buttons) == 1 else None
 

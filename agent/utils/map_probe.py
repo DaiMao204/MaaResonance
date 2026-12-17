@@ -514,6 +514,44 @@ def map_station_candidates(
     }
 
 
+def _recover_sparse_view(context: Context, image: Any, candidates: list[tuple[int, int]],
+                         attempts: list[dict[str, Any]], max_steps: int) -> bool:
+    """Pan towards visible stations without accepting a two-point map fit."""
+    if attempts[-1]["step"] >= max_steps or not candidates:
+        return False
+    pans = [item["edge_pan"] for item in attempts if "edge_pan" in item]
+    if len(pans) >= 2 or getattr(context.tasker, "stopping", False) is True:
+        return False
+    xs, ys = zip(*candidates)
+    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+    dx = 510 if cx < 550 else -510 if cx > 730 else 0
+    dy = 330 if cy < 315 else -330 if cy > 405 else 0
+    if not (dx or dy) or (pans and pans[-1] == [-dx, -dy]):
+        return False
+    # A load screen, city and dialog can also contain colored dots. Never
+    # swipe them. Use map-specific controls, not a city or the quest text.
+    if destination_detail_panel_hit(context, image):
+        return False
+    for name, labels, roi in (
+        ("RouteEdgeLegend", ["图示", "路线图"], [285, 0, 210, 95]),
+        ("RouteEdgeNavigation", ["导航至", "主线任务车站"], [840, 610, 440, 110]),
+    ):
+        result = context.run_recognition(name, image, {name: {
+            "recognition": "OCR", "expected": labels, "roi": roi, "action": "DoNothing",
+        }})
+        if result and result.hit:
+            break
+    else:
+        return False
+    x, y = 600 - dx // 2, 360 - dy // 2
+    job = context.tasker.controller.post_swipe(x, y, x + dx, y + dy, 1050).wait()
+    if not job.succeeded:
+        return False
+    attempts[-1]["edge_pan"] = [dx, dy]
+    time.sleep(0.65)
+    return True
+
+
 def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> dict[str, Any]:
     """把路线图拖到目标城市附近，并验证性地点选目标城市。"""
     destination_city = str(params.get("destination_city") or params.get("city") or "").strip()
@@ -585,6 +623,9 @@ def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> 
             if location is None:
                 attempt["reason"] = "locate_map_failed"
                 attempts.append(attempt)
+                if _recover_sparse_view(context, image, station_candidates, attempts, max_steps):
+                    last_target_point = None
+                    continue
                 result["reason"] = "locate_map_failed"
                 return result
 
@@ -835,6 +876,10 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                         )
                         return result
                 attempts.append(attempt)
+                if _recover_sparse_view(context, image, station_candidates, attempts, max_steps):
+                    last_target_point = None
+                    stalled_steps = 0
+                    continue
                 result["reason"] = "locate_map_failed"
                 return result
 

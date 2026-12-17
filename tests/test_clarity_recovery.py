@@ -40,6 +40,29 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
         status = parse_clarity_status(self._sample_screen_entries())
         self.assertEqual(status, {"current": 29, "total": 288, "remaining_gap": 259})
 
+    def test_large_medicine_stacks_and_over_cap_clarity_on_picker(self) -> None:
+        # Text, centers and scores from the 1280x720 emulator replay.
+        def read(text, x, y, score):
+            return dict(text=text, center_x=x, center_y=y, score=score)
+
+        picker = [
+            read("请选择恢复方式", 446.5, 366.5, 0.978), read("1022/318", 276.5, 431, 0.996),
+            read("0", 78, 635, 0.857), read("获取途径", 188.5, 592.5, 0.999),
+            read("101", 379, 634, 0.990), read("69983", 679.5, 636.5, 0.942),
+            read("每日限购8/8", 1005, 522.5, 0.985),
+        ]
+        cards = parse_clarity_cards(picker)
+        self.assertEqual([c["count"] for c in cards], [0, 101, 69983, 8])
+        params = {"candy_use_limit": 1, "huashi_use_limit": 1}
+        self.assertEqual(choose_clarity_card(cards, limits=parse_clarity_limits(params))["key"], "candy")
+        self.assertEqual(parse_clarity_status(picker), {"current": 1022, "total": 318, "remaining_gap": 0})
+        self.assertEqual(self.run_recovery(params, [picker]), (False, [], {}))
+        low = [dict(e, text="5/318") if e["text"] == "1022/318" else e for e in picker]
+        popup = [{"text": "使用仙人掌能量跳糖"}, {"text": "确认", "box": [970, 570, 60, 30]}]
+        after = [dict(e, text="69，982") if e["text"] == "69983" else e for e in low]
+        self.assertEqual(self.run_recovery(params, [low, popup, after]),
+                         (True, [(790, 585), (1000, 585), (63, 32)], {"candy": 1}))
+
     def test_parse_and_choose_prioritizes_time_limited_medicine_and_skips_huashi_by_default(self) -> None:
         cards = parse_clarity_cards(self._sample_screen_entries())
         self.assertEqual([c["count"] for c in cards], [3, 1, 15, 8])
@@ -161,6 +184,7 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
                                custom_action_param=limits)
         with (
             patch.dict(recovery._CLARITY_USED_BY_TASK, {71: counts}, clear=True),
+            patch.object(recovery, "_PENDING_RECOVERY_TASKS", set()),
             patch.object(recovery, "safe_screencap", return_value=object(), side_effect=captures),
             patch.object(recovery, "sleep_with_stop", return_value=True),
             patch.object(recovery, "ocr_roi", side_effect=screens),
@@ -174,7 +198,7 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
 
         screen = self._sample_screen_entries()
         limits = {"huashi_use_limit": 1}
-        dialog = [{"text": "使用桦石"}, {"text": "请选择补充次数"}, {"text": "确定", "box": [970, 570, 60, 30]}]
+        dialog = [{"text": "使用桦石"}, {"text": "请选择补充次数"}, {"text": "1/8"}, {"text": "确定", "box": [970, 570, 60, 30]}]
 
         before = self.run_recovery(limits, [screen], captures=[1, NetworkRestartedToLobbyError()])
         self.assertEqual(before, (True, [(1085, 585)], {}))
@@ -238,12 +262,49 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
     def test_eighth_verified_use_counts_once_and_ninth_never_taps(self) -> None:
         screen = self._sample_screen_entries()
         confirmed = [dict(entry, text="每日限购7/8") if entry["text"] == "每日限购8/8" else entry for entry in screen]
-        dialog = [{"text": "使用桦石"}, {"text": "请选择补充次数"}, {"text": "确定", "box": [970, 570, 60, 30]}]
+        dialog = [{"text": "使用桦石"}, {"text": "请选择补充次数"}, {"text": "1/8"}, {"text": "确定", "box": [970, 570, 60, 30]}]
         limits = {"huashi_use_limit": -1}
         self.assertEqual(self.run_recovery(limits, [screen, dialog, confirmed], {"huashi": 7}),
                          (True, [(1085, 585), (1000, 585), (63, 32)], {"huashi": 8}))
         self.assertEqual(self.run_recovery(limits, [screen], {"huashi": 8}),
                          (False, [], {"huashi": 8}))
+
+    def test_single_huashi_confirmation_requires_single_quantity_and_consistent_receipt(self):
+        screen = self._sample_screen_entries()
+        limits = {"huashi_use_limit": 1}
+        dialog = [{"text": "使用桦石"}, {"text": "请选择补充次数"},
+                  {"text": "确定", "box": [970, 570, 60, 30]}, {"text": "取消", "box": [300, 570, 60, 30]}]
+        for quantity in ([], [{"text": "3/8"}], [{"text": "1/8", "score": 0.1}],
+                         [{"text": "1/8"}, {"text": "使用桦石×3"}],
+                         [{"text": "1/8"}, {"text": "3/8", "score": 0.1}]):
+            with self.subTest(quantity=quantity):
+                self.assertEqual(self.run_recovery(limits, [screen, dialog + quantity]),
+                                 (False, [(1085, 585), (330, 585)], {}))
+        dialog.append({"text": "1/8"})
+        for remaining in (5, 7, 8):
+            after = [dict(e, text=f"每日限购{remaining}/8") if e["text"] == "每日限购8/8" else e for e in screen]
+            with self.subTest(remaining=remaining):
+                ok, taps, counts = self.run_recovery(limits, [screen, dialog, dialog, dialog, after])
+                self.assertEqual(ok, remaining == 7)
+                self.assertEqual(taps.count((1000, 585)), 1)
+                self.assertEqual(counts, {"huashi": 1} if remaining == 7 else {})
+            if remaining == 5:
+                self.assertEqual(self.run_recovery(limits, [screen, dialog, after + [{"text": "已恢复"}]]),
+                                 (False, [(1085, 585), (1000, 585)], {}))
+            elif remaining == 7:
+                self.assertEqual(self.run_recovery(limits, [screen, dialog, screen, after]),
+                                 (True, [(1085, 585), (1000, 585), (63, 32)], {"huashi": 1}))
+
+    def test_untrusted_stock_cannot_authorize_recovery_or_escalate_to_huashi(self):
+        limits = {"candy_use_limit": 1, "huashi_use_limit": 1}
+        screen = [e for e in self._sample_screen_entries() if e["text"] != "15"]
+        for value in ("0", "1", "无库存"):
+            for score in (0.10, float("nan"), None):
+                with self.subTest(value=value, score=score):
+                    stock = {"text": value, "box": [664, 627, 28, 16], "score": score}
+                    self.assertEqual(self.run_recovery(limits, [screen + [stock]]), (False, [], {}))
+        conflicting = [{"text": str(i), "box": [664, 627, 28, 16]} for i in (1, 0)]
+        self.assertEqual(self.run_recovery(limits, [screen + conflicting]), (False, [], {}))
 
     def test_finished_task_releases_only_its_own_quota(self) -> None:
         sinks = []
@@ -265,14 +326,18 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
             module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "agent" / "clarity_recovery_action.py"))
         sink, = sinks
         counts = module["_CLARITY_USED_BY_TASK"]
+        pending = module["_PENDING_RECOVERY_TASKS"]
+        pending.update((71, 72))
         counts.update({71: {"roll": 1}, 72: {"huashi": 8}})
         task = SimpleNamespace(task_id=71)
         sink.on_tasker_task(None, events.Starting, task)
         self.assertEqual(counts, {71: {"roll": 1}, 72: {"huashi": 8}})
         sink.on_tasker_task(None, events.Succeeded, task)
         self.assertEqual(counts, {72: {"huashi": 8}})
+        self.assertEqual(pending, {72})
         sink.on_tasker_task(None, events.Failed, SimpleNamespace(task_id=72))
         self.assertEqual(counts, {})
+        self.assertEqual(pending, set())
 
 
 if __name__ == "__main__":
