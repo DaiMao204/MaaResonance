@@ -24,6 +24,7 @@ from maa_resonance.logic.map_locator import rounded_point
 from maa_resonance.logic.map_locator import station_icon_kind
 from maa_resonance.logic.map_locator import station_by_name
 
+from .input_guard import _raw_screencap, sleep_with_stop
 from .recognition import _box_center_point
 from .recognition import _box_xywh
 from .recognition import _recognition_result_items
@@ -59,13 +60,7 @@ def _int_param(params: dict[str, Any], key: str, default: int) -> int:
 
 
 def controller_screencap_image(context: Context) -> Any | None:
-    try:
-        job = context.tasker.controller.post_screencap().wait()
-        if not getattr(job, "succeeded", False):
-            return None
-        return job.get()
-    except Exception:
-        return getattr(context.tasker.controller, "cached_image", None)
+    return _raw_screencap(context)
 
 
 def _slow_drag_duration(distance: int, duration: int) -> int:
@@ -517,8 +512,17 @@ def map_station_candidates(
 def _recover_sparse_view(context: Context, image: Any, candidates: list[tuple[int, int]],
                          attempts: list[dict[str, Any]], max_steps: int) -> bool:
     """Pan towards visible stations without accepting a two-point map fit."""
-    if attempts[-1]["step"] >= max_steps or not candidates:
+    if attempts[-1]["step"] >= max_steps:
         return False
+    if not candidates:
+        # The map controls can be visible before any station icons have faded
+        # back in after closing a panel. Wait once without dragging blindly.
+        if any(item.get("empty_map_retry") for item in attempts):
+            return False
+        if not sleep_with_stop(context, 0.4):
+            return False
+        attempts[-1]["empty_map_retry"] = True
+        return True
     pans = [item["edge_pan"] for item in attempts if "edge_pan" in item]
     if len(pans) >= 2 or getattr(context.tasker, "stopping", False) is True:
         return False

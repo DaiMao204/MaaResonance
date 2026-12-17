@@ -21,8 +21,12 @@ from maa_resonance.logic.mainline_quest import (
     SCREEN_WIDTH,
     TOP_RIGHT_TASK_PANEL_ROI,
     compute_city_avatar_target,
+    freeport_battle_target,
+    is_freeport_battle_task,
     is_agency_menu_without_chapter,
     parse_mainline_task_summary,
+    mainline_tracking_status,
+    quest_panel_anchor,
     select_best_quest_icon,
     select_lobby_quest_button,
     select_mainline_chapter,
@@ -149,7 +153,7 @@ class MainlineAgencyHomeRecognition(CustomRecognition):
 
 
 def _ocr_roi(context: Context, image: Any, node_name: str, roi: list[int]) -> list[dict[str, Any]]:
-    return ocr_roi(context, image, node_name, roi)
+    return ocr_roi(context, image, node_name, roi, include_score=True)
 
 
 def _tap_box(context: Context, node_name: str, box: tuple[int, int, int, int]) -> bool:
@@ -312,12 +316,77 @@ class MainlineCitySweepAndTapQuestAction(CustomAction):
             list(TOP_RIGHT_TASK_PANEL_ROI),
         )
         summary = parse_mainline_task_summary(task_entries) or "未知任务"
+        # Only the battle variant of 8-2 has a verified non-book target.
+        if is_freeport_battle_task(task_entries) and _matches_scene(context, image, CITY_CHECKS):
+            def target(frame, tag):
+                labels = _ocr_roi(context, frame, f"{argv.node_name}Freeport{tag}", [0, 90, 1000, 535])
+                return freeport_battle_target(frame, labels)
+
+            first = target(image, "First")
+            if first and sleep_with_stop(context, 0.35):
+                fresh = safe_screencap(context)
+                if _has_game_frame(fresh) and _matches_scene(context, fresh, CITY_CHECKS):
+                    panel = _ocr_roi(context, fresh, f"{argv.node_name}Recheck", list(TOP_RIGHT_TASK_PANEL_ROI))
+                    current = target(fresh, "Second") if is_freeport_battle_task(panel) else None
+                    if current and all(abs(a - b) <= 5 for a, b in zip(first, current)):
+                        print("[MainlineAdvance] 已确认自由港迎战目标，进入莉薇娅的战斗编队。", flush=True)
+                        return tap_point(context, f"{argv.node_name}FreeportBattle", current)
         print(
             f"[MainlineAdvance] WARNING: 未在当前城市扫描到主线任务图标（当前右侧任务：{summary}），"
             "请确认是否为制作/非城市对话任务或手动介入处理。",
             flush=True,
         )
         return False
+
+
+def _verify_tracked_mainline(context: Context, name: str, image: Any) -> Any | None:
+    header = _ocr_roi(context, image, f"{name}TaskTitle", [990, 112, 220, 69])
+    title = quest_panel_anchor(header, lobby=True)
+    if not title or not tap_point(context, name, title):
+        print("[MainlineAdvance] 无法打开任务列表，请确认已追踪可推进的主线。", flush=True)
+        return None
+    expanded = False
+    category = None
+    status = "unknown"
+    for _ in range(5):
+        if not sleep_with_stop(context, 0.42):
+            return None
+        frame = safe_screencap(context)
+        if not _has_game_frame(frame):
+            return None
+        entries = _ocr_roi(context, frame, f"{name}Category", [798, 80, 470, 178])
+        category = quest_panel_anchor(entries, lobby=False)
+        if not category:
+            continue
+        panel = mainline_tracking_status(entries)
+        if panel == "collapsed":
+            if not expanded:
+                if not tap_point(context, name, category):
+                    return None
+                expanded = True
+            continue
+        if panel == "finished":
+            status = panel
+            break
+        selected = _ocr_roi(context, frame, f"{name}SelectedTask", [28, 89, 567, 84])
+        button = _ocr_roi(context, frame, f"{name}Tracking", [365, 610, 128, 56])
+        status = mainline_tracking_status(entries + selected + button)
+        if status != "unknown":
+            break
+    if status != "tracked":
+        reason = {"finished": "主线未完待续，暂无可推进章节", "untracked": "请先追踪主线任务"}.get(
+            status, "无法核实主线追踪状态，请检查任务列表")
+        print(f"[MainlineAdvance] {reason}，未启程。", flush=True)
+    # Close only a verified task panel, never change the user's tracking choice.
+    if not category or not is_top_back_button_visible(frame) or not tap_point(context, name, (83, 35)):
+        return None
+    for _ in range(5):
+        if not sleep_with_stop(context, 0.4):
+            return None
+        lobby = safe_screencap(context)
+        if _has_game_frame(lobby) and _matches_scene(context, lobby, LOBBY_CHECKS):
+            return lobby if status == "tracked" else None
+    return None
 
 
 @AgentServer.custom_action("mainline_lobby_advance_action")
@@ -372,7 +441,11 @@ class MainlineLobbyAdvanceAction(CustomAction):
             )
             return _tap_box(context, argv.node_name, target_box)
 
-        # No quest badge on current stop's right-side buttons -> open world map via 启程.
+        # A side quest can be tracked after the last chapter. Check the mainline
+        # category explicitly before letting the route planner start a journey.
+        image = _verify_tracked_mainline(context, argv.node_name, image)
+        if image is None:
+            return False
         depart_entries = _ocr_roi(
             context,
             image,

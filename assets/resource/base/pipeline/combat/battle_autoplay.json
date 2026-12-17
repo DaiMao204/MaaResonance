@@ -149,6 +149,52 @@
             "AutoBattleSettlementFailed"
         ]
     },
+    "AutoBattleSettlementAfterNext": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "timeout": 8000,
+        "next": [
+            "AutoBattleDismissTrainingRecords",
+            "AutoBattleSettleExitedToTraining",
+            "AutoBattleSettleExitedToMainMap",
+            "AutoBattleSettleExitedToCruise",
+            "AutoBattleSettleExitedToFormation",
+            "AutoBattlePostStorySkip",
+            "AutoBattleSettleMissionTap",
+            "AutoBattleSettleNextTapByTemplate",
+            "AutoBattleSettleNextTapByOcr",
+            "AutoBattleSettleBannerWait01",
+            "AutoBattleSettleExitedToCity"
+        ],
+        "on_error": [
+            "AutoBattleSettlementFailed"
+        ]
+    },
+    "AutoBattleSettleExitedToCity": {
+        "recognition": "And",
+        "all_of": [
+            "AutoBattleCityFameIcon",
+            "AutoBattleCityDevelopmentOrFame"
+        ],
+        "action": "DoNothing",
+        "next": [
+            "AutoBattleDone"
+        ]
+    },
+    "AutoBattleCityFameIcon": {
+        "recognition": "TemplateMatch",
+        "template": "fame.png",
+        "threshold": 0.88,
+        "roi": [25, 634, 74, 73],
+        "action": "DoNothing"
+    },
+    "AutoBattleCityDevelopmentOrFame": {
+        "recognition": "OCR",
+        "expected": ["城市发展度", "声望等级"],
+        "roi": [75, 573, 393, 120],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
     "AutoBattleDismissTrainingRecords": {
         "recognition": "OCR",
         "expected": [
@@ -278,7 +324,7 @@
         "custom_action": "guarded_click",
         "post_delay": 1200,
         "next": [
-            "AutoBattleSettlementPoll01"
+            "AutoBattleSettlementAfterNext"
         ]
     },
     "AutoBattleSettleNextTapByOcr": {
@@ -296,7 +342,7 @@
         "custom_action": "guarded_click",
         "post_delay": 1200,
         "next": [
-            "AutoBattleSettlementPoll01"
+            "AutoBattleSettlementAfterNext"
         ]
     },
     "AutoBattleSettleBannerWait01": {

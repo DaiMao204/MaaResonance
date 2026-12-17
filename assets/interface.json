@@ -9,7 +9,7 @@
     "license": "AGPL-3.0-only",
     "welcome": "当前处于公开测试阶段，主要测试功能稳定性。遇到异常请附带 MXU 日志、任务配置和出错界面截图反馈。",
     "github": "https://github.com/DaiMao204/MaaResonance",
-    "version": "v2.1.0-beta.1",
+    "version": "v2.1.0-beta.2",
     "mirrorchyan_rid": "MaaResonance",
     "mirrorchyan_multiplatform": true,
     "controller": [
@@ -38,7 +38,7 @@
         {
             "name": "Win32BackgroundWindowPos",
             "label": "PC 客户端（后台-移窗不抢鼠标）",
-            "description": "不移动物理鼠标，点击或滑动时会短暂平移后台游戏窗口对齐光标（游戏窗口可被遮挡但不可最小化）。",
+            "description": "不移动物理鼠标，点击或滑动时会短暂平移后台游戏窗口对齐光标（游戏窗口可被遮挡但不可最小化）。若出现单侧黑边或截图裁切，请改用后台-移光标。",
             "type": "Win32",
             "display_short_side": 720,
             "win32": {

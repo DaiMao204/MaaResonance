@@ -31,6 +31,107 @@ def row(text, x=700, y=200):
 
 
 class IslandLiveRegressionTests(unittest.TestCase):
+    def test_pc_slow_drawer_mumu_empty_drawer_and_changed_page(self):
+        # 第 47 包 PC 两次早期轮询只读到 SUPERMAN，回主页时才出现好友页签。
+        header = [row("FRIEND"), row("好友"), row("清扫"), row("治安"), row("访问记录")]
+        for case, expected in (
+            ("PC", ["OpenDrawer0", "SelectTab", "VisitFirst"]),
+            ("PC-late", ["OpenDrawer0", "SelectTab", "VisitFirst"]),
+            ("MuMu", ["OpenDrawer0", "SelectTab"]),
+            ("retry", ["OpenDrawer0", "OpenDrawer1", "SelectTab", "VisitFirst"]),
+            ("other-page", ["OpenDrawer0"]), ("lost-after-tab", ["OpenDrawer0", "SelectTab"]),
+        ):
+            def read(_, frame, name, roi, **kwargs):
+                if name.startswith("FHdr0_"):
+                    if case == "PC" and name in ("FHdr0_0", "FHdr0_1"):
+                        return [row("SUPERMAN TACH")]
+                    if case == "PC-late" and not name.endswith("late"):
+                        return []
+                    if case in ("retry", "other-page"):
+                        return []
+                if case == "lost-after-tab" and "AfterTab" in name:
+                    return [row("管理中心")]
+                if name.startswith("FHdr"):
+                    return header
+                if name == "List":
+                    return [row("2", 155, 670), row("/", 161, 461)] if case == "MuMu" else [row("访问", 515, 237)]
+                if case == "retry":
+                    return {"RetryMainTop": [row("管理中心"), row("装修商店")],
+                            "RetryMainDock": [row("巡逻"), row("导航")]}.get(name, [])
+                return []
+
+            with self.subTest(case=case), ExitStack() as stack:
+                for key, value in (("safe_screencap", object()), ("sleep_with_stop", True), ("is_stopping", False),
+                                   ("_ensure_on_island_main", True), ("_is_on_friend_island", True)):
+                    stack.enter_context(patch.object(action, key, return_value=value))
+                stack.enter_context(patch.object(action, "ocr_roi", side_effect=read))
+                tap = stack.enter_context(patch.object(action, "tap_point", return_value=True))
+                state = action._IslandExecState()
+                ok = action._open_friends_drawer_and_visit_first(
+                    None, "", action.ISLAND_FRIENDS_SECURITY_TAB_POINT, state=state,
+                )
+                self.assertEqual(ok, "VisitFirst" in expected)
+                self.assertEqual([c.args[1] for c in tap.call_args_list], expected)
+                self.assertEqual(state.failed("friends_social"), case in ("other-page", "lost-after-tab"))
+                self.assertEqual(any(s.status == "skipped" for s in state.skipped), case == "MuMu")
+
+    def test_pc_full_trash_station_late_capacity_notice_vetoes_apparent_decrease(self):
+        for late in (False, True):
+            def read(_, frame, name, roi, **kwargs):
+                if name == "TrashBtns":
+                    return [row("一键收取", 1168, 644)]
+                if name == "TrashFeedback":
+                    return [row("x100", 600, 342)]
+                if late and name == "TrashFeedbackAfter0":
+                    return [row("压缩垃圾暂存区容量不足", 640, 359)]
+                if name.startswith("TrashSto"):
+                    return [row("400/2700" if late and "After" in name else "5400/2700")]
+                return []
+
+            with self.subTest(late=late), ExitStack() as stack:
+                state = action._IslandExecState()
+                tap = self._simulate(stack, read)
+                info = action._scan_and_maybe_collect_trash(None, "", collect_trash=True, state=state)
+                self.assertEqual(bool(info.get("collection_blocked")), late)
+                self.assertEqual(state.trash_blocks_collected, 0)
+                self.assertFalse(state.executed)
+                self.assertEqual([c.args[1] for c in tap.call_args_list], ["TapBroom", "TapCollect"])
+
+    def test_pc_and_mumu_pending_trash_uses_only_the_matching_field(self):
+        label = row("待压缩垃圾数量：", 665, 174)
+        low = dict(row("2", 739, 176), score=.1904)
+        high = dict(row("25954572", 805, 173), score=.9994)
+        for device, entries, expected in (
+            ("PC", [label, low, high], 25_954_572),
+            ("PC", [high, low, label, high], 25_954_572),
+            ("MuMu", [row("待压缩垃圾数量：9,863,037", 735, 175)], 9_863_037),
+            ("MuMu", [label, row("0", 801, 173), row("256", 798, 147), row("4", 565, 172)], 0),
+            ("冲突", [label, dict(low, score=.98), high], None),
+            ("低分", [label, low], None),
+            ("缺分", [label, dict(high, score=None)], None),
+            ("缺少标题", [high], None),
+            ("金额残缺", [label, row("25,954,57", 805, 173)], None),
+        ):
+            def read(_, frame, name, roi, **kwargs):
+                if name == "TrashPend":
+                    self.assertTrue(kwargs.get("include_score"))
+                    return entries
+                return []
+
+            with self.subTest(device=device, entries=entries), ExitStack() as stack:
+                self._simulate(stack, read)
+                data = action._scan_and_maybe_collect_trash(
+                    None, "", collect_trash=False, state=action._IslandExecState(),
+                )
+                self.assertEqual(data.get("trash_pending_raw"), expected)
+                snap = AccountSnapshot()
+                snap.island.trash_pending_raw = data.get("trash_pending_raw")
+                report = plan_island(snap)
+                self.assertEqual(any("一键收取" in a.title for a in report.daily_actions), (expected or 0) >= 100)
+                for rendered in (format_island_mxu_summary(report), action.format_island_plan_markdown(report),
+                                 action.format_island_report_html(report)):
+                    self.assertIn("待压缩 未核实" if expected is None else f"待压缩 {expected:,}", rendered)
+
     def test_visitors_report_slot_rejects_noise_low_score_and_conflict(self):
         valid = {"box": [719, 433, 62, 21], "score": .9999, "text": "93392"}
         noise = [row("游客人数", 757, 421), row("1", 802, 415), row("35/200", 966, 445)]
@@ -186,13 +287,14 @@ class IslandLiveRegressionTests(unittest.TestCase):
             fake["_scan_and_maybe_collect_trash"].return_value = {"collection_blocked": True}
             path = action._island_state_path_for_uid("123456789")
             action.save_account_snapshot_sections(path, uid="123456789", island={
-                "pending_revenue_coins": 15800, "active_monsters": 4,
+                "pending_revenue_coins": 15800, "active_monsters": 4, "trash_pending_raw": 25954572,
             })
             self._daily_result(tmp, True)
             stored = action.load_merged_module_snapshot(path).island
             report = plan_island(AccountSnapshot(island=stored))
             self.assertEqual((report.stage, report.unlocked_islands), ("transition", 6))
             self.assertIsNone(report.pending_revenue_coins)
+            self.assertIsNone(report.trash_pending_raw)
             self.assertIsNone(report.active_monsters)
             rendered = (path.parent / "latest_island_report_123456789.md").read_text(encoding="utf-8")
             self.assertIn("待领 未读", rendered)
@@ -900,13 +1002,15 @@ class IslandLiveRegressionTests(unittest.TestCase):
                 rows = [row("2"), row("/")] if case == "empty" else [row("访问", 514, 250)]
                 fake["ocr_roi"].side_effect = lambda _, frame, node, roi, **kw: rows if node.endswith("List") else []
                 if case == "timeout":
-                    fake["poll_screen"].side_effect = [(object(), True, False), (object(), False, False)]
+                    # 已打开并复核目标列表，点击访问后才超时。
+                    fake["poll_screen"].side_effect = [(object(), True, False), (object(), True, False),
+                                                       (object(), False, False)]
                 elif case == "tap_failed":
                     fake["tap_point"].side_effect = lambda _, name, pt: not name.endswith("VisitFirst")
                 elif case == "drawer_failed":
                     fake["poll_screen"].return_value = (None, None, False)
                 elif case == "missing_list":
-                    fake["safe_screencap"].side_effect = [object(), object(), None, object()]
+                    fake["poll_screen"].side_effect = [(object(), True, False), (None, None, True)]
                 receipt = self._daily_result(tmp, case == "empty")
                 nodes = [c.args[1] for c in fake["tap_point"].call_args_list]
                 self.assertEqual(any("Pass2Sec" in n for n in nodes), case == "empty")

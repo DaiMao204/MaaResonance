@@ -405,7 +405,7 @@ def parse_reserve_amount(raw_value: Any, default: int = 0) -> int:
 # Numeric, limit, and currency parsers
 # ---------------------------------------------------------------------------
 
-def parse_compact_number(text: Any) -> int | None:
+def parse_compact_number(text: Any, *, balance_floor: bool = False) -> int | None:
     """Parse integers or compact suffixes like '30.3k', '33.6m', '1.5w', '50万'."""
     raw = str(text if text is not None else "").strip()
     if not re.search(r"\d", raw):
@@ -422,7 +422,14 @@ def parse_compact_number(text: Any) -> int | None:
         return None
     scale = {"": 1, "k": 1000, "m": 1000000, "w": 10000, "万": 10000}[unit.lower()]
     value = Decimal(digits + fraction) * scale
-    return int(value) if value == value.to_integral_value() else None
+    if value != value.to_integral_value():
+        return None
+    if balance_floor and unit:
+        # The shelf rounds 12,251 to 12.3k. For spending, allow for half a
+        # displayed unit, without changing receipt text, costs or user limits.
+        decimals = max(0, len(fraction) - 1)
+        return max(0, int(value) - scale // (2 * 10**decimals))
+    return int(value)
 
 
 def parse_exchange_cost_pair(text: Any) -> tuple[int, int] | None:
@@ -714,6 +721,7 @@ def parse_exchange_shop_rows(
     """Parse vertical EXCHANGE STATION rows (Fuming Shop / Chamber Mileage)."""
     norm_entries: list[tuple[tuple[int, int, int, int], tuple[int, int], str]] = []
     uncertain_cost_rows: list[int] = []
+    possible_badge_dots: list[tuple[int, int]] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -728,7 +736,14 @@ def parse_exchange_shop_rows(
         # A clipped suffix may sit just outside the normal price column.
         if (not in_price_column and 755 <= center[0] <= 1165
                 and re.fullmatch(r"[\d/.,，kKmMwW万]+", _clean(raw))):
-            uncertain_cost_rows.append(center[1])
+            # The pink clock before a mileage limit can produce a rejected
+            # ".". Defer only this tiny mark until the row geometry is known.
+            if (not classify_medal and raw == "." and box[0] > 1115
+                    and 0 < box[2] <= 12 and 0 < box[3] <= 12
+                    and trusted_entry(entry, min_score=0) and not trusted_entry(entry)):
+                possible_badge_dots.append((box[0] + box[2], center[1]))
+            else:
+                uncertain_cost_rows.append(center[1])
             continue
         if not trusted_entry(entry):
             if in_price_column and re.search(r"[\d/.,，kKmMwW万]", raw):
@@ -739,7 +754,7 @@ def parse_exchange_shop_rows(
     # Item names live in x in [620..810] and contain CJK (excluding '已兑换完').
     anchors: list[tuple[int, str]] = []
     for _box, (cx, cy), raw in norm_entries:
-        if not (620 <= cx <= 810 and 190 <= cy <= 670):
+        if not (620 <= cx <= 810 and 190 <= cy <= 690):
             continue
         cleaned = _clean(raw)
         if "已兑换完" in cleaned or "已售" in cleaned:
@@ -763,12 +778,14 @@ def parse_exchange_shop_rows(
         remaining: int | None = None
         sold_out = False
         exchange_btn_pt: tuple[int, int] | None = None
+        badge_points: list[tuple[int, int]] = []
+        limits: set[tuple[str, int]] = set()
         cost_entries: list[tuple[int, tuple[int, int, int, int], tuple[int, int, str]]] = []
         incomplete_cost = any(-24 <= y - name_cy <= 26 for y in uncertain_cost_rows)
 
         for box, (cx, cy), raw in norm_entries:
             cleaned = _clean(raw)
-            if "已兑换完" in cleaned and -65 <= (cy - name_cy) <= 15:
+            if "已兑换完" in cleaned and 620 <= cx <= 810 and -65 <= (cy - name_cy) <= 15:
                 sold_out = True
                 continue
             badge = parse_exchange_limit_badge(cleaned)
@@ -777,6 +794,8 @@ def parse_exchange_shop_rows(
                 if b_period == "soldout":
                     sold_out = True
                 else:
+                    limits.add(badge)
+                    badge_points.append((box[0], cy))
                     period = b_period
                     remaining = b_rem
                     if b_rem <= 0:
@@ -794,7 +813,27 @@ def parse_exchange_shop_rows(
                     sub_box = (box[0] + idx_p * 88, box[1], max(60, box[2] // max(1, len(pairs))), box[3])
                     cost_entries.append((cx + idx_p * 88, sub_box, pair))
 
+        # Never act on a conflicting badge or count it as a stock receipt.
+        # At the clipped lower edge accept only a same-row zero limit, never
+        # an offer to buy or a sold-out label from the row above.
+        if len(limits) > 1 or (sold_out and remaining):
+            continue
+        if name_cy > 670 and (remaining != 0 or period not in PERIOD_KEYS):
+            continue
         cost_entries.sort(key=lambda item: item[0])
+        dots = [(x, y) for x, y in possible_badge_dots if -24 <= y - name_cy <= 26]
+        if dots:
+            # A single mileage cost occupies the first of three 88px slots.
+            # Never drop a possible suffix near that slot or use a fallback tap.
+            if len(dots) != 1 or len(badge_points) != 1 or exchange_btn_pt is None or len(cost_entries) != 1:
+                incomplete_cost = True
+            else:
+                dot_right, dot_y = dots[0]
+                badge_left, badge_y = badge_points[0]
+                cost_x, _, cost_width, _ = cost_entries[0][1]
+                if (cost_x + cost_width > 930 or not 0 <= badge_left - dot_right <= 16
+                        or abs(badge_y - dot_y) > 10):
+                    incomplete_cost = True
         costs: list[dict[str, Any]] = []
         balance_texts: dict[str, str | None] = {}
         for _cx, cbox, (bal, cost, label) in cost_entries:
@@ -823,6 +862,7 @@ def parse_exchange_shop_rows(
                 "sold_out": sold_out,
                 "costs": [] if incomplete_cost else costs,
                 "balance_texts": {} if incomplete_cost else balance_texts,
+                "require_chamber_quote": bool(dots),
                 "exchange_point": exchange_btn_pt,
                 "cy": name_cy,
             }
@@ -1029,6 +1069,7 @@ def affordable_exchange_quantity(
     *,
     shop_kind: str,
     allow_gold_medal: bool,
+    balance_texts: dict[str, str | None] | None = None,
 ) -> int | None:
     """Return None for an unreadable quote, zero for a verified policy or budget limit."""
     known = {"mileage"} if shop_kind == "chamber" else {"purple_medal", "gold_medal"}
@@ -1038,10 +1079,17 @@ def affordable_exchange_quantity(
         medal = slot.get("medal")
         balance = slot.get("balance")
         unit_cost = slot.get("unit_cost")
-        if medal not in known or medal in seen or not isinstance(balance, int) or balance < 0:
+        if medal not in known or medal in seen or type(balance) is not int or balance < 0:
             return None
-        if not isinstance(unit_cost, int) or unit_cost <= 0:
+        if type(unit_cost) is not int or unit_cost <= 0:
             return None
+        if balance_texts is not None:
+            label = balance_texts.get(medal)
+            if parse_compact_number(label) != balance:
+                return None
+            balance = parse_compact_number(label, balance_floor=True)
+            if balance is None:
+                return None
         seen.add(medal)
         keep = 0 if medal == "gold_medal" else reserve
         limits.append(max(0, balance - keep) // unit_cost)

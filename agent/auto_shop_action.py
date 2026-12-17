@@ -703,6 +703,9 @@ def _run_exchange_shop(
         return True, [], set(), False
 
     classify_medal = shop_kind == "fuming"
+    # Fuming moves exhausted daily offers behind the account-wide items.
+    # Count the opening read as well as the frame after the last swipe.
+    scan_limit = 13 if classify_medal else 9
     _, ready_rows, aborted = poll_screen(
         context,
         lambda frame, idx: parse_exchange_shop_rows(
@@ -753,9 +756,10 @@ def _run_exchange_shop(
         for direction in directions:
             if rule_done:
                 break
-            prev_sig: tuple[tuple[str, str], ...] | None = None
+            prev_sig = None
+            stationary = 0
 
-            for page_step in range(8):
+            for page_step in range(scan_limit):
                 img = safe_screencap(context)
                 if img is None:
                     return False, bought_logs, matched_periods, partial_due_to_budget
@@ -767,14 +771,17 @@ def _run_exchange_shop(
                 if not rows:
                     print(f"[AutoShop] {shop_kind} 列表读取中断，本次检查未完成。", flush=True)
                     return False, bought_logs, matched_periods, partial_due_to_budget
-                sig = tuple((r["name"], r["period"]) for r in rows)
-                if page_step > 0 and sig == prev_sig:
+                # A short scroll can leave the same names at new positions.
+                # On PC one background swipe can also fail to move the list.
+                sig = tuple((r["name"], r["period"], r.get("cy", 0) // 8, r["sold_out"]) for r in rows)
+                stationary = stationary + 1 if sig == prev_sig else 0
+                if stationary:
+                    scroll_pos += -1 if direction == "down" else 1
+                if stationary >= (2 if classify_medal else 1):
                     if direction == "down":
                         at_bottom = True
-                        scroll_pos -= 1
                     else:
                         at_top = True
-                        scroll_pos += 1
                     break
                 prev_sig = sig
 
@@ -798,6 +805,7 @@ def _run_exchange_shop(
                             break
                         continue
                     if row["sold_out"]:
+                        print(f"[AutoShop] {shop_kind}「{row['name']}」({row['period']}) 已售罄，跳过。", flush=True)
                         settled_keys.add(key)
                         seen_sold_out_keys.add(key)
                         if rule.period is not None:
@@ -807,7 +815,8 @@ def _run_exchange_shop(
 
                     costs = row.get("costs") or []
                     affordable = affordable_exchange_quantity(
-                        costs, reserve, shop_kind=shop_kind, allow_gold_medal=allow_gold_medal
+                        costs, reserve, shop_kind=shop_kind, allow_gold_medal=allow_gold_medal,
+                        balance_texts=row.get("balance_texts"),
                     )
                     if affordable is None:
                         print(f"[AutoShop] {shop_kind}「{row['name']}」未能核实兑换价格或币种，停止兑换。", flush=True)
@@ -882,7 +891,8 @@ def _run_exchange_shop(
                     if adjusted is None:
                         return False, bought_logs, matched_periods, partial_due_to_budget
                     final_qty = _verified_popup_quantity(adjusted, rule.item_name)
-                    if final_qty != target_qty or (recheck and (
+                    verify_quote = recheck or (shop_kind == "chamber" and row.get("require_chamber_quote"))
+                    if final_qty != target_qty or (verify_quote and (
                         adjusted.get("chamber_quote") != (costs[0]["unit_cost"] * target_qty, target_qty)
                         or adjusted.get("max_qty") != max_qty or adjusted.get("item_name") != row["name"]
                     )):
@@ -922,6 +932,9 @@ def _run_exchange_shop(
                     continue
                 if (direction == "down" and at_bottom) or (direction == "up" and at_top):
                     break
+                if page_step + 1 == scan_limit:
+                    print(f"[AutoShop] {shop_kind} 达到翻页上限，本次检查未完成。", flush=True)
+                    return False, bought_logs, matched_periods, partial_due_to_budget
                 dir_tag = "Down" if direction == "down" else "Up"
                 swiped, scroll_pos = _step_shop_scroll(
                     context,

@@ -64,7 +64,12 @@ class PrisonOrder(BaseModel):
     item_name: str
     quantity: int = 60
     order_type: Literal["daily", "weekly"] = "daily"
-    stock_owned: int = 0
+    # 兼容手工录入的旧订单。实机读不到库存时显式保存 None，不能按 0 或上次库存决策。
+    stock_owned: Optional[int] = 0
+    slot_number: Optional[int] = None
+    stock_for_planning_only: bool = False
+    # 旧布局没有槽位编号。来源单独保存，防止回读快照时把现场订单当成手填订单。
+    stock_source: Literal["manual", "screen"] = "manual"
 
 
 class PurchaseOffer(BaseModel):
@@ -133,7 +138,7 @@ class IslandSnapshot(BaseModel):
     trash_rate_per_hour: int = 0
     trash_blocks_stored: int = 0
     trash_blocks_cap: int = 0
-    trash_pending_raw: int = 0
+    trash_pending_raw: Optional[int] = None
     scores: Dict[str, int] = Field(default_factory=dict)
     avg_stay_days: float = 1.0
     share_ratio_pct: float = 3.0

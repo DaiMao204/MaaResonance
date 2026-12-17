@@ -11,6 +11,8 @@ from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.mainline_quest import (
     compute_city_avatar_target,
+    freeport_battle_target,
+    is_freeport_battle_task,
     is_in_excluded_hud_zone,
     is_quest_icon_color_valid,
     parse_mainline_task_summary,
@@ -24,6 +26,32 @@ MAINLINE_TASK_PATH = REPO_ROOT / "assets" / "resource" / "tasks" / "MainlineAdva
 
 
 class MainlineQuestLogicTest(unittest.TestCase):
+    def test_freeport_quest_uses_the_top_tracked_row_and_never_the_shop_or_side_task(self):
+        quest = dict(text="在7号自由港迎战桦树生物", box=[1043, 171, 220, 21], score=.997)
+        panel = [dict(text="鸟店", box=[960, 127, 31, 25], score=.782),
+                 dict(text="净", box=[1028, 174, 16, 14], score=.074),
+                 dict(text="制造100个【金箔】", box=[1043, 229, 160, 21], score=.997), quest]
+        self.assertTrue(is_freeport_battle_task(panel))
+        self.assertEqual(parse_mainline_task_summary(panel), quest["text"])
+        for change in (dict(score=.3), dict(box=[1043, 233, 220, 21]), dict(text="在7号自由港与莉薇娅对话")):
+            self.assertFalse(is_freeport_battle_task([dict(quest, **change)]))
+
+    def test_freeport_requires_city_name_single_livia_and_red_ring_at_her_left(self):
+        city = dict(text="7号自由港", box=[171, 533, 161, 39], score=1)
+        npc = dict(text="莉薇娅", box=[578, 231, 68, 26], score=.999)
+        img = np.zeros((720, 1280, 3), dtype=np.uint8)
+        dy, dx = np.ogrid[-12:13, -12:13]
+        patch = img[232:257, 554:579]
+        ring = dx ** 2 + dy ** 2
+        patch[(ring >= 64) & (ring <= 121)] = (60, 60, 225)
+        self.assertEqual(freeport_battle_target(img, [city, npc]), (596, 312))
+        shifted = dict(npc, box=[680, 230, 97, 28])
+        self.assertEqual(freeport_battle_target(np.roll(img, 130, axis=1), [city, shifted]), (726, 312))
+        for labels in ([npc], [city, npc, npc], [city, dict(npc, score=.5)], [city, shifted]):
+            self.assertIsNone(freeport_battle_target(img, labels))
+        patch[:] = (60, 60, 225)
+        self.assertIsNone(freeport_battle_target(img, [city, npc]))
+
     def test_compute_city_avatar_target_shifts_to_bottom_left_avatar(self) -> None:
         # Icon around (491, 474, 46, 46) -> center (514, 497) -> target (472, 539)
         box = compute_city_avatar_target((491, 474, 46, 46))
@@ -251,6 +279,7 @@ class MainlineNavigationActionTest(unittest.TestCase):
                 patch.object(mainline, "safe_screencap", return_value=frame),
                 patch.object(mainline, "sleep_with_stop", return_value=True),
                 patch.object(mainline, "_detect_quest_icon", return_value=None),
+                patch.object(mainline, "_verify_tracked_mainline", return_value=frame),
                 patch.object(mainline, "_ocr_roi", return_value=[{"text": "启程", "box": [1160, 648, 54, 28]}]),
                 patch.object(mainline, "tap_point", return_value=sent) as tap,
             ):

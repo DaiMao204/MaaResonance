@@ -83,13 +83,16 @@ class NumericOcrRegression(TestCase):
                               buy_selection_verified_cargo_load={"used": initial + change, "capacity": 1170})
             img = np.zeros((720, 1280, 3), dtype=np.uint8)
             img[382:410, 1095:1251] = self.strips[key]
-            ctx = SimpleNamespace(tasker=SimpleNamespace(controller=SimpleNamespace(cached_image=img)))
+            # A concurrent capture may have changed the controller cache.
+            ctx = SimpleNamespace(tasker=SimpleNamespace(controller=SimpleNamespace(cached_image=np.zeros_like(img))))
             fields = [ocr("买入" if buying else "卖出", 1050, 641), ocr("全部取消", 1150, 90),
                       ocr("448753", 1186, 540), ocr("851142", 1186, 573)]
             fields.extend(ocr(t, 1130 + i * 58, 386) for i, t in enumerate(raw))
-            with self.subTest(key=key), patch.object(trade, "_manual_two_city_ocr_detail", return_value=detail(fields)):
+            with self.subTest(key=key), patch.object(trade, "_manual_two_city_screencap", return_value=img) as capture, \
+                    patch.object(trade, "_manual_two_city_ocr_detail_from_image", return_value=detail(fields)):
                 result = trade._manual_two_city_trade_preview(ctx, "buy" if buying else "sell")
                 self.assertEqual(result["load"], {"initial": initial, "delta": change, "capacity": 1170})
+                capture.assert_called_once()
                 if not buying:
                     trade._manual_two_city_validate_sale_load(self.state, result["load"])
 
@@ -107,16 +110,18 @@ class NumericOcrRegression(TestCase):
     def test_single_line_retry_requires_verified_inventory_and_consistent_cart(self):
         img = np.zeros((720, 1280, 3), dtype=np.uint8)
         img[382:410, 1095:1251] = self.strips["sell23"]
-        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=SimpleNamespace(cached_image=img)))
+        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=SimpleNamespace(cached_image=np.zeros_like(img))))
         self.state["sell_page_cargo"] = {"used": 1027, "capacity": 1170}
         fields = [ocr("卖出", 1050, 641), ocr("全部取消", 1150, 90), ocr("199556", 1186, 540),
                   ocr("716507", 1186, 573), ocr("1027-1027 ? 1170", 1112, 386)]
         for raw, ok in (("1027-1027/1170", True), ("1027-1026/1170", False),
                         ("1027-1027/1070", False), ("1028-1027/1170", False)):
-            with patch.object(trade, "_manual_two_city_ocr_detail", return_value=detail(fields)), \
+            with patch.object(trade, "_manual_two_city_screencap", return_value=img) as capture, \
                     patch.object(trade, "_manual_two_city_ocr_detail_from_image",
-                                 return_value=detail([ocr(raw, 1112, 386)])) as reread:
+                                 side_effect=[detail(fields), detail([ocr(raw, 1112, 386)])]) as reread:
                 self.assertEqual(bool(trade._manual_two_city_trade_preview(ctx, "sell")["load"]), ok)
+                capture.assert_called_once()
+                self.assertEqual(reread.call_count, 2)
                 self.assertIs(reread.call_args.args[3], img)
 
     def test_medicine_slider_against_inventory_and_predicted_fatigue(self):

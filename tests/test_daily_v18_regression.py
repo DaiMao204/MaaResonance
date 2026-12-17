@@ -82,7 +82,10 @@ class Replay(TestCase):
             result = (shop._run_black_moon_hq(self.ctx, "HQ", [rule], 0, False, [], 0)
                       if kind == "hq" else shop._run_exchange_shop(self.ctx, "EX", [rule], 0, shop_kind=kind))
             self.assertEqual(result, (True, [], {"weekly"}, False))
-            self.assertEqual(directions, [1, 1, -1, -1])
+            # At the last page a downward swipe reports success but does
+            # not move. Fuming verifies that stationary page once more.
+            self.assertEqual(directions, [1, 1, 1, -1, -1] if kind == "fuming" else [1, 1, -1, -1])
+            self.assertEqual(pos, 0)
             stubs["tap_point"].assert_not_called()
 
     def test_partial_receipt_survives_failed_ticket_then_quota_survives_stale_shelf(self):

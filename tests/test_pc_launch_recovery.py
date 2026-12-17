@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import Mock, patch
+from tests.offline_agent import offline_agent_import
 
 
 class Frame:
@@ -24,7 +25,7 @@ class PcLaunchRecoveryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         agent_path = str(Path(__file__).resolve().parents[1] / "agent")
-        with patch.object(sys, "path", [agent_path, *sys.path]):
+        with patch.object(sys, "path", [agent_path, *sys.path]), offline_agent_import():
             import profile_prestige_action
         cls.agent = profile_prestige_action
 
@@ -46,7 +47,7 @@ class PcLaunchRecoveryTest(unittest.TestCase):
             mocks.enter_context(patch.object(self.agent.time, "monotonic", side_effect=lambda: clock))
             replace("sleep_with_stop", side_effect=wait)
             capture = replace("_raw_screencap", side_effect=lambda _context: next(pending, frames[-1]))
-            ocr = replace("ocr_roi", side_effect=lambda _context, image, *_: image.entries)
+            ocr = replace("ocr_roi", side_effect=lambda _context, image, *_, **kw: image.entries)
             click = replace("run_guarded_click", return_value=click_result)
             log = replace("_append_user_log")
             ok = self.agent.PcLaunchGameRecoverAction().run(context, Mock())
@@ -176,6 +177,33 @@ class PcLaunchRecoveryTest(unittest.TestCase):
         # A readable blank-area prompt without a known heading still obscures the lobby.
         unidentified = Frame([label("触碰空白区域退出", 655, 682)], ready_node=lobby.ready_node)
         self.assertEqual(self.replay([lobby, unidentified])[:2], (False, []))
+
+    def test_promotion_after_login_rewards_rechecks_lobby_without_opening_event(self):
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        reward = Frame([label("获得物品", 630, 130), label("触碰空白区域退出", 640, 684)])
+        cta = label("前往活动", 940, 612)
+        for controls, point in (([cta], (40, 360)), ([cta, label("关闭", 1090, 98)], (1090, 98))):
+            promo = Frame(controls, ready_node=lobby.ready_node)
+            ok, clicks, events, captures, _ = self.replay([reward, lobby, promo, lobby, lobby])
+            self.assertTrue(ok)
+            self.assertEqual(clicks, [(40, 360), point])
+            self.assertEqual(captures, 5)
+            self.assertIn("pc_launch_game_clicked_promotion", events)
+        for controls in ([cta, label("购买")], [cta, label("确认")],
+                         [cta, label("账号登录")], [label("前往活动", 625, 95)]):
+            with self.subTest(controls=controls):
+                self.assertEqual(self.replay([Frame(controls, ready_node=lobby.ready_node)])[:2], (False, []))
+        self.assertEqual(self.replay([Frame([cta])])[:2], (False, [(40, 360)]*3))
+
+    def test_weak_promotion_cannot_block_or_prove_a_lobby(self):
+        for score in (.18, None, True):
+            with self.subTest(score=score):
+                weak = dict(label("前往活动", 940, 612), score=score)
+                self.assertEqual(self.replay([Frame([weak])])[:2], (False, []))
+                lobby = Frame([weak], ready_node="StateRecoveryMainMapReadyByOcr")
+                ok, clicks, _, captures, _ = self.replay([lobby])
+                self.assertTrue(ok)
+                self.assertEqual((clicks, captures), ([], 2))
 
     def test_lobby_travel_and_fight_are_accepted_without_input(self):
         for node in ("StateRecoveryMainMapReadyByOcr", "StateRecoveryMainMapReadyByTemplate",

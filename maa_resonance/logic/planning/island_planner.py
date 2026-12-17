@@ -134,6 +134,7 @@ class IslandPlanReport(BaseModel):
     active_monsters: int | None = None
     cleanliness_pct: int = 100
     trash_rate_per_hour: int = 0
+    trash_pending_raw: int | None = None
     trash_blocks_stored: int = 0
     trash_blocks_cap: int = 0
     visitors_current: int = 0
@@ -167,6 +168,10 @@ class IslandPlanReport(BaseModel):
     @property
     def trash_storage_label(self) -> str:
         return _trash_storage_label(self.trash_blocks_stored, self.trash_blocks_cap)
+
+    @property
+    def trash_pending_label(self) -> str:
+        return f"{self.trash_pending_raw:,}" if self.trash_pending_raw is not None else "未核实"
 
     @property
     def pending_revenue_label(self) -> str:
@@ -352,7 +357,8 @@ def plan_island(
             category="daily", priority="blocker", title="核实压缩垃圾暂存区容量",
             reason="本次收取被容量限制拦截，请先核实暂存空间，再尝试收取。",
         ))
-    elif island.trash_blocks_stored > 0 or island.cleanliness_pct < 100 or island.trash_pending_raw >= 100:
+    elif (island.trash_blocks_stored > 0 or island.cleanliness_pct < 100
+          or (island.trash_pending_raw is not None and island.trash_pending_raw >= 100)):
         over_cap = island.trash_blocks_cap > 0 and island.trash_blocks_stored > island.trash_blocks_cap
         daily_actions.append(
             IslandRecommendation(
@@ -537,6 +543,7 @@ def plan_island(
         active_monsters=island.active_monsters,
         cleanliness_pct=island.cleanliness_pct,
         trash_rate_per_hour=island.trash_rate_per_hour,
+        trash_pending_raw=island.trash_pending_raw,
         trash_blocks_stored=island.trash_blocks_stored,
         trash_blocks_cap=island.trash_blocks_cap,
         visitors_current=island.visitors_current,
@@ -576,7 +583,7 @@ def format_island_plan_markdown(
         f"- **海岛等级 / 岛屿**：LV{report.island_level} · {report.island_count_label} · 木屋 LV{report.cabin_level}/6",
         f"- **累计游客**：{report.total_visitors_label}",
         f"- **稳定与垃圾**：稳定 {report.stability_current}/{report.stability_max}（{report.monster_count_label}） · "
-        f"垃圾站 LV{report.trash_station_level}（{report.trash_rate_per_hour}/h · 暂存 {report.trash_storage_label}）",
+        f"垃圾站 LV{report.trash_station_level}（{report.trash_rate_per_hour}/h · 待压缩 {report.trash_pending_label} · 暂存 {report.trash_storage_label}）",
         f"- **营运与币**：分成 {report.share_ratio_pct:.1f}% / 票价 {report.ticket_price} / 税率 {report.tax_rate_pct:.1f}% "
         f"· 估算游玩 {report.stay_breakdown.estimated_stay_days:.1f} 天（实显 {report.reported_stay_days:.1f} 天） · 待领 {report.pending_revenue_label}",
         f"- **最近记录的海岛代币**：资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,} · 排球奖币 {format(report.volleyball_coins, ',') if report.volleyball_coins is not None else '未读'}",
@@ -631,7 +638,7 @@ def format_island_mxu_summary(
     tokens = receipt.token_balance_summary() if receipt is not None else f"资材券 {report.material_tickets:,} · 贝币 {report.shell_coins:,}"
     lines = [
         f"海岛 LV{report.island_level} · {report.stage_label} · {report.island_count_label} · 木屋LV{report.cabin_level}",
-        f"稳定 {report.stability_current}/{report.stability_max}（{report.monster_count_label}）· 垃圾 {report.trash_storage_label} · 游玩{report.stay_breakdown.estimated_stay_days:.1f}天",
+        f"稳定 {report.stability_current}/{report.stability_max}（{report.monster_count_label}）· 垃圾 {report.trash_storage_label} · 待压缩 {report.trash_pending_label} · 游玩{report.stay_breakdown.estimated_stay_days:.1f}天",
         f"{tokens} · 待领 {report.pending_revenue_label}",
     ]
     if receipt is not None and receipt.exec_mode == "execute_safe_auto":

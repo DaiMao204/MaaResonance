@@ -250,6 +250,49 @@ class PrisonScannerLogicTests(unittest.TestCase):
         self.assertEqual(evaluate_black_moon_order(by_name["冲锋衣"], early_prison, "rush_leveling").action, "delete_free")
         self.assertEqual(evaluate_black_moon_order(weekly[0], early_prison, "rush_leveling").action, "produce_then_deliver")
 
+    def test_legacy_order_unit_and_merged_missing_numerator(self) -> None:
+        for token, owned in (("0/180件", 0), ("５／１８０件", 5), ("/180", None), ("／１８０件", None)):
+            for body in (
+                [{"text": "牛仔布" + token, "box": [200, 220, 190, 28]}],
+                [{"text": "牛仔布", "box": [200, 220, 90, 28]}, {"text": token, "box": [296, 220, 86, 28]}],
+            ):
+                with self.subTest(body=body):
+                    order, = parse_orders_screen([], body)
+                    self.assertEqual((order.item_name, order.quantity, order.stock_owned), ("牛仔布", 180, owned))
+        for token in ("1/2/180件", "-1/180件", "0/180件2"):
+            self.assertFalse(parse_orders_screen([], [{"text": "牛仔布" + token, "box": [200, 220, 190, 28]}]))
+
+    def test_slotless_screen_orders_never_inherit_stale_warehouse_stock(self) -> None:
+        name = "法兰绒睡衣"
+        snap = snapshot_from_account_payload({"uid": "1", "prison": {"level": 10, "inventory_by_item": {name: 999}}})
+        for token, owned, action in (
+            ("0/120", 0, "produce_then_deliver"), ("5/120", 5, "produce_then_deliver"),
+            ("５／１２０", 5, "produce_then_deliver"), ("×120", None, "verify_stock"),
+            ("/120", None, "verify_stock"), ("120/120", 120, "deliver"),
+        ):
+            with self.subTest(token=token):
+                orders = parse_orders_screen([], [
+                    {"text": name, "box": [220, 220, 120, 28]},
+                    {"text": token, "box": [220, 260, 90, 24]},
+                ])
+                self.assertEqual(len(orders), 1)
+                self.assertIsNone(orders[0].slot_number)
+                self.assertEqual(orders[0].stock_source, "screen")
+                snap.prison.active_orders = orders
+                restored = type(snap).model_validate_json(snap.model_dump_json())
+                report = plan_prison(restored)
+                decision, = report.order_decisions
+                self.assertEqual((decision.quantity, decision.stock_owned, decision.action), (120, owned, action))
+                plan = build_prison_execution_plan(restored, report)
+                allowed = [step.action_type for step in plan.do_actions
+                           if step.action_type.startswith("order_") and step.allowed]
+                self.assertEqual(allowed, ["order_deliver"] if action == "deliver" else [])
+        weekly, = parse_orders_screen([], [{"text": name + "×120", "box": [200, 220, 210, 28]}], order_type="weekly")
+        self.assertEqual(evaluate_black_moon_order(weekly, snap.prison, "rush_leveling").action, "verify_stock")
+        legacy = PrisonOrder(item_name=name, quantity=120)
+        self.assertEqual(evaluate_black_moon_order(legacy, snap.prison, "rush_leveling").stock_owned, 999)
+        self.assertFalse(parse_orders_screen([], [{"text": name + "999/120", "box": [200, 220, 210, 28], "score": .1}]))
+
     def test_nav_helpers_and_plain_summary(self) -> None:
         self.assertTrue(
             is_prison_overview_entries(

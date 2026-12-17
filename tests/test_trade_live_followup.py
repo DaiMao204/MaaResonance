@@ -108,6 +108,39 @@ class ExchangeRecoveryTest(unittest.TestCase):
             self.assertEqual([c.args[1] for c in self.click.call_args_list], [(1195, 102), (1195, 102), (1075, 647)])
         self.assertEqual(self.state["round_legs_completed"], 0)
 
+    def test_pc_unapplied_then_real_rejection_rebuilds_one_quote(self):
+        self.submit()
+        cleared = self.sale_frame(load="1009/1170", selected="全部卖出")
+        with patch.object(trade, "_manual_two_city_ocr_entries",
+                          side_effect=[self.sale_frame(), self.sale_frame(), cleared, self.sale_frame()]):
+            self.assertTrue(trade.ManualTwoCityBusinessRecheckSaleAction().run(None, None))
+        self.click.reset_mock()
+        row = {"text": "交易所行情已经发生变动，请重新交易", "box": [434, 346, 408, 27], "score": 0.999449}
+        for bad in (dict(row, score=0.3), dict(row, text="再试一次"), dict(row, box=[1, 18, 410, 30])):
+            self.assertFalse(trade._confirmed_market_rejection(page(bad)))
+        action = trade.ManualTwoCityBusinessSubmitTradeAction()
+        argv = page(row)
+        argv.custom_action_param = {"side": "sell", "retry": True, "market_after_timeout": True}
+        with patch.object(trade, "_manual_two_city_ocr_entries",
+                          side_effect=[self.sale_frame(), cleared, self.sale_frame(), self.sale_frame(total=784380)]):
+            self.assertTrue(action.run(object(), argv))
+            self.assertFalse(action.run(object(), argv))
+        self.assertEqual([c.args[1] for c in self.click.call_args_list], [(1195, 102), (1195, 102), (1075, 647)])
+        self.assertEqual(self.state["trade_preview"]["total"], 784380)
+        self.assertEqual(self.state["trade_preview"]["retry_reason"], "market_rejected")
+
+    def test_market_after_timeout_has_no_path_from_ambiguous_or_repriced_sale(self):
+        pipeline = json.loads((ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json").read_text("utf8"))
+        p = "ManualTwoCityBusiness"
+        action = p + "SellRejectedAfterTimeout"
+        self.assertEqual([n for n, cfg in pipeline.items() if action in str(cfg)], [p + "WaitSellReportAfterRetry"])
+        self.assertEqual(pipeline[pipeline[action]["next"]]["next"], p + "SellReportReady")
+        self.submit()
+        self.state["trade_preview"].update(retried=True, retry_reason="not_applied")
+        argv = params(side="sell", retry=True, market_after_timeout=True)
+        self.assertFalse(trade.ManualTwoCityBusinessSubmitTradeAction().run(object(), argv))
+        self.click.assert_not_called()
+
     def test_sell_first_capture_checks_receipt_and_notice_before_wait(self):
         pipeline = json.loads((ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json").read_text("utf8"))
         p = "ManualTwoCityBusiness"

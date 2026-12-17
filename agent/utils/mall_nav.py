@@ -15,8 +15,10 @@ from maa_resonance.logic.daily_routine import (
     DRAWER_UID_ROI,
     MALL_TOP_BAR_ROI,
     MALL_TOP_BAR_SWIPE_LEFT,
+    MALL_WIDE_BAR_ROI,
     find_drawer_entry_point,
     find_mall_tab_entry,
+    find_supply_tab_entry,
     is_mall_top_bar_entries,
     parse_drawer_uid,
 )
@@ -131,17 +133,33 @@ def select_mall_tab(
 ) -> tuple[bool, Any | None, dict[str, Any] | None]:
     """Select a tab along the Mall top bar, swiping left if hidden off-screen."""
     matched_entry: dict[str, Any] | None = None
-    for step in range(3 if drag_left_if_missing else 1):
+    supply = keywords == ("无垠补给",)
+    # A previous visit can leave the bar at its rightmost end. On a supply
+    # lookup also inspect the opposite end without guessing a fixed button.
+    moves = ["left", "left", "right", "right"] if supply else ["left", "left"]
+    if not drag_left_if_missing:
+        moves = []
+    for step in range(len(moves) + 1):
         img = safe_screencap(context)
         if img is None:
             return False, None, None
-        bar_entries = ocr_roi(context, img, f"{prefix}Bar{step}", MALL_TOP_BAR_ROI)
-        matched_entry = find_mall_tab_entry(bar_entries, keywords)
+        if supply:
+            bar_entries = ocr_roi(context, img, f"{prefix}Bar{step}", MALL_TOP_BAR_ROI, include_score=True)
+            matched_entry = find_supply_tab_entry(bar_entries)
+            if matched_entry is None:
+                matched_entry = find_supply_tab_entry(
+                    ocr_roi(context, img, f"{prefix}WideBar{step}", MALL_WIDE_BAR_ROI, include_score=True)
+                )
+        else:
+            bar_entries = ocr_roi(context, img, f"{prefix}Bar{step}", MALL_TOP_BAR_ROI)
+            matched_entry = find_mall_tab_entry(bar_entries, keywords)
         if matched_entry is not None:
             break
-        if not drag_left_if_missing or step >= 2:
+        if step >= len(moves):
             return False, img, None
         x1, y1, x2, y2 = MALL_TOP_BAR_SWIPE_LEFT
+        if moves[step] == "right":
+            x1, x2 = x2, x1
         if not swipe_points(
             context,
             f"{prefix}SwipeBar{step}",

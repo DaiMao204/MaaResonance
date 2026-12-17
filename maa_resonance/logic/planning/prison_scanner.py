@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from maa_resonance.logic.numeric_ocr import accepted_entries, normalize_ratio, parse_fraction, parse_integer
 from maa_resonance.logic.planning.account_snapshot import PrisonOrder
 from maa_resonance.logic.planning.catalogs import load_prison_strategy_catalog
 from maa_resonance.logic.planning.ocr_amounts import entry_score
@@ -810,14 +811,19 @@ def _known_order_item_names(catalog: Optional[dict[str, Any]] = None) -> list[st
     return sorted((n for n in names if n), key=len, reverse=True)
 
 
-def _match_order_quantity_token(text: str) -> Optional[tuple[int, int]]:
-    frac = _parse_fraction(text)
-    if frac is not None and 1 <= frac[1] <= 10_000:
-        return frac
-    cleaned = _clean_text(text).replace(",", "").replace("，", "")
-    qty_match = re.search(r"[xX×\*：:]\s*(\d{2,4})$", cleaned)
+def _match_order_quantity_token(text: str) -> Optional[tuple[Optional[int], int]]:
+    cleaned = normalize_ratio(text).removesuffix("件")
+    fraction = re.search(r"(?<![\d,./+-])([\d,]+/[\d,]+)$", cleaned)
+    if fraction:
+        pair = parse_fraction(fraction[1])
+        if pair is not None and pair[1] <= 10_000:
+            return pair
+    # “×120”或只剩分母时只能证明需求量，不能推断库存为零。
+    qty_match = re.search(r"(?:[xX×*：:]|^/|(?<=[\u4e00-\u9fff])/)([\d,]+)$", cleaned)
     if qty_match:
-        return 0, int(qty_match.group(1))
+        needed = parse_integer(qty_match[1])
+        if needed and needed <= 10_000:
+            return None, needed
     return None
 
 
@@ -836,9 +842,9 @@ def parse_orders_screen(
             resolved_type = "weekly"
 
     known_names = _known_order_item_names(catalog)
-    merged_body = _merge_horizontal_adjacent(body_entries)
-    qty_tokens: list[tuple[int, int, int, int, str]] = []
-    name_tokens: list[tuple[str, int, int, Optional[tuple[int, int]]]] = []
+    merged_body = _merge_horizontal_adjacent(accepted_entries(body_entries))
+    qty_tokens: list[tuple[int, int, Optional[int], int, str]] = []
+    name_tokens: list[tuple[str, int, int, Optional[tuple[Optional[int], int]]]] = []
 
     for entry in merged_body:
         text = _clean_text(entry.get("text"))
@@ -863,7 +869,7 @@ def parse_orders_screen(
     used_qty_indices: set[int] = set()
 
     for name, nx, ny, inline_qty in name_tokens:
-        stock_owned = 0
+        stock_owned = None
         req_qty = 0
         if inline_qty is not None:
             stock_owned, req_qty = inline_qty
@@ -894,6 +900,7 @@ def parse_orders_screen(
                 quantity=req_qty,
                 order_type=resolved_type,  # type: ignore[arg-type]
                 stock_owned=stock_owned,
+                stock_source="screen",
             )
         )
     return orders
@@ -1103,6 +1110,8 @@ def format_mxu_plain_summary(
     )
 
     do_parts: list[str] = []
+    if prison_report.order_decisions or prison_report.unread_order_slots:
+        do_parts.append(prison_report.order_scan_summary)
     if prison_report.order_decisions:
         ods = prison_report.order_decisions
         n_del = sum(1 for o in ods if o.action == "deliver")

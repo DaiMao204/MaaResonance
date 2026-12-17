@@ -512,7 +512,8 @@ class IslandPlanActionSocialAndRetryTests(unittest.TestCase):
                 diag=diag,
             )
         self.assertTrue(ok)
-        self.assertIn(("RetryTDrawerSkyDismiss", ISLAND_SKY_DISMISS_POINT), tapped)
+        self.assertNotIn(("RetryTDrawerSkyDismiss", ISLAND_SKY_DISMISS_POINT), tapped)
+        self.assertEqual([name for name, _ in tapped], ["RetryTOpenDrawer0", "RetryTSelectTab", "RetryTVisitFirst"])
 
         # 验证 SecFlow 模式下即使首个好友头像带噪声"果"仍正常推进至第2位并统计 Visits>=2
         tapped.clear()

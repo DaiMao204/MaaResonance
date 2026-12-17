@@ -21,6 +21,7 @@ from maa_resonance.logic.wake_up import (
     is_android_launcher,
     is_game_screen_entries,
     is_loading_screen,
+    is_victory_result,
 )
 
 WAKEUP_ATTACH_NODES: tuple[str, ...] = (
@@ -90,7 +91,7 @@ def run_wake_up_to_lobby(
 
     initial_lobby = is_lobby(context, f"{prefix}InitLobby", img)
     if not initial_lobby and _is_adb_controller(context) and auto_launch_adb:
-        full_entries = ocr_roi(context, img, f"{prefix}InitFull", [0, 0, 1280, 720])
+        full_entries = ocr_roi(context, img, f"{prefix}InitFull", [0, 0, 1280, 720], include_score=True)
         if not is_game_screen_entries(full_entries):
             print("[WakeUp] 检测到 ADB 未处于游戏画面，尝试拉起《雷索纳斯》...", flush=True)
             detail = context.run_action("WakeUpAdbStartApp", [0, 0, 1280, 720])
@@ -104,6 +105,7 @@ def run_wake_up_to_lobby(
     blind_attempts = 0
     nav_streak = 0
     last_action: str | None = None
+    victory_advanced = False
     for step in range(max(1, int(max_steps))):
         img = safe_screencap(context)
         if img is None:
@@ -123,7 +125,7 @@ def run_wake_up_to_lobby(
             continue
 
         lobby_visible = is_lobby(context, f"{prefix}L{step}", img)
-        full_entries = ocr_roi(context, img, f"{prefix}Full{step}", [0, 0, 1280, 720])
+        full_entries = ocr_roi(context, img, f"{prefix}Full{step}", [0, 0, 1280, 720], include_score=True)
         if lobby_visible and _clear_lobby(full_entries):
             # Wait briefly once to catch delayed login/monthly-card overlays right after entering lobby.
             if not sleep_with_stop(context, 1.2):
@@ -132,7 +134,8 @@ def run_wake_up_to_lobby(
             if (verify_img is not None
                     and is_lobby(context, f"{prefix}LVerify{step}", verify_img)
                     and not is_drawer(context, f"{prefix}DVerify{step}", verify_img)[0]
-                    and _clear_lobby(ocr_roi(context, verify_img, f"{prefix}VerifyFull{step}", [0, 0, 1280, 720]))):
+                    and _clear_lobby(ocr_roi(context, verify_img, f"{prefix}VerifyFull{step}", [0, 0, 1280, 720],
+                                             include_score=True))):
                 print("[WakeUp] 已稳定停在列车大厅。", flush=True)
                 return True
             unknown_streak = 0
@@ -151,6 +154,10 @@ def run_wake_up_to_lobby(
             and is_top_home_button_visible(img)
             and last_action != "nav_home"
         )
+        if is_victory_result(full_entries) and not is_victory_result(full_entries, require_next=True):
+            full_entries = full_entries + ocr_roi(
+                context, img, f"{prefix}VictoryNext{step}", [1100, 635, 175, 65], include_score=True,
+            )
         decision = choose_wake_up_action(
             full_entries,
             max_download_mb=max_download_mb,
@@ -163,6 +170,13 @@ def run_wake_up_to_lobby(
             allow_subpage_back=nav_streak < 3,
         )
         action = decision["action"]
+        if action == "battle_next":
+            if victory_advanced:
+                action = "wait"
+            victory_advanced = True
+        if action == "stop_promotion":
+            print("[WakeUp] 活动宣传页未能定位安全退出区域，已停止等待人工处理。", flush=True)
+            return False
         if action == "stop_auth":
             print("[WakeUp] 检测到账号登录/验证码/实名界面，已安全停止等待人工处理。", flush=True)
             return False

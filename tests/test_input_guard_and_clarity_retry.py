@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 import agent.utils.input_guard as input_guard
 from tests.offline_agent import offline_agent_import
 from agent.utils.input_guard import (
@@ -361,7 +363,9 @@ class InputGuardAndClarityRetryTest(unittest.TestCase):
 
         def _make_ctx(info: dict[str, object]):
             return SimpleNamespace(
-                tasker=SimpleNamespace(stopping=False, controller=SimpleNamespace(info=info)),
+                tasker=SimpleNamespace(stopping=False, controller=SimpleNamespace(
+                    info=info, cached_image=np.full((720, 1280, 3), 80, np.uint8),
+                )),
                 run_action=fake_run_action,
             )
 
@@ -599,6 +603,7 @@ class InputGuardAndClarityRetryTest(unittest.TestCase):
                     stopping=False,
                     controller=SimpleNamespace(
                         info={"type": "win32", "mouse_method": 256},
+                        cached_image=np.full((720, 1280, 3), 80, np.uint8),
                         post_click=lambda *_a: self.fail("should use run_guarded_click on win32 bg"),
                     ),
                 ),

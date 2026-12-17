@@ -220,6 +220,23 @@ class TradeCheckoutTests(unittest.TestCase):
                 self.assertEqual(refresh.call_count, int(retry))
                 click.assert_called_once()
 
+    def test_buy_market_retry_checks_for_a_confirmed_debit_even_if_feed_is_down(self):
+        for values, allowed in [([917000, 917000], False), ([917000, 1000000], True),
+                                ([None], True), ([1000000], True)]:
+            with self.subTest(values=values), patch.object(trade, "_manual_two_city_read_sell_wallet", side_effect=values), \
+                    patch.object(trade, "quote_trade_cart", side_effect=TimeoutError()), \
+                    patch.object(trade, "_manual_two_city_click") as tap:
+                self.reset_state()
+                preview = dict(side="buy", target=(1075, 647), selected=True, total=83000,
+                               load={"initial": 0, "delta": 66, "capacity": 1170})
+                self.state.update(buy_selection_verified_cargo_load={"used": 66, "capacity": 1170},
+                                  buy_page_wallet=1000000,
+                                  trade_preview=dict(preview, wallet_before=1000000, market_time=self.now - 300,
+                                                     goods=self.state["selected_buy_goods_actual_load"]))
+                with patch.object(trade, "_manual_two_city_trade_preview", return_value=preview):
+                    ok = trade.ManualTwoCityBusinessSubmitTradeAction().run(None, params(side="buy", retry=True))
+                self.assertEqual((ok, tap.call_count), (allowed, int(allowed)))
+
     def test_market_refresh_retries_at_most_once_after_repricing_same_lots(self):
         action = trade.ManualTwoCityBusinessSubmitTradeAction()
         self.state["buy_selection_verified_cargo_load"] = {"used": 66, "capacity": 1170}

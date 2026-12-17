@@ -220,7 +220,7 @@ def format_island_report_html(
       <div class="kpi-card">
         <div class="kpi-label">稳定指数与垃圾清洁</div>
         <div class="kpi-value">{report.stability_current}/{report.stability_max}（{report.monster_count_label}）</div>
-        <div class="kpi-sub">清洁 {report.cleanliness_pct}% · 垃圾 {report.trash_rate_per_hour}/h · 暂存 {_e(report.trash_storage_label)}</div>
+        <div class="kpi-sub">清洁 {report.cleanliness_pct}% · 垃圾 {report.trash_rate_per_hour}/h · 待压缩 {_e(report.trash_pending_label)} · 暂存 {_e(report.trash_storage_label)}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">游玩天数与运营投资</div>

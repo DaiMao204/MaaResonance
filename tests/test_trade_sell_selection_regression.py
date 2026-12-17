@@ -8,7 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from maa_resonance.logic.numeric_ocr import normalize_ratio
+from agent.utils.input_guard import _raw_screencap, get_effective_controller_info, is_win32_bg_controller_info, run_guarded_click
+from maa_resonance.logic.numeric_ocr import normalize_ratio, trusted_entry
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "agent" / "profile_prestige_action.py"
@@ -43,9 +44,14 @@ def _load_sell_actions(state: dict) -> dict:
         "CustomAction": object,
         "re": re,
         "normalize_ratio": normalize_ratio,
+        "trusted_entry": trusted_entry,
         "clean_text": lambda text: str(text or "").strip(),
         "time": SimpleNamespace(sleep=Mock()),
         "_manual_two_city_state": lambda: state,
+        "_raw_screencap": _raw_screencap,
+        "get_effective_controller_info": get_effective_controller_info,
+        "is_win32_bg_controller_info": is_win32_bg_controller_info,
+        "run_guarded_click": run_guarded_click,
         "_MANUAL_TWO_CITY_STATE": state,
         "_manual_two_city_active_leg": lambda: state["legs"][state["active_leg_index"]],
         "_append_user_log": Mock(),

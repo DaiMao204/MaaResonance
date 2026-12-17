@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import ctypes
+from dataclasses import dataclass
 import sys
 import threading
 import time
@@ -33,6 +34,10 @@ if sys.platform == "win32":
     class _POINT(ctypes.Structure):
         _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
+    class _MonitorInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
     _USER32 = ctypes.WinDLL("user32", use_last_error=True)
     _USER32.IsWindow.argtypes = [wintypes.HWND]
     _USER32.IsWindow.restype = wintypes.BOOL
@@ -44,6 +49,14 @@ if sys.platform == "win32":
     _USER32.GetCursorPos.restype = wintypes.BOOL
     _USER32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
     _USER32.SetCursorPos.restype = wintypes.BOOL
+    _USER32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _USER32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _USER32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _USER32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _USER32.IsIconic.argtypes = _USER32.IsWindowVisible.argtypes = [wintypes.HWND]
+    _USER32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    _USER32.MonitorFromWindow.restype = wintypes.HANDLE
+    _USER32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MonitorInfo)]
     if hasattr(_USER32, "SetThreadDpiAwarenessContext"):
         _USER32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
         _USER32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
@@ -139,15 +152,16 @@ def _win32_mouse_method(info: Any) -> int | None:
         return None
 
 
-def get_effective_controller_info(context: Any) -> dict[str, Any] | None:
+def get_effective_controller_info(context: Any, *, controller: Any = None) -> dict[str, Any] | None:
     """Return cached controller metadata from events, falling back to context.tasker.controller.info."""
     with _CONTROLLER_LOCK:
         cached = dict(_LAST_CONTROLLER_INFO) if _LAST_CONTROLLER_INFO is not None else None
     if cached is not None:
         return cached
 
-    tasker = getattr(context, "tasker", None)
-    controller = getattr(tasker, "controller", None)
+    if controller is None:
+        tasker = getattr(context, "tasker", None)
+        controller = getattr(tasker, "controller", None)
     if controller is None:
         return None
     try:
@@ -375,6 +389,135 @@ def pin_cursor_for_win32_click(
                 pass
 
 
+@dataclass(frozen=True)
+class _WindowPlacement:
+    hwnd: int
+    pid: int
+    window: tuple[int, int, int, int]
+    client: tuple[int, int, int, int]
+    monitor: tuple[int, int, int, int]
+    desktop: tuple[int, int, int, int]
+    cursor: tuple[int, int]
+
+    def describe(self) -> str:
+        return f"窗口={self.window} 客户区={self.client} 显示器={self.monitor} 虚拟桌面={self.desktop}"
+
+    def same_target(self, other: "_WindowPlacement") -> bool:
+        return (self.hwnd, self.pid, self.client[2:]) == (other.hwnd, other.pid, other.client[2:])
+
+    def aligned(self, point: tuple[int, int]) -> bool:
+        x, y, width, height = self.client
+        offset = logical_point_to_client_point(*point, width, height)
+        return bool(offset and abs(x + offset[0] - self.cursor[0]) <= 4
+                    and abs(y + offset[1] - self.cursor[1]) <= 4)
+
+
+def _game_window_placement(info: dict[str, Any] | None) -> _WindowPlacement | None:
+    if sys.platform != "win32" or _win32_mouse_method(info) not in WIN32_WINDOW_POS_MOUSE_METHODS:
+        return None
+    hwnd = parse_hwnd((info or {}).get("hwnd"))
+    if not hwnd:
+        return None
+    set_dpi = getattr(_USER32, "SetThreadDpiAwarenessContext", None)
+    old_dpi = None
+    try:
+        if set_dpi:
+            old_dpi = set_dpi(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        if not _USER32.IsWindow(hwnd) or _USER32.IsIconic(hwnd) or not _USER32.IsWindowVisible(hwnd):
+            return None
+        cls, title = ctypes.create_unicode_buffer(128), ctypes.create_unicode_buffer(128)
+        _USER32.GetClassNameW(hwnd, cls, len(cls))
+        _USER32.GetWindowTextW(hwnd, title, len(title))
+        if cls.value != "UnityWndClass" or title.value != "雷索纳斯":
+            return None
+        pid, rect, client = wintypes.DWORD(), wintypes.RECT(), wintypes.RECT()
+        origin, cursor = _POINT(), _POINT()
+        monitor = _MonitorInfo()
+        monitor.cbSize = ctypes.sizeof(monitor)
+        if not (_USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                and _USER32.GetWindowRect(hwnd, ctypes.byref(rect))
+                and _USER32.GetClientRect(hwnd, ctypes.byref(client))
+                and _USER32.ClientToScreen(hwnd, ctypes.byref(origin))
+                and _USER32.GetCursorPos(ctypes.byref(cursor))
+                and _USER32.GetMonitorInfoW(_USER32.MonitorFromWindow(hwnd, 2), ctypes.byref(monitor))):
+            return None
+        screen = monitor.rcMonitor
+        return _WindowPlacement(
+            hwnd, pid.value, (rect.left, rect.top, rect.right, rect.bottom),
+            (origin.x, origin.y, client.right, client.bottom),
+            (screen.left, screen.top, screen.right, screen.bottom),
+            tuple(_USER32.GetSystemMetrics(i) for i in (76, 77, 78, 79)), (cursor.x, cursor.y),
+        )
+    except (AttributeError, OSError, ValueError, OverflowError):
+        return None
+    finally:
+        if old_dpi:
+            set_dpi(old_dpi)
+
+
+def _release_window_position(controller: Any, current: _WindowPlacement, *, before: _WindowPlacement | None = None) -> bool:
+    """Ask the original Maa controller to release its own temporary move. Never set coordinates ourselves."""
+    try:
+        info = controller.info
+        if _win32_mouse_method(info) not in WIN32_WINDOW_POS_MOUSE_METHODS or parse_hwnd(info.get("hwnd")) != current.hwnd:
+            print("[WindowPos] 控制器或目标句柄已变化，跳过释放。", flush=True)
+            return False
+        latest = _game_window_placement(info)
+        if latest is None or not current.same_target(latest) or latest.window != current.window:
+            print("[WindowPos] 游戏窗口位置或身份已变化，跳过释放。", flush=True)
+            return False
+        if is_physical_mouse_button_down():
+            print("[WindowPos] 鼠标按键尚未松开，跳过释放。", flush=True)
+            return False
+        # A title-bar drag never places the pointer inside the client area.
+        x, y, width, height = latest.client
+        if not (x <= latest.cursor[0] < x + width and y <= latest.cursor[1] < y + height):
+            print("[WindowPos] 光标在客户区外，跳过释放。", flush=True)
+            return False
+        ok = controller.post_inactive().wait().succeeded
+        restored = _game_window_placement(info)
+        released = bool(ok and restored and current.same_target(restored))
+        at_origin = bool(before and restored and before.window == restored.window and before.client == restored.client)
+        if not released:
+            status = "未能核实释放结果"
+        elif before is None:
+            status = "未记录原位，等待新截图确认"
+        elif at_origin:
+            status = "已回到输入前位置"
+        else:
+            status = "未回到输入前位置，等待新截图确认"
+        print(f"[WindowPos] 输入前 {before.describe() if before else '未记录'}，移窗后 {current.describe()}，"
+              f"释放后 {restored.describe() if restored else '未读到目标窗口'}，{status}。", flush=True)
+        return released and (before is None or at_origin)
+    except (OSError, AttributeError, RuntimeError, ValueError) as exc:
+        print(f"[WindowPos] 释放临时移窗失败（{type(exc).__name__}）。", flush=True)
+        return False
+
+
+@contextmanager
+def _guard_window_position(
+    context: Any, info: dict[str, Any] | None, *targets: tuple[int, int],
+) -> Iterator[None]:
+    before = _game_window_placement(info)
+    try:
+        yield
+    finally:
+        if before is not None:
+            # The game consumes posted button-up messages asynchronously. Give
+            # them a short settle time even on cancellation, then release once.
+            time.sleep(WIN32_CURSOR_POST_UP_SETTLE_SEC)
+            after = _game_window_placement(info)
+            if after is not None and before.same_target(after) and before.window != after.window:
+                if any(after.aligned(target) for target in targets):
+                    try:
+                        _release_window_position(context.tasker.controller, after, before=before)
+                    except (OSError, AttributeError, RuntimeError):
+                        pass
+                else:
+                    print(f"[WindowPos] 光标已偏离输入目标，跳过释放。输入前 {before.describe()}，"
+                          f"移窗后 {after.describe()}。", flush=True)
+
+
 def run_guarded_click(
     context: Any,
     tap_node: str,
@@ -401,6 +544,8 @@ def run_guarded_click(
     if _is_stopping(context):
         return False
 
+    if not _allow_frame_input(context, info):
+        return False
     is_win32_bg = is_win32_bg_controller_info(info)
 
     use_duration = 0
@@ -425,7 +570,7 @@ def run_guarded_click(
             "post_delay": 0,
         }
 
-    with pin_cursor_for_win32_click(
+    with _guard_window_position(context, info, (px_i, py_i)), pin_cursor_for_win32_click(
         context,
         info,
         px_i,
@@ -481,8 +626,11 @@ def run_controller_click_guarded(
     controller = getattr(tasker, "controller", None)
     if controller is None:
         return False
-    job = controller.post_click(px_i, py_i).wait()
-    return job is not None and job.succeeded
+    if not _allow_frame_input(context, info):
+        return False
+    with _guard_window_position(context, info, (px_i, py_i)):
+        job = controller.post_click(px_i, py_i).wait()
+        return job is not None and job.succeeded
 
 
 def run_guarded_swipe(
@@ -513,31 +661,91 @@ def run_guarded_swipe(
     if _is_stopping(context):
         return False
 
+    info = get_effective_controller_info(context)
+    if not _allow_frame_input(context, info):
+        return False
     if use_controller_post_swipe or not callable(getattr(context, "run_action", None)):
         tasker = getattr(context, "tasker", None)
         controller = getattr(tasker, "controller", None)
         if controller is None:
             return False
-        job = controller.post_swipe(x1, y1, x2, y2, dur_ms).wait()
-        return job is not None and job.succeeded
+        with _guard_window_position(context, info, (x1, y1), (x2, y2)):
+            job = controller.post_swipe(x1, y1, x2, y2, dur_ms).wait()
+            return job is not None and job.succeeded
 
-    detail = context.run_action(
-        swipe_node,
-        (0, 0, 0, 0),
-        "",
-        {
-            swipe_node: {
-                "action": "Swipe",
-                "begin": [x1, y1, 1, 1],
-                "end": [x2, y2, 1, 1],
-                "duration": dur_ms,
-                "end_hold": hold_ms,
-                "pre_delay": 0,
-                "post_delay": 0,
-            }
-        },
-    )
-    return detail is not None and detail.success
+    with _guard_window_position(context, info, (x1, y1), (x2, y2)):
+        detail = context.run_action(
+            swipe_node,
+            (0, 0, 0, 0),
+            "",
+            {
+                swipe_node: {
+                    "action": "Swipe",
+                    "begin": [x1, y1, 1, 1],
+                    "end": [x2, y2, 1, 1],
+                    "duration": dur_ms,
+                    "end_hold": hold_ms,
+                    "pre_delay": 0,
+                    "post_delay": 0,
+                }
+            },
+        )
+        return detail is not None and detail.success
+
+
+def cropped_pc_edge(image: Any) -> str:
+    """Detect FramePool clipping. Ignore symmetric letterboxing and dark scene gradients."""
+    if getattr(image, "ndim", 0) != 3 or image.shape[:2] != (720, 1280):
+        return ""
+    # Downsample across the entire edge, not just the (often black) HUD corners.
+    sample = image[::6, ::4, :3].max(axis=2)
+    for plane, sides in ((sample, ("左", "右")), (sample.T, ("上", "下"))):
+        visible = (plane > 3).mean(axis=0) > 0.02
+        if not visible.any():
+            continue
+        left, right = int(visible.argmax()), int(visible[::-1].argmax())
+        if abs(left - right) < len(visible) * 0.055:
+            continue
+        edge = max(left, right)
+        if edge >= len(visible) * 0.06:
+            oriented = plane if left > right else plane[:, ::-1]
+            # A sharp cut back to rendered pixels distinguishes clipping from a fade.
+            if (oriented[:, edge:edge + 5] > 12).mean() >= 0.45:
+                return sides[int(right > left)]
+    return ""
+
+
+def _window_geometry(info: dict[str, Any]) -> str:
+    if sys.platform != "win32":
+        return ""
+    hwnd = parse_hwnd(info.get("hwnd"))
+    if not hwnd or not _USER32.IsWindow(hwnd):
+        return ""
+    rect, origin = wintypes.RECT(), _POINT()
+    if not (_USER32.GetClientRect(hwnd, ctypes.byref(rect))
+            and _USER32.ClientToScreen(hwnd, ctypes.byref(origin))):
+        return ""
+    desktop = tuple(_USER32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+    return f" 客户区={(origin.x, origin.y, rect.right, rect.bottom)} 虚拟桌面={desktop}"
+
+
+def _allow_frame_input(context: Any, info: dict[str, Any] | None) -> bool:
+    if _win32_mouse_method(info) not in WIN32_WINDOW_POS_MOUSE_METHODS:
+        return True
+    try:
+        image = getattr(context.tasker.controller, "cached_image", None)
+    except (AttributeError, OSError, RuntimeError):
+        return False
+    if (getattr(image, "ndim", 0) != 3 or image.shape[:2] != (720, 1280)
+            or image.shape[2] < 3 or not image[:, :, :3].any()):
+        print("[FramePool] 未能核实 1280×720 的有效画面，已取消本次输入。", flush=True)
+        return False
+    side = cropped_pc_edge(image)
+    if side:
+        print(f"[FramePool] {side}侧画面被裁切，已取消本次输入。可改用后台-移光标。"
+              f"{_window_geometry(info)}", flush=True)
+        return False
+    return True
 
 
 def check_pc_game_frame(context: Any) -> tuple[bool, str]:
@@ -556,8 +764,11 @@ def check_pc_game_frame(context: Any) -> tuple[bool, str]:
             height, width = image.shape[:2]
             if (width, height) != (1280, 720):
                 return False, f"控制器输出的截图为 {width}×{height}"
-            if image.any():
+            side = cropped_pc_edge(image)
+            if image.any() and not side:
                 return True, ""
+            if side and attempt == max_captures:
+                return False, f"游戏窗口{side}侧画面被裁切，请还原窗口或改用后台-移光标"
             if attempt < max_captures:
                 time.sleep(0.5)
     except Exception as exc:
@@ -574,14 +785,50 @@ def _raw_screencap(context: Any) -> Any | None:
     if controller is None:
         return None
     try:
-        job = controller.post_screencap().wait()
-        if _is_stopping(context):
-            return None
-        if not getattr(job, "succeeded", True):
-            return None
-        return getattr(controller, "cached_image", None)
-    except (OSError, RuntimeError, AttributeError):
-        return None
+        max_frames = 4
+        window_frames = 6
+        shifted = None
+        for attempt in range(1, window_frames + 1):
+            job = controller.post_screencap().wait()
+            if _is_stopping(context) or job is None or getattr(job, "succeeded", None) is False:
+                return None
+            if callable(getattr(job, "get", None)):
+                image = job.get()
+            elif hasattr(job, "result"):
+                image = job.result
+            elif getattr(job, "succeeded", None) is True and max_frames != window_frames:
+                # Once a temporary displacement is detected, only a result
+                # belonging to the next capture can prove the frame is usable.
+                image = getattr(controller, "cached_image", None)
+            else:
+                return None
+            # First capture can precede the first controller event. Keep one IPC
+            # handle for this capture and only then probe its metadata if needed.
+            info = get_effective_controller_info(context, controller=controller)
+            if _win32_mouse_method(info) is None or image is None:
+                return image
+            side = cropped_pc_edge(image)
+            if not side:
+                return image
+            if attempt == 1 and _win32_mouse_method(info) in WIN32_WINDOW_POS_MOUSE_METHODS:
+                # A native click or a busy mouse can leave the controller
+                # shifted. Preserve the first placement across retries so a
+                # manually moved window never becomes the new release target.
+                shifted = _game_window_placement(info)
+                if shifted is not None:
+                    max_frames = window_frames
+            if attempt in (1, max_frames):
+                action = "等待窗口复位" if attempt == 1 else "放弃残帧，建议改用后台-移光标"
+                print(f"[FramePool] {side}侧画面被裁切（{attempt}/{max_frames}），{action}。{_window_geometry(info)}", flush=True)
+            if attempt == max_frames:
+                return None
+            if shifted is not None and _release_window_position(controller, shifted):
+                shifted = None
+            if not sleep_with_stop(context, 0.18):
+                return None
+    except (OSError, RuntimeError, AttributeError) as exc:
+        print(f"[Screencap] 截图失败（{type(exc).__name__}）", flush=True)
+    return None
 
 
 def safe_screencap(context: Any) -> Any | None:

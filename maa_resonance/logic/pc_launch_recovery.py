@@ -5,7 +5,9 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from maa_resonance.logic.wake_up import WAKEUP_POPUP_SAFE_POINT, is_login_auth_blocker, is_title_start_screen
+from maa_resonance.logic.wake_up import (
+    WAKEUP_POPUP_SAFE_POINT, has_promotion, is_login_auth_blocker, is_title_start_screen, promotion_dismiss_point,
+)
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,9 @@ def classify_launch_screen(entries: list[dict[str, Any]]) -> LaunchScreen:
                 return LaunchScreen("download", (x, y))
         return LaunchScreen("wait")
 
+    if has_promotion(entries):
+        close = promotion_dismiss_point(entries)
+        return LaunchScreen("promotion", close) if close else LaunchScreen("wait")
     headers = {text.upper() for text, (x, y) in items if 120 <= x <= 1060 and 35 <= y <= 300}
     news = not _NEWS.isdisjoint(headers)
     reward = any(_REWARD.fullmatch(t) or t in ("月卡每日领取", "每日签到奖励", "月卡每日奖励") for t in headers)

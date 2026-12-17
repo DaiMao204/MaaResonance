@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from maa_resonance.logic.daily_routine import TOP_BACK_POINT, TOP_HOME_POINT
+from maa_resonance.logic.consumption_ocr import trusted_entry
 
 WAKEUP_DOWNLOAD_CONFIRM_POINT: tuple[int, int] = (640, 505)
 WAKEUP_NEWS_DISMISS_POINT: tuple[int, int] = (40, 360)
@@ -106,10 +107,40 @@ def is_loading_screen(entries: list[dict[str, Any]], *, include_progress: bool =
     if any(
         kw in t
         for t in texts
-        for kw in ("正在加载", "正在检查", "正在检测", "正在连接", "正在进入", "资源解压", "请稍作等待", "请稍候", "形态场")
+        for kw in ("正在加载", "正在检查", "正在检测", "正在连接", "正在进入", "资源解压", "请稍作等待", "请稍候",
+                   "形态场", "正在下载", "下载进度", "列车调度指令传输中", "正在环境中生成", "正在为列车内的乘客")
     ):
         return True
-    return include_progress and any(re.fullmatch(r"\d{1,3}(?:\.\d+)?%", t) for t in texts)
+    if not include_progress or is_subpage_screen(entries):
+        return False
+    # A product list has several percentage fields. Loading has one reading,
+    # normally near the bottom. Keep support for text-only captures of that field.
+    readings = [e for e in entries if isinstance(e, dict)
+                and re.fullmatch(r"\d{1,3}(?:\.\d+)?[%％]", _clean(e.get("text")))]
+    if len(readings) != 1 or not trusted_entry(readings[0]) or float(_clean(readings[0]["text"])[:-1]) > 100:
+        return False
+    center = _entry_center(readings[0])
+    return len(texts) == 1 if center is None else 500 <= center[1] < 720
+
+
+def has_promotion(entries: list[dict[str, Any]]) -> bool:
+    return any(trusted_entry(e) and _clean(e.get("text")) in ("前往活动", "前往活動") for e in entries)
+
+
+def promotion_dismiss_point(entries: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """Dismiss a launch promotion by the close control or empty left margin only."""
+    items = [(_clean(e.get("text")), _entry_center(e)) for e in entries if isinstance(e, dict) and trusted_entry(e)]
+    if not any(t in ("前往活动", "前往活動") and pt and 180 <= pt[0] < 1240 and 360 <= pt[1] < 700
+               for t, pt in items):
+        return None
+    if any(t in ("确认", "确定", "取消", "同意", "拒绝", "购买", "支付", "充值") for t, _ in items):
+        return None
+    for t, pt in items:
+        if t in ("关闭", "關閉", "×", "X", "x") and pt and 900 <= pt[0] <= 1235 and 30 <= pt[1] <= 235:
+            return pt
+    if any(pt and pt[0] < 145 and abs(pt[1] - WAKEUP_POPUP_SAFE_POINT[1]) < 60 for _, pt in items):
+        return None
+    return WAKEUP_POPUP_SAFE_POINT
 
 
 def _popup_lines(entries: list[dict[str, Any]]) -> list[str]:
@@ -147,6 +178,22 @@ def is_android_launcher(entries: list[dict[str, Any]]) -> bool:
     return len(icons & {"系统应用", "应用中心", "浏览器", "应用商店", "Play商店", "设置"}) >= 2
 
 
+def is_victory_result(entries: list[dict[str, Any]], *, require_next: bool = False) -> bool:
+    """The full-frame OCR often splits 下一步 on MuMu. Require both halves of the result panel."""
+    if any(re.search(r"确认|确定|取消|消耗|购买|支付|花费|充值", _clean(e.get("text")))
+           for e in entries if isinstance(e, dict)):
+        return False
+    marks = [(_clean(e.get("text")), _entry_center(e)) for e in entries
+             if isinstance(e, dict) and trusted_entry(e, min_score=0.75)]
+
+    def at(pattern: str, x: int, y: int) -> bool:
+        return any(p and abs(p[0] - x) <= 69 and abs(p[1] - y) <= 26 and re.fullmatch(pattern, t)
+                   for t, p in marks)
+
+    return (at("作战胜利", 191, 451) and at("MVP", 119, 504) and at("作战数据", 1060, 664)
+            and (not require_next or at("下?一步", 1180, 663)))
+
+
 def is_game_screen_entries(entries: list[dict[str, Any]]) -> bool:
     """Return True when full-screen OCR shows any recognizable game state (not OS launcher)."""
     if is_android_launcher(entries):
@@ -167,9 +214,11 @@ def is_game_screen_entries(entries: list[dict[str, Any]]) -> bool:
         "访问地区",
         "作息",
         "作战终端",
+        "任务完成",
         "RESONANCESOLSTICE",
     )
-    return any(m in t for t in texts for m in game_markers) or is_loading_screen(entries) or _download_failed(entries)
+    return (any(m in t for t in texts for m in game_markers) or is_loading_screen(entries)
+            or is_subpage_screen(entries) or _download_failed(entries) or is_victory_result(entries))
 
 
 def is_subpage_screen(entries: list[dict[str, Any]]) -> bool:
@@ -199,6 +248,16 @@ def is_subpage_screen(entries: list[dict[str, Any]]) -> bool:
         "区域作战中心",
         "虚演刻录",
         "路线图",
+        "交易所",
+        "交易品",
+        "我要买",
+        "我要卖",
+        "砍价幅度",
+        "抬价幅度",
+        "预计买入",
+        "预计卖出",
+        "税率",
+        "载货量",
     )
     return any(m in t for t in texts for m in subpage_markers)
 
@@ -241,6 +300,12 @@ def choose_wake_up_action(
         max(0, int(dismiss_attempt)) % len(WAKEUP_POPUP_DISMISS_POINTS)
     ]
 
+    if has_promotion(full_entries):
+        promo_close = promotion_dismiss_point(full_entries)
+        if promo_close:
+            return {"action": "dismiss_popup", "point": promo_close}
+        return {"action": "stop_promotion", "point": None}
+
     if is_news_announcement_popup(full_entries):
         return {
             "action": "dismiss_news",
@@ -272,7 +337,12 @@ def choose_wake_up_action(
     ):
         return {"action": "dismiss_popup", "point": dismiss_pt}
 
-    if is_loading_screen(full_entries):
+    if is_victory_result(full_entries):
+        if is_victory_result(full_entries, require_next=True):
+            return {"action": "battle_next", "point": (1178, 610)}
+        return {"action": "wait", "point": None}
+
+    if is_loading_screen(full_entries, include_progress=not (has_top_home or has_top_back)):
         return {"action": "wait", "point": None}
 
     if allow_subpage_back:

@@ -148,6 +148,13 @@ class TradeSellResumeRegressionTest(unittest.TestCase):
     def _open_buy_page(self, city: str) -> None:
         self.assertTrue(self._action("ManualTwoCityBusinessBuyPageReadyAction", city))
 
+    def _cleanup_receipt(self) -> None:
+        preview = {"side": "sell", "dispatched": True, "total": 650000}
+        self.state.update(
+            pre_buy_cleanup_city="岚心城", pre_buy_cleanup_preview=preview,
+            last_sell_settlement={"side": "sell", "preview": preview, "total": 650000},
+        )
+
     def test_sell_resume_keeps_unsold_leg_at_destination(self) -> None:
         for leg_index in (0, 1):
             for source in ("main_map", "city_page"):
@@ -187,6 +194,7 @@ class TradeSellResumeRegressionTest(unittest.TestCase):
         self.state.update(active_leg_index=0, pre_buy_cleanup=True)
         self._resume_sell("岚心城")
         self.assertEqual(self.state["active_leg_index"], 0)
+        self._cleanup_receipt()
         self.assertTrue(self._action("ManualTwoCityBusinessAfterSellAction"))
         self._open_buy_page("岚心城")
 
@@ -198,8 +206,37 @@ class TradeSellResumeRegressionTest(unittest.TestCase):
         self.assertEqual(self.trade["_manual_two_city_buy_book_usage"](), self.old_usage)
         self.trade["_manual_two_city_click_ocr_text"].assert_not_called()
 
+    def test_exchange_menu_uses_stable_press_then_checks_tab_and_bounds_the_retry(self) -> None:
+        path = SOURCE.parents[1] / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json"
+        nodes = json.loads(path.read_text(encoding="utf8"))
+        prefix = "ManualTwoCityBusiness"
+        for tab, label in (("BuyPage", "我要买"), ("SellPage", "我要卖")):
+            first = prefix + "Open" + tab
+            retry = first + "Retry"
+            ready = prefix + tab + "Ready"
+            self.assertEqual(nodes[first]["next"], [ready, retry])
+            self.assertEqual(nodes[retry]["next"], ready)
+            for name in (first, retry):
+                node = nodes[name]
+                self.assertEqual(node["recognition"]["param"]["expected"], label)
+                self.assertEqual(node["action"]["param"]["custom_action"], "guarded_click")
+                self.assertLessEqual(node["timeout"], 4000)
+                self.assertEqual(node["on_error"], prefix + "RecoverTo" + tab)
+
+    def test_pc_sell_all_press_waits_for_cancel_label_before_dispatch(self) -> None:
+        path = SOURCE.parents[1] / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json"
+        nodes = json.loads(path.read_text(encoding="utf8"))
+        prefix = "ManualTwoCityBusiness"
+        for tap, fallback in (("TapSellAllButton", "TapSellAllRetry001"), ("TapSellAllRetry001", "SellGoodsMissing")):
+            node = nodes[prefix + tap]
+            self.assertEqual(node["action"]["param"]["custom_action"], "guarded_click")
+            self.assertIn("全部卖出", node["recognition"]["param"]["expected"])
+            self.assertEqual(node["next"], [prefix + "SellSelectionReady", prefix + fallback])
+        self.assertIn(prefix + "RecoverToSellPage", nodes[prefix + "SellGoodsMissing"]["on_error"])
+
     def test_cleanup_settlement_exits_to_exchange_menu_without_tapping_sell_tab(self) -> None:
         self.state.update(pre_buy_cleanup=True, active_leg_index=0, current_city="岚心城")
+        self._cleanup_receipt()
         self.trade["_manual_two_city_click_ocr_text"].side_effect = AssertionError("not on sell tab")
         self.assertTrue(self._action("ManualTwoCityBusinessAfterSellAction"))
         path = SOURCE.parents[1] / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json"

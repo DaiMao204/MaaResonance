@@ -14,7 +14,7 @@ from maa_resonance.logic.story_skip import plan_story_skip_step
 STORY_TOP_OCR_ROI = [0, 0, 1280, 90]
 # The wide summary dialog puts the two button captions at x=346 and x=984.
 # Keep both glyphs inside the crop, excluding the persistent preference below.
-STORY_CENTER_OCR_ROI = [246, 220, 816, 365]
+STORY_CENTER_OCR_ROI = [246, 220, 816, 390]
 DEFAULT_CHOICE_INDEX = 0
 EXIT_MISS_STREAK_LIMIT = 3
 
@@ -24,7 +24,7 @@ def _parse_action_param(argv: CustomAction.RunArg) -> dict[str, Any]:
 
 
 def _ocr_roi(context: Context, image: Any, node_name: str, roi: list[int]) -> list[dict[str, Any]]:
-    return ocr_roi(context, image, node_name, roi)
+    return ocr_roi(context, image, node_name, roi, include_score=True)
 
 
 def _tap_point(context: Context, node_name: str, x: int, y: int) -> bool:
@@ -44,6 +44,9 @@ class StorySkipLoopAction(CustomAction):
 
         miss_streak = 0
         prev_reason = ""
+        pending = None
+        partial = 0
+        previous_choice = None
         for _ in range(max_steps):
             image = safe_screencap(context)
             if image is None:
@@ -61,9 +64,31 @@ class StorySkipLoopAction(CustomAction):
             )
             action = step["action"]
 
+            reason = step["reason"]
+            if action != "exit":
+                miss_streak = 0
+            if reason in ("partial_choices", "unverified_choice_hud"):
+                partial += 1
+                if partial >= 4:
+                    print("[StorySkip] 未能完整确认剧情界面和对白选项，已暂停，未代选。", flush=True)
+                    return False
+            else:
+                partial = 0
+
             if action == "stop":
                 print("[StorySkip] 无法确认当前弹窗是跳过剧情，已停止。", flush=True)
                 return False
+            if reason in ("confirm_skip", "select_choice"):
+                # The dialog/choice rows slide in. Validate count and position on a second frame.
+                px, py = step["point"]
+                previous, pending = pending, (reason, step.get("choice_count"), px, py)
+                if (not previous or previous[:2] != pending[:2]
+                        or abs(previous[2] - px) > 8 or abs(previous[3] - py) > 6):
+                    if not sleep_with_stop(context, 0.18):
+                        return False
+                    continue
+            else:
+                pending = None
             if action == "exit":
                 miss_streak += 1
                 if miss_streak >= exit_streak_limit:
@@ -73,14 +98,23 @@ class StorySkipLoopAction(CustomAction):
                     return False
                 continue
 
-            miss_streak = 0
+            if reason == "select_choice":
+                signature = (step["choice_count"], tuple(str(e.get("text")) for e in center_entries))
+                if signature == previous_choice:
+                    if not sleep_with_stop(context, 0.35):
+                        return False
+                    continue
+                previous_choice = signature
+            elif action == "click":
+                previous_choice = None
             if prev_reason == "confirm_skip" and step.get("reason") == prev_reason:
                 # Wait for the previous confirmation to disappear without clicking twice.
                 if not sleep_with_stop(context, 0.35):
                     return False
                 continue
-            prev_reason = str(step.get("reason") or "")
             if action == "click":
+                prev_reason = reason
+                pending = None
                 px, py = step["point"]
                 print(f"[StorySkip] {step['reason']} @ ({px}, {py})", flush=True)
                 if not _tap_point(context, argv.node_name, int(px), int(py)):

@@ -1331,7 +1331,7 @@ def _scan_and_maybe_collect_trash(
         return {}
 
     hdr_e = ocr_roi(context, img, f"{prefix}TrashHdr", ISLAND_TRASH_HEADER_ROI, include_score=True)
-    pend_e = ocr_roi(context, img, f"{prefix}TrashPend", ISLAND_TRASH_PENDING_ROI)
+    pend_e = ocr_roi(context, img, f"{prefix}TrashPend", ISLAND_TRASH_PENDING_ROI, include_score=True)
     mac_e = ocr_roi(context, img, f"{prefix}TrashMac", ISLAND_TRASH_MACHINE_ROI)
     sto_e = _spending_ocr(context, img, f"{prefix}TrashSto", ISLAND_TRASH_STORAGE_ROI)
     trash_info = parse_island_trash_screen(hdr_e, pend_e, mac_e, sto_e)
@@ -1408,6 +1408,14 @@ def _scan_and_maybe_collect_trash(
             after_img = safe_screencap(context)
             if after_img is None:
                 continue
+            # PC 端首帧有时只读到图标。回读暂存量时也核对同帧容量提示，避免将残缺
+            # 的库存读数当成收取成功。暂存量达到上限本身不能证明被拒绝。
+            if not notice and stored_before >= int(trash_info.get("trash_blocks_cap") or 0):
+                messages = ocr_roi(context, after_img, f"{prefix}TrashFeedbackAfter{attempt}",
+                                   ISLAND_TRASH_FEEDBACK_ROI, include_score=True)
+                notice = island_trash_blocked_notice(messages)
+                if notice:
+                    trash_info["collection_blocked"] = True
             after_sto = _spending_ocr(context, after_img, f"{prefix}TrashStoAfter{attempt}", ISLAND_TRASH_STORAGE_ROI)
             after_parsed = parse_island_trash_screen(hdr_e, pend_e, mac_e, after_sto)
             if ("trash_blocks_stored" not in after_parsed or
@@ -2186,39 +2194,41 @@ def _open_friends_drawer_and_visit_first(
             state.fail("friends_social", action_type, label, detail)
         return False
 
+    def drawer_ready(frame: Any, tag: str) -> bool:
+        header = ocr_roi(context, frame, f"{prefix}FHdr{tag}", ISLAND_FRIENDS_HEADER_ROI)
+        return is_island_friends_drawer_entries(header) and any(label in str(e.get("text")) for e in header)
+
+    if not _ensure_on_island_main(context, f"{prefix}EnsureMain0"):
+        return failed("拜访前未能确认自家海岛主界面。")
     drawer_opened = False
     for attempt in range(2):
-        if not _ensure_on_island_main(context, f"{prefix}EnsureMain{attempt}"):
-            return failed("拜访前未能确认自家海岛主界面。")
         if not tap_point(context, f"{prefix}OpenDrawer{attempt}", ISLAND_FRIENDS_BTN_POINT):
             return failed("未能点击好友列表入口。")
         _, open_ok, aborted = poll_screen(
             context,
-            lambda frame, idx: True
-            if is_island_friends_drawer_entries(
-                ocr_roi(context, frame, f"{prefix}FHdr{attempt}_{idx}", ISLAND_FRIENDS_HEADER_ROI)
-            )
-            else None,
+            lambda frame, idx: drawer_ready(frame, f"{attempt}_{idx}"),
             initial_delay=0.85,
-            interval=0.4,
-            max_checks=2 if attempt == 0 else 3,
+            interval=0.5,
+            max_checks=10,
             screencap_fn=safe_screencap,
             sleep_fn=sleep_with_stop,
         )
         if aborted:
             return failed("未能确认好友列表已打开。")
-        if open_ok:
+        # PC 实测抽屉标题晚约 4 秒出现。不要用返回主页流程复核，它会关闭迟到的抽屉。
+        check = None if open_ok else safe_screencap(context)
+        if open_ok or (check is not None and drawer_ready(check, f"{attempt}_late")):
             drawer_opened = True
             break
         if attempt == 0:
+            if check is None or not _is_on_island_main(context, check, f"{prefix}RetryMain"):
+                return failed("未确认好友列表或自家海岛主界面，已停止重试。")
             _record_diag(
                 diag,
                 "friends_social",
                 "drawer_retry",
-                "首次点击好友按钮未打开抽屉，轻点空白天区消弹窗后重试",
+                "等待好友列表超时，已确认仍在自家海岛主界面，重试一次",
             )
-            tap_point(context, f"{prefix}DrawerSkyDismiss", ISLAND_SKY_DISMISS_POINT)
-            sleep_with_stop(context, 0.3)
 
     if not drawer_opened:
         _record_diag(diag, "friends_social", "drawer_open_failed", "连续 2 次点击好友按钮均未打开抽屉", level="WARNING")
@@ -2228,11 +2238,13 @@ def _open_friends_drawer_and_visit_first(
 
     if not tap_point(context, f"{prefix}SelectTab", tab_point):
         return failed(f"未能切换到好友{label}列表。")
-    if not sleep_with_stop(context, 0.9):
-        return False
-    list_img = safe_screencap(context)
-    if list_img is None:
-        return failed(f"未能读取好友{label}列表。")
+    list_img, list_ready, aborted = poll_screen(
+        context, lambda frame, idx: drawer_ready(frame, f"AfterTab{idx}"),
+        initial_delay=0.9, interval=0.4, max_checks=3,
+        screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+    )
+    if aborted or not list_ready or list_img is None:
+        return failed(f"切换后未能确认好友{label}列表。")
     list_e = ocr_roi(context, list_img, f"{prefix}List", ISLAND_FRIENDS_LIST_ROI)
     visit_pts = find_friend_list_visit_points(list_e)
     if not visit_pts:
@@ -3020,6 +3032,7 @@ class IslandPlanScanAction(CustomAction):
         # A prior balance, or the daily earnings figure, says nothing about the
         # current pending amount when this scan could not read the footer.
         island_payload["pending_revenue_coins"] = None
+        island_payload["trash_pending_raw"] = None
         island_payload["active_monsters"] = None
         island_payload["total_visitors"] = None
         for scan in (main_hud, report_data, ops_data, invest_data, trash_data, exchange_data, post_hud):

@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from maa_resonance.logic.numeric_ocr import parse_fraction
+from maa_resonance.logic.numeric_ocr import accepted_entries, parse_fraction, parse_integer, unique_value
 from maa_resonance.logic.planning.ocr_amounts import entry_score as _entry_score
 from maa_resonance.logic.planning.ocr_amounts import parse_amount, parse_amount_pair, parse_quoted_pair
 
@@ -1337,6 +1337,31 @@ def _islands_with_production(header: Sequence[Mapping[str, Any]], total: int) ->
     return None
 
 
+def _trash_pending_count(entries: Sequence[Mapping[str, Any]]) -> int | None:
+    """只读“待压缩垃圾数量”本行，防止图标噪声或多个候选被拼成新数字。"""
+    field = "待压缩垃圾数量"
+    left, top, width, height = ISLAND_TRASH_PENDING_ROI
+    rows = []
+    for entry in accepted_entries(entries):
+        point = _entry_center(entry)
+        if point and not (left <= point[0] < left + width and top <= point[1] < top + height):
+            continue
+        rows.append((_clean_text(entry.get("text")), point))
+
+    values = []
+    for label, anchor in rows:
+        if not label.startswith(field):
+            continue
+        inline = label[len(field):].lstrip(":：")
+        if inline:
+            values.append(parse_integer(inline))
+        for text, point in rows:
+            if anchor and point and (point[0] <= anchor[0] or abs(point[1] - anchor[1]) > 14):
+                continue
+            values.append(parse_integer(text))
+    return unique_value(values)
+
+
 def parse_island_trash_screen(
     header_entries: Sequence[Mapping[str, Any]],
     pending_entries: Sequence[Mapping[str, Any]],
@@ -1360,10 +1385,9 @@ def parse_island_trash_screen(
             count = _islands_with_production(column_entries, int(total.group(1)))
         if count is not None:
             out["producing_islands"] = count
-    pend_txt = _joined(pending_entries)
-    m_pend = re.search(r"待压缩垃圾数量[^\d]*(\d+)", pend_txt)
-    if m_pend:
-        out["trash_pending_raw"] = int(m_pend.group(1))
+    pending = _trash_pending_count(pending_entries)
+    if pending is not None:
+        out["trash_pending_raw"] = pending
     mac_txt = _joined(machine_entries)
     m_lv = _LV_RE.search(mac_txt)
     if m_lv:

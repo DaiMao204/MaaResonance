@@ -58,6 +58,7 @@ from maa_resonance.logic.daily_routine import (
     DRAWER_MAIL_ICON_POINT,
     ETERNAL_SUPPLY_GRID_ROI,
     ETERNAL_SUPPLY_HEADER_ROI,
+    ETERNAL_SUPPLY_STATUS_ROI,
     FRIEND_NAV_ROI,
     FRIEND_SUPPORT_COIN_ROI,
     LOBBY_AVATAR_POINT,
@@ -94,6 +95,8 @@ from maa_resonance.logic.daily_routine import (
     REWARD_POPUP_TOP_SAFE_POINT,
     TOP_BACK_POINT,
     TOP_HOME_POINT,
+    dispatch_reassignment_state,
+    dispatch_team_count,
     drawer_mail_badge,
     find_all_players_tab_point,
     find_battle_pass_claim_all_point,
@@ -151,7 +154,12 @@ from maa_resonance.logic.daily_routine import (
     parse_daily_activity_score,
     parse_like_progress,
     parse_ribbon_checkin_columns,
+    reward_overlay_state,
     should_scroll_ribbon_checkin_right,
+    supply_slot,
+    supply_tab_absent,
+    MALL_WIDE_BAR_ROI,
+    supply_statuses,
 )
 
 
@@ -170,7 +178,9 @@ def _ocr_roi(
     roi: tuple[int, int, int, int],
 ) -> list[dict[str, Any]]:
     if roi in (PASS_TITLE_ROI, MAIL_BOTTOM_ROI, MAIL_CLAIM_ALL_ROI, MAIL_STATUS_ROI,
-               DISPATCH_CLAIM_BTN_ROI, DISPATCH_REPORT_BTN_ROI):
+               DISPATCH_HEADER_ROI, DISPATCH_CARD_STRIP_ROI, DISPATCH_CLAIM_BTN_ROI, DISPATCH_REPORT_BTN_ROI,
+               MALL_WIDE_BAR_ROI, ETERNAL_SUPPLY_HEADER_ROI, ETERNAL_SUPPLY_GRID_ROI, ETERNAL_SUPPLY_STATUS_ROI,
+               REWARD_POPUP_TITLE_ROI, REWARD_POPUP_HINT_ROI):
         return ocr_roi(context, image, node_name, roi, include_score=True)
     return ocr_roi(context, image, node_name, roi)
 
@@ -234,6 +244,20 @@ def _dismiss_reward_popup_if_present(
         max_taps=max_taps,
         dismiss_point=dismiss_point,
     )
+
+
+def _reward_overlay(context: Context, frame: Any, tag: str) -> str | None:
+    title = _ocr_roi(context, frame, f"{tag}RewardTitle", REWARD_POPUP_TITLE_ROI)
+    hint = _ocr_roi(context, frame, f"{tag}RewardHint", REWARD_POPUP_HINT_ROI)
+    return reward_overlay_state(title, hint)
+
+
+def _close_reward(context: Context, frame: Any, tag: str, kind: str) -> bool:
+    if kind == "receipt":
+        return _dismiss_reward_popup_if_present(context, tag, frame, dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+    # The shared popup helper requires the complete title. A partial title or
+    # explicit exit hint only permits a tap outside the claim / purchase area.
+    return _tap_point(context, f"{tag}Dismiss", REWARD_POPUP_TOP_SAFE_POINT) and sleep_with_stop(context, 0.55)
 
 
 def _is_lobby(context: Context, prefix: str, image: Any) -> bool:
@@ -300,27 +324,41 @@ class DailyRoutineMailAction(CustomAction):
     """Check attachment state, then claim once if needed and check for a receipt."""
 
     def _check_claim(self, context: Context, prefix: str, *, pending: bool) -> bool:
-        def receipt(frame: Any, index: int) -> bool:
-            title = ocr_roi(context, frame, f"{prefix}RewardTitle{index}", REWARD_POPUP_TITLE_ROI, include_score=True)
-            return any(trusted_entry(e) and re.sub(r"\s+", "", str(e.get("text"))) == "获得物品" for e in title)
+        received = False
+        for attempt in range(3):
+            def inspect(frame: Any, index: int) -> str | None:
+                tag = f"{prefix}After{attempt}_{index}"
+                overlay = _reward_overlay(context, frame, tag)
+                if overlay:
+                    return overlay
+                # Give a delayed receipt a chance to cover the old list.
+                if attempt == 0 and index < 2:
+                    return None
+                if not is_mail_screen_entries(_ocr_roi(context, frame, f"{tag}Bottom", MAIL_BOTTOM_ROI)):
+                    return None
+                state = mail_attachment_state(_ocr_roi(context, frame, f"{tag}Rows", MAIL_STATUS_ROI))
+                return state if state == "claimed" or index == 3 else None
 
-        img, received, aborted = _poll_screen(context, receipt, initial_delay=0.7, interval=0.4, max_checks=3)
-        if aborted:
-            return False
-        if received:
-            print("[DailyRoutine] 邮箱已确认「获得物品」回执。", flush=True)
-            return _dismiss_reward_popup_if_present(context, f"{prefix}AfterClaim", img)
-
-        bottom = _ocr_roi(context, img, f"{prefix}AfterBottom", MAIL_BOTTOM_ROI)
-        if is_mail_screen_entries(bottom):
-            state = mail_attachment_state(_ocr_roi(context, img, f"{prefix}AfterRows", MAIL_STATUS_ROI))
-            if state == "claimed":
-                print("[DailyRoutine] 可见邮件均显示已领取，未见本次新增奖励回执。", flush=True)
+            img, result, aborted = _poll_screen(
+                context, inspect, initial_delay=0.7 if not attempt else 0.15, interval=0.4, max_checks=4,
+            )
+            if aborted:
+                return False
+            if result in ("receipt", "overlay"):
+                if attempt == 2 or not _close_reward(context, img, f"{prefix}Close{attempt}", result):
+                    break
+                if result == "receipt":
+                    received = True
+                    print("[DailyRoutine] 邮箱已确认「获得物品」回执。", flush=True)
+                continue  # Always recapture the uncovered list.
+            if result == "claimed":
+                print("[DailyRoutine] 已复核四封可见邮件均显示已领取。", flush=True)
                 return True
-            if state == "unknown" and not pending:
-                print("[DailyRoutine] 已检查邮箱，未见新增奖励回执，附件状态未能完整读取。", flush=True)
+            if result == "unknown" and (received or (not pending and attempt == 0)):
+                print("[DailyRoutine] 已检查邮箱，附件状态未能完整读取。", flush=True)
                 return True
-        print("[DailyRoutine] 未见邮箱奖励回执，也未能确认待领附件已处理。", flush=True)
+            break
+        print("[DailyRoutine] 领取后未能确认邮箱附件已处理，未重复点击一键领取。", flush=True)
         return False
 
     @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
@@ -389,7 +427,7 @@ class DailyRoutineMailAction(CustomAction):
         if not _tap_point(context, f"{prefix}ClaimAll", claim_pt):
             return CustomAction.RunResult(success=False)
         print("[DailyRoutine] 已点击邮箱「一键领取」，正在核对结果。", flush=True)
-        checked = self._check_claim(context, prefix, pending=pending)
+        checked = self._check_claim(context, prefix, pending=pending or badge is None)
         if _is_stopping(context):
             return CustomAction.RunResult(success=False)
         returned = _return_to_lobby(context, f"{prefix}Done")
@@ -419,12 +457,16 @@ class DailyRoutineDispatchAction(CustomAction):
         if not _tap_point(context, f"{prefix}OpenTile", dispatch_pt):
             return CustomAction.RunResult(success=False)
 
+        last_header: list[dict[str, Any]] = []
+
         def _check_dispatch_open(frame: Any, idx: int) -> str | None:
+            nonlocal last_header
             rep = _ocr_roi(context, frame, f"{prefix}InitReport{idx}", DISPATCH_REPORT_TITLE_ROI)
             if is_dispatch_report_entries(rep):
                 return "report"
             hdr = _ocr_roi(context, frame, f"{prefix}InitHeader{idx}", DISPATCH_HEADER_ROI)
             if is_dispatch_screen_entries(hdr):
+                last_header = hdr
                 return "dispatch"
             return None
 
@@ -462,6 +504,8 @@ class DailyRoutineDispatchAction(CustomAction):
             return None
 
         action_label = "再次委托" if reassign else "关闭"
+        start_count = dispatch_team_count(last_header)
+        processed = 0
 
         def _report_point(frame: Any, idx: int) -> tuple[int, int] | None:
             if idx and _check_dispatch_open(frame, idx) != "report":
@@ -504,6 +548,7 @@ class DailyRoutineDispatchAction(CustomAction):
                 if not open_kind:
                     return _unverified("领取后仍未看到报告或更新后的派遣列表")
                 if open_kind == "dispatch":
+                    processed += 1
                     continue
 
             # 报告标题可能比按钮先出现，只点击实际读出的目标按钮。
@@ -531,7 +576,38 @@ class DailyRoutineDispatchAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             if not open_kind:
                 return _unverified("委托报告操作后未回到派遣列表")
+            processed += 1
             print(f"[DailyRoutine] 已点击「{action_label}」并返回派遣列表。", flush=True)
+
+        if reassign and processed:
+            # Another completed team can be selected immediately after a report.
+            # Verify all teams together once the claim queue has drained.
+            expected = max(processed, start_count[0] if start_count else 0)
+            state = "unknown"
+
+            def verify_active(frame: Any, idx: int) -> bool:
+                nonlocal state
+                if idx and _check_dispatch_open(frame, idx) != "dispatch":
+                    return False
+                buttons = _ocr_roi(context, frame, f"{prefix}VerifyButtons{idx}", DISPATCH_CLAIM_BTN_ROI)
+                cards = _ocr_roi(context, frame, f"{prefix}VerifyCards{idx}", DISPATCH_CARD_STRIP_ROI)
+                state = dispatch_reassignment_state(last_header, buttons, cards, expected=expected)
+                return state == "active"
+
+            if not verify_active(pending_img, 0):
+                _, active, aborted = _poll_screen(
+                    context, lambda frame, idx: verify_active(frame, idx + 1),
+                    initial_delay=0.45, interval=0.45, max_checks=3,
+                )
+                if aborted:
+                    return CustomAction.RunResult(success=False)
+                if not active:
+                    end_count = dispatch_team_count(last_header)
+                    count_label = f"{end_count[0]}/{end_count[1]}" if end_count else "未读清"
+                    reason = {"idle": "领取后重派未生效", "partial": "重派后队伍数不足",
+                              "unclaimed": "仍有已完成的委托"}.get(state, "未确认重派后的计时或召回状态")
+                    return _unverified(f"{reason}（当前 {count_label}，预期至少 {expected} 队）")
+            print("[DailyRoutine] 已核对派遣队伍，确认委托正在进行。", flush=True)
 
         returned = _return_to_lobby(context, f"{prefix}Done")
         return CustomAction.RunResult(success=returned and not _is_stopping(context))
@@ -1530,60 +1606,88 @@ class DailyRoutineEternalSupplyAction(CustomAction):
     @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Supply"
-        entered, _uid = open_mall_from_lobby(context, prefix)
-        if not entered:
+        def finish(ok: bool, reason: str) -> CustomAction.RunResult:
             if _is_stopping(context):
                 return CustomAction.RunResult(success=False)
-            print("[DailyRoutine] 未能进入商城，跳过无垠补给检查。", flush=True)
-            _return_to_lobby(context, f"{prefix}MallAbort")
-            return CustomAction.RunResult(success=False)
+            print(f"[DailyRoutine] 「无垠补给」{reason}", flush=True)
+            returned = _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+            return CustomAction.RunResult(success=ok and returned and not _is_stopping(context))
+
+        entered, _uid = open_mall_from_lobby(context, prefix)
+        if not entered:
+            return finish(False, "未能进入商城，检查失败。")
 
         tab_ok, img, _tab = select_mall_tab(context, prefix, ("无垠补给",), drag_left_if_missing=True)
         if not tab_ok or img is None:
-            if _is_stopping(context):
-                return CustomAction.RunResult(success=False)
-            print("[DailyRoutine] 商城顶栏未找到「无垠补给」，跳过。", flush=True)
-            _return_to_lobby(context, f"{prefix}TabMiss")
-            return CustomAction.RunResult(success=False)
+            if img is not None and supply_tab_absent(_ocr_roi(context, img, f"{prefix}CheckTabs", MALL_WIDE_BAR_ROI)):
+                check = safe_screencap(context)
+                if check is not None and supply_tab_absent(_ocr_roi(context, check, f"{prefix}ConfirmTabs", MALL_WIDE_BAR_ROI)):
+                    return finish(True, "已核实商城顶栏没有补给入口，本次未领取，无法判断购买状态。")
+            return finish(False, "未能定位或打开商城入口，未确认权益和领取状态。")
 
-        ready_img, ready, aborted = _poll_screen(
-            context,
-            lambda frame, idx: is_eternal_supply_page_entries(
-                _ocr_roi(context, frame, f"{prefix}Hdr{idx}", ETERNAL_SUPPLY_HEADER_ROI)
-            ),
-            initial_delay=0.0,
-            interval=0.45,
-            max_checks=3,
-        )
-        if aborted:
-            return CustomAction.RunResult(success=False)
+        expected_day = None
+        claimed: set[int] = set()
+        saw_header = False
 
-        claimed = 0
-        if ready:
-            for step in range(3):
-                cur_img = ready_img if (step == 0 and ready_img is not None) else safe_screencap(context)
-                if cur_img is None:
+        def inspect(frame: Any, index: int) -> tuple[str, tuple[int, int] | None] | None:
+            nonlocal saw_header
+            tag = f"{prefix}{step}_{attempt}_{index}"
+            if expected_day is not None:
+                overlay = _reward_overlay(context, frame, tag)
+                if overlay:
+                    return overlay, None
+            if not is_eternal_supply_page_entries(_ocr_roi(context, frame, f"{tag}Hdr", ETERNAL_SUPPLY_HEADER_ROI)):
+                return None
+            saw_header = True
+            grid = _ocr_roi(context, frame, f"{tag}Grid", ETERNAL_SUPPLY_GRID_ROI)
+            statuses = supply_statuses(grid)
+            if len(statuses) < 7:
+                grid += _ocr_roi(context, frame, f"{tag}Status", ETERNAL_SUPPLY_STATUS_ROI)
+                statuses = supply_statuses(grid)
+            if expected_day is not None and statuses.get(expected_day) != "已领取":
+                return None
+            if len(statuses) == 7 and set(statuses.values()) <= {"未解锁", "已领取"}:
+                return ("claimed" if "已领取" in statuses.values() else "locked"), None
+            point = find_eternal_supply_claim_point(frame, grid)
+            return ("claim", point) if point else None
+
+        # Each confirmed day can be clicked once. Read the original cell again
+        # after closing a receipt, even if another day is ready in the meantime.
+        for step in range(8):
+            for attempt in range(3):
+                img, result, aborted = _poll_screen(
+                    context, inspect, initial_delay=0.85 if step and attempt == 0 else 0.0,
+                    interval=0.45, max_checks=4,
+                )
+                if aborted:
                     return CustomAction.RunResult(success=False)
-                grid_entries = _ocr_roi(context, cur_img, f"{prefix}Grid{step}", ETERNAL_SUPPLY_GRID_ROI)
-                claim_pt = find_eternal_supply_claim_point(cur_img, grid_entries)
-                if claim_pt is None:
+                if not result:
+                    if expected_day is not None:
+                        return finish(False, f"第 {expected_day} 日领取后未能核实结果，未重复点击。")
+                    if not saw_header and step == 0 and attempt == 0:
+                        # A tap during the initial mall animation can leave the
+                        # recommendation page selected. Re-locate the tab once,
+                        # without swiping or touching the purchase/claim area.
+                        opened, _, _ = select_mall_tab(context, f"{prefix}Reopen", ("无垠补给",),
+                                                       drag_left_if_missing=False)
+                        if opened:
+                            continue
+                    return finish(False, "奖励状态未读清，未执行领取。" if saw_header else "未确认已打开补给页面。")
+                kind, point = result
+                if kind not in ("receipt", "overlay"):
                     break
-                if not _tap_point(context, f"{prefix}Claim{step}", claim_pt):
-                    return CustomAction.RunResult(success=False)
-                if not sleep_with_stop(context, 0.9):
-                    return CustomAction.RunResult(success=False)
-                if not _dismiss_reward_popup_if_present(
-                    context,
-                    f"{prefix}Dismiss{step}",
-                    dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
-                ):
-                    return CustomAction.RunResult(success=False)
-                claimed += 1
-
-        if claimed > 0:
-            print(f"[DailyRoutine] 「无垠补给」已领取 {claimed} 项每日补给。", flush=True)
-        else:
-            print("[DailyRoutine] 「无垠补给」当前无可领取补给（未购买或今日已领），跳过。", flush=True)
-
-        returned = _return_to_lobby(context, f"{prefix}Done", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
-        return CustomAction.RunResult(success=returned and not _is_stopping(context))
+                if attempt == 2 or not _close_reward(context, img, f"{prefix}Close{step}_{attempt}", kind):
+                    return finish(False, "领取后未能关闭奖励遮罩，结果未核实。")
+            if expected_day is not None:
+                claimed.add(expected_day)
+            if kind == "locked":
+                return finish(True, "七项均显示未解锁，当前无可领取权益。")
+            if kind == "claimed":
+                return finish(True, f"已核实本次领取 {len(claimed)} 项。" if claimed else "已解锁的补给均已领取。")
+            day = supply_slot(point)
+            if day is None or day in claimed or step >= 7:
+                return finish(False, "补给状态与已核实记录冲突，未重复点击。")
+            if not _tap_point(context, f"{prefix}Claim{day}", point):
+                return finish(False, f"第 {day} 日领取点击失败。")
+            expected_day = day
+        return finish(False, "领取后未能确认最终状态。")

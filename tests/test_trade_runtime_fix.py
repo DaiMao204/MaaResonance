@@ -678,7 +678,8 @@ class TradeRuntimeFixTest(unittest.TestCase):
             high_level_node["recognition"]["param"]["expected"],
             "目标站点任务难度较高",
         )
-        self.assertEqual(high_level_node["action"]["param"]["target"], [585, 585])
+        self.assertEqual(high_level_node["action"]["param"]["custom_action"], "guarded_click")
+        self.assertEqual(high_level_node["action"]["param"]["custom_action_param"]["target"], [585, 585])
         self.assertEqual(
             high_level_node["next"],
             "ManualTwoCityBusinessTapHighLevelDepartConfirm",

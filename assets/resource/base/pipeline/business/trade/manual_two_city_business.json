@@ -1125,8 +1125,12 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
+        "timeout": 3500,
         "post_delay": 1200,
         "next": [
             "ManualTwoCityBusinessBuyPageReady",
@@ -1148,8 +1152,12 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
+        "timeout": 3500,
         "post_delay": 1200,
         "next": "ManualTwoCityBusinessBuyPageReady",
         "on_error": "ManualTwoCityBusinessRecoverToBuyPage"
@@ -1214,8 +1222,12 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
+        "timeout": 3500,
         "post_delay": 1200,
         "next": [
             "ManualTwoCityBusinessSellPageReady",
@@ -1237,8 +1249,12 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
+        "timeout": 3500,
         "post_delay": 1200,
         "next": "ManualTwoCityBusinessSellPageReady",
         "on_error": "ManualTwoCityBusinessRecoverToSellPage"
@@ -1268,10 +1284,7 @@
         "next": [
             "ManualTwoCityBusinessCloseDailyCheckInForBuyPageReady",
             "ManualTwoCityBusinessSellPageReady",
-            "ManualTwoCityBusinessSkipBuyDueFullCargo",
-            "ManualTwoCityBusinessInitialTransferNeeded",
-            "ManualTwoCityBusinessProductScanNeeded",
-            "ManualTwoCityBusinessBuyDrinkCheck"
+            "ManualTwoCityBusinessSkipBuyDueFullCargo"
         ],
         "on_error": [
             "ManualTwoCityBusinessMarketReplanFailed",
@@ -1384,7 +1397,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 900,
         "next": [
@@ -1426,7 +1442,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 900,
         "next": [
@@ -1524,7 +1543,10 @@
         },
         "post_delay": 200,
         "next": "ManualTwoCityBusinessProductScanPrepare",
-        "on_error": "ManualTwoCityBusinessBuyDrinkCheck"
+        "on_error": [
+            "ManualTwoCityBusinessMarketReplanFailed",
+            "ManualTwoCityBusinessBuyDrinkCheck"
+        ]
     },
     "ManualTwoCityBusinessProductScanPrepare": {
         "recognition": {
@@ -2342,16 +2364,58 @@
             "type": "DirectHit"
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    974,
-                    32
-                ]
+                "custom_action": "manual_two_city_business_open_strength",
+                "custom_action_param": {
+                    "mode": "drink",
+                    "step": "open"
+                }
             }
         },
-        "post_delay": 1000,
-        "next": "ManualTwoCityBusinessStrengthPageReadyForDrink"
+        "timeout": 3500,
+        "post_delay": 900,
+        "next": "ManualTwoCityBusinessStrengthPageReadyForDrink",
+        "on_error": "ManualTwoCityBusinessRetryStrengthForDrink"
+    },
+    "ManualTwoCityBusinessRetryStrengthForDrink": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_open_strength",
+                "custom_action_param": {
+                    "mode": "drink",
+                    "step": "retry"
+                }
+            }
+        },
+        "timeout": 3500,
+        "post_delay": 900,
+        "next": "ManualTwoCityBusinessStrengthPageReadyForDrink",
+        "on_error": "ManualTwoCityBusinessSkipMissedDrinkEntry"
+    },
+    "ManualTwoCityBusinessSkipMissedDrinkEntry": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_open_strength",
+                "custom_action_param": {
+                    "mode": "drink",
+                    "step": "skip"
+                }
+            }
+        },
+        "timeout": 3500,
+        "next": [
+            "ManualTwoCityBusinessSellPageReady",
+            "ManualTwoCityBusinessBuyPageReady"
+        ]
     },
     "ManualTwoCityBusinessStrengthPageReadyForDrink": {
         "recognition": {
@@ -2428,12 +2492,15 @@
             "type": "DirectHit"
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    640,
-                    650
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        640,
+                        650
+                    ]
+                }
             }
         },
         "post_delay": 350,
@@ -2508,12 +2575,15 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    83,
-                    36
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        83,
+                        36
+                    ]
+                }
             }
         },
         "post_delay": 1200,
@@ -2589,12 +2659,15 @@
             "type": "DirectHit"
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    83,
-                    36
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        83,
+                        36
+                    ]
+                }
             }
         },
         "post_delay": 900,
@@ -2672,15 +2745,36 @@
             "type": "DirectHit"
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    974,
-                    32
-                ]
+                "custom_action": "manual_two_city_business_open_strength",
+                "custom_action_param": {
+                    "mode": "recover",
+                    "step": "open"
+                }
             }
         },
-        "post_delay": 1000,
+        "timeout": 3500,
+        "post_delay": 900,
+        "next": "ManualTwoCityBusinessStrengthPageReadyForRecovery",
+        "on_error": "ManualTwoCityBusinessRetryStrengthForRecovery"
+    },
+    "ManualTwoCityBusinessRetryStrengthForRecovery": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_open_strength",
+                "custom_action_param": {
+                    "mode": "recover",
+                    "step": "retry"
+                }
+            }
+        },
+        "timeout": 3500,
+        "post_delay": 900,
         "next": "ManualTwoCityBusinessStrengthPageReadyForRecovery"
     },
     "ManualTwoCityBusinessStrengthPageReadyForRecovery": {
@@ -2745,12 +2839,15 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    83,
-                    36
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        83,
+                        36
+                    ]
+                }
             }
         },
         "post_delay": 1200,
@@ -2807,7 +2904,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 900,
         "next": [
@@ -2833,7 +2933,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 900,
         "next": [
@@ -2928,7 +3031,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 850,
         "next": [
@@ -2967,7 +3073,7 @@
             }
         },
         "post_delay": 1200,
-        "next": "ManualTwoCityBusinessWaitSellReportAfterRetry",
+        "next": "ManualTwoCityBusinessWaitSellRepricedReceipt",
         "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessSellMarketChangeNotice": {
@@ -3017,6 +3123,46 @@
         "post_delay": 0
     },
     "ManualTwoCityBusinessWaitSellReportAfterRetry": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "rate_limit": 800,
+        "timeout": 10000,
+        "next": [
+            "ManualTwoCityBusinessSellReportReady",
+            "ManualTwoCityBusinessSellRejectedAfterTimeout"
+        ],
+        "on_error": "ManualTwoCityBusinessSellReportMissingAfterConfirm",
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "ManualTwoCityBusinessSellRejectedAfterTimeout": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [352, 310, 576, 100],
+                "expected": ["交易所行情已经发生变动[，,]?请重新交易"]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_submit_trade",
+                "custom_action_param": {
+                    "side": "sell",
+                    "retry": true,
+                    "market_after_timeout": true
+                }
+            }
+        },
+        "post_delay": 850,
+        "next": "ManualTwoCityBusinessWaitSellRepricedReceipt",
+        "on_error": "RunManualTwoCityBusinessDone"
+    },
+    "ManualTwoCityBusinessWaitSellRepricedReceipt": {
         "recognition": {
             "type": "DirectHit"
         },
@@ -3084,7 +3230,10 @@
         },
         "post_delay": 200,
         "next": "ManualTwoCityBusinessAfterSell",
-        "on_error": "ManualTwoCityBusinessAfterSell"
+        "on_error": [
+            "ManualTwoCityBusinessMarketReplanFailed",
+            "ManualTwoCityBusinessAfterSell"
+        ]
     },
     "ManualTwoCityBusinessAfterSell": {
         "recognition": {
@@ -3503,6 +3652,21 @@
             "ManualTwoCityBusinessBuyMarketChangeNotice",
             "ManualTwoCityBusinessBuyConfirmPopup"
         ],
+        "on_error": "ManualTwoCityBusinessRecheckBuy",
+        "timeout": 10000
+    },
+    "ManualTwoCityBusinessRecheckBuy": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_recheck_buy"
+            }
+        },
+        "post_delay": 1000,
+        "next": "ManualTwoCityBusinessBuyReportReady",
         "on_error": "RunManualTwoCityBusinessDone",
         "timeout": 10000
     },
@@ -3523,7 +3687,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1000,
         "next": [
@@ -3656,11 +3823,43 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
+        },
+        "post_delay": 1200,
+        "next": [
+            "ManualTwoCityBusinessOpenRouteMap",
+            "ManualTwoCityBusinessReturnHomeAfterBuyRetry"
+        ],
+        "on_error": "ManualTwoCityBusinessDepartFailed",
+        "timeout": 4000
+    },
+    "ManualTwoCityBusinessReturnHomeAfterBuyRetry": {
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "template": "go_home.png",
+                "roi": [
+                    154,
+                    9,
+                    89,
+                    58
+                ],
+                "threshold": 0.9
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1200,
         "next": "ManualTwoCityBusinessOpenRouteMap",
-        "on_error": "ManualTwoCityBusinessOpenRouteMap"
+        "on_error": "ManualTwoCityBusinessDepartFailed",
+        "timeout": 4000
     },
     "ManualTwoCityBusinessOpenRouteMap": {
         "recognition": {
@@ -3674,7 +3873,56 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [1190, 660]
+                }
+            }
+        },
+        "post_delay": 1600,
+        "next": [
+            "ManualTwoCityBusinessRouteMapReady",
+            "ManualTwoCityBusinessCloseDailyCheckInForRouteMapReady",
+            "ManualTwoCityBusinessCloseGenericPopupForRouteMapReady",
+            "ManualTwoCityBusinessStillInLobbyAfterMapTap"
+        ],
+        "timeout": 4500,
+        "on_error": "ManualTwoCityBusinessDepartFailed"
+    },
+    "ManualTwoCityBusinessStillInLobbyAfterMapTap": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [900, 678, 180, 42],
+                "expected": ["整备列车", "客运管理"]
+            }
+        },
+        "action": {"type": "DoNothing"},
+        "post_delay": 350,
+        "next": [
+            "ManualTwoCityBusinessRouteMapReady",
+            "ManualTwoCityBusinessCloseDailyCheckInForRouteMapReady",
+            "ManualTwoCityBusinessCloseGenericPopupForRouteMapReady",
+            "ManualTwoCityBusinessOpenRouteMapRetry"
+        ],
+        "timeout": 3000,
+        "on_error": "ManualTwoCityBusinessDepartFailed"
+    },
+    "ManualTwoCityBusinessOpenRouteMapRetry": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [1120, 624, 160, 80],
+                "expected": ["启程"]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1600,
         "next": [
@@ -3682,6 +3930,7 @@
             "ManualTwoCityBusinessCloseDailyCheckInForRouteMapReady",
             "ManualTwoCityBusinessCloseGenericPopupForRouteMapReady"
         ],
+        "timeout": 4500,
         "on_error": "ManualTwoCityBusinessDepartFailed"
     },
     "ManualTwoCityBusinessCloseDailyCheckInForRouteMapReady": {
@@ -3713,7 +3962,8 @@
             }
         },
         "post_delay": 900,
-        "next": "ManualTwoCityBusinessRouteMapReady"
+        "next": "ManualTwoCityBusinessRouteMapReady",
+        "on_error": "ManualTwoCityBusinessDepartFailed"
     },
     "ManualTwoCityBusinessCloseGenericPopupForRouteMapReady": {
         "recognition": {
@@ -3738,7 +3988,8 @@
             }
         },
         "post_delay": 900,
-        "next": "ManualTwoCityBusinessRouteMapReady"
+        "next": "ManualTwoCityBusinessRouteMapReady",
+        "on_error": "ManualTwoCityBusinessDepartFailed"
     },
     "ManualTwoCityBusinessRouteMapReady": {
         "recognition": {
@@ -3747,29 +3998,9 @@
                 "expected": [
                     "路线图",
                     "前往目的地",
-                    "当前站点",
-                    "当前城市",
                     "图示",
                     "导航至",
-                    "主线任务车站",
-                    "7号自由港",
-                    "武林源",
-                    "阿妮塔战备工厂",
-                    "阿妮塔能源研究所",
-                    "阿妮塔发射中心",
-                    "汇流塔",
-                    "海角城",
-                    "远星大桥",
-                    "贡露城",
-                    "澄明数据中心",
-                    "修格里城",
-                    "铁盟哨站",
-                    "曼德矿场",
-                    "淘金乐园",
-                    "荒原站",
-                    "云岫桥基地",
-                    "栖羽站",
-                    "岚心城"
+                    "主线任务车站"
                 ]
             }
         },
@@ -3785,12 +4016,15 @@
             "type": "DirectHit"
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    1152,
-                    584
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        1152,
+                        584
+                    ]
+                }
             }
         },
         "post_delay": 500,
@@ -3906,7 +4140,8 @@
             }
         },
         "post_delay": 900,
-        "next": "ManualTwoCityBusinessTapGoDestination"
+        "next": "ManualTwoCityBusinessTapGoDestination",
+        "on_error": "ManualTwoCityBusinessDepartFailed"
     },
     "ManualTwoCityBusinessCloseGenericPopupForTapGoDestination": {
         "recognition": {
@@ -3931,7 +4166,8 @@
             }
         },
         "post_delay": 900,
-        "next": "ManualTwoCityBusinessTapGoDestination"
+        "next": "ManualTwoCityBusinessTapGoDestination",
+        "on_error": "ManualTwoCityBusinessDepartFailed"
     },
     "ManualTwoCityBusinessTapGoDestination": {
         "recognition": {
@@ -3947,12 +4183,15 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    1080,
-                    642
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        1080,
+                        642
+                    ]
+                }
             }
         },
         "post_delay": 1200,
@@ -3978,16 +4217,20 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    585,
-                    585
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        585,
+                        585
+                    ]
+                }
             }
         },
         "post_delay": 300,
-        "next": "ManualTwoCityBusinessTapHighLevelDepartConfirm"
+        "next": "ManualTwoCityBusinessTapHighLevelDepartConfirm",
+        "on_error": "ManualTwoCityBusinessDepartFailed"
     },
     "ManualTwoCityBusinessTapHighLevelDepartConfirm": {
         "recognition": {
@@ -4003,7 +4246,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 4000,
         "next": [
@@ -4029,18 +4275,22 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target_offset": [
-                    -70,
-                    0,
-                    0,
-                    0
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target_offset": [
+                        -70,
+                        0,
+                        0,
+                        0
+                    ]
+                }
             }
         },
         "post_delay": 300,
-        "next": "ManualTwoCityBusinessTapDepartNow"
+        "next": "ManualTwoCityBusinessTapDepartNow",
+        "on_error": "ManualTwoCityBusinessDepartFailed"
     },
     "ManualTwoCityBusinessTapDepartNow": {
         "recognition": {
@@ -4059,14 +4309,17 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target_offset": [
-                    170,
-                    0,
-                    0,
-                    0
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target_offset": [
+                        170,
+                        0,
+                        0,
+                        0
+                    ]
+                }
             }
         },
         "post_delay": 4000,
@@ -4367,17 +4620,55 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    900,
-                    357
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        900,
+                        357
+                    ]
+                }
+            }
+        },
+        "post_delay": 1500,
+        "next": [
+            "ManualTwoCityBusinessArrivedMainMap",
+            "ManualTwoCityBusinessArrivedVisitCityRetry"
+        ],
+        "on_error": "ManualTwoCityBusinessDestinationCityReady"
+    },
+    "ManualTwoCityBusinessArrivedVisitCityRetry": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "进入城市",
+                    "进入站点"
+                ],
+                "roi": [
+                    760,
+                    320,
+                    360,
+                    120
                 ]
             }
         },
-        "post_delay": 800,
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        900,
+                        357
+                    ]
+                }
+            }
+        },
+        "post_delay": 1500,
         "next": "ManualTwoCityBusinessArrivedMainMap",
-        "on_error": "ManualTwoCityBusinessArrivedMainMap"
+        "on_error": "ManualTwoCityBusinessDestinationCityReady"
     },
     "ManualTwoCityBusinessArrivedVisitCityByStatus": {
         "recognition": {
@@ -4391,17 +4682,23 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    900,
-                    357
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        900,
+                        357
+                    ]
+                }
             }
         },
-        "post_delay": 800,
-        "next": "ManualTwoCityBusinessArrivedMainMap",
-        "on_error": "ManualTwoCityBusinessArrivedMainMap"
+        "post_delay": 1500,
+        "next": [
+            "ManualTwoCityBusinessArrivedMainMap",
+            "ManualTwoCityBusinessArrivedVisitCityRetry"
+        ],
+        "on_error": "ManualTwoCityBusinessDestinationCityReady"
     },
     "ManualTwoCityBusinessArrivedMainMap": {
         "recognition": {
@@ -4420,17 +4717,20 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    1185,
-                    497
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        1185,
+                        497
+                    ]
+                }
             }
         },
         "post_delay": 900,
         "next": "ManualTwoCityBusinessDestinationCityReady",
-        "on_error": "ManualTwoCityBusinessDestinationCityReady"
+        "on_error": "ManualTwoCityBusinessDestinationCityReadyByOcr"
     },
     "ManualTwoCityBusinessDestinationCityReady": {
         "recognition": {
@@ -5190,7 +5490,10 @@
         },
         "post_delay": 300,
         "next": "ManualTwoCityBusinessBuyPageReady",
-        "on_error": "ManualTwoCityBusinessRecoverToSellPage"
+        "on_error": [
+            "ManualTwoCityBusinessMarketReplanFailed",
+            "ManualTwoCityBusinessRecoverToSellPage"
+        ]
     },
     "ManualTwoCityBusinessDepartFailed": {
         "recognition": {

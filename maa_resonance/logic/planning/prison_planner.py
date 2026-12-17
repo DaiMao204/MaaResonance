@@ -73,13 +73,21 @@ class OrderDecision(BaseModel):
     item_name: str
     order_type: Literal["daily", "weekly"]
     quantity: int
-    stock_owned: int = 0
+    stock_owned: Optional[int] = 0
+    slot_number: Optional[int] = None
+    stock_for_planning_only: bool = False
     in_whitelist: bool = False
     rating: Optional[int] = None
-    action: Literal["deliver", "produce_then_deliver", "delete_free", "skip_weekly", "skip_profit_phase"]
+    action: Literal["deliver", "produce_then_deliver", "delete_free", "skip_weekly", "skip_profit_phase", "verify_stock"]
     overflow_warning: bool = False
     defer_until_surplus: bool = False
     reason: str = ""
+
+    @property
+    def stock_label(self) -> str:
+        if self.stock_owned is None:
+            return "未核实"
+        return f"{self.stock_owned:,}" + ("（仅供规划）" if self.stock_for_planning_only else "")
 
 
 class PurchaseDecision(BaseModel):
@@ -126,6 +134,7 @@ class PrisonPlanReport(BaseModel):
     building_recommendations: List[BuildingRecommendation] = Field(default_factory=list)
     guarded_huashi_actions: List[GuardedHuashiAction] = Field(default_factory=list)
     order_decisions: List[OrderDecision] = Field(default_factory=list)
+    unread_order_slots: list[int] = Field(default_factory=list)
     purchase_decisions: List[PurchaseDecision] = Field(default_factory=list)
     shop_decisions: List[ShopItemDecision] = Field(default_factory=list)
     production_advice: List[str] = Field(default_factory=list)
@@ -154,6 +163,21 @@ class PrisonPlanReport(BaseModel):
     @property
     def work_ticket_label(self) -> str:
         return f"{self.work_tickets:,}" if self.work_tickets is not None else "未核实"
+
+    @property
+    def order_scan_summary(self) -> str:
+        unknown = [o for o in self.order_decisions if o.stock_owned is None]
+        summary = f"黑月订单记录 {len(self.order_decisions)} 张，库存未核实 {len(unknown)} 张"
+        if unknown:
+            slots = "、".join(f"槽位#{o.slot_number}" if o.slot_number else o.item_name for o in unknown)
+            summary += f"（{slots}）"
+        planning_only = sum(o.stock_for_planning_only for o in self.order_decisions)
+        if planning_only:
+            summary += f"，补读仅供规划 {planning_only} 张"
+        if self.unread_order_slots:
+            slots = "、".join(f"槽位#{n}" for n in self.unread_order_slots)
+            summary += f"，{slots}详情未识别"
+        return summary
 
 
 def detect_prison_phase(
@@ -267,9 +291,31 @@ def evaluate_black_moon_order(
 ) -> OrderDecision:
     """结合当前阶段与 21 种冲级高效货物白名单评估黑月订单。"""
     strategy = catalog if isinstance(catalog, dict) else load_prison_strategy_catalog()
+    item_name = str(order.item_name or "").strip()
+    if order.stock_owned is None:
+        return OrderDecision(
+            item_name=item_name, order_type=order.order_type, quantity=order.quantity,
+            stock_owned=None, slot_number=order.slot_number, action="verify_stock",
+            reason="库存未核实，保留订单，不自动交单、删单或据此排产。",
+        )
+    # 现场读数优先；旧版手填订单仍可从仓库清单补充库存。
+    stock_owned = order.stock_owned
+    if order.stock_source == "manual" and order.slot_number is None and not order.stock_for_planning_only:
+        stock_owned = max(stock_owned, int(prison.inventory_by_item.get(item_name, 0)))
+    decision = _evaluate_known_order(order, prison, phase, strategy, stock_owned)
+    decision.slot_number = order.slot_number
+    decision.stock_for_planning_only = order.stock_for_planning_only
+    if order.stock_for_planning_only and decision.action in ("delete_free", "deliver"):
+        decision.action = "verify_stock"
+        decision.reason = "补读库存仅供规划，保留订单，不自动交单或删单。"
+    return decision
+
+
+def _evaluate_known_order(
+    order: PrisonOrder, prison: PrisonSnapshot, phase: str, strategy: dict[str, Any], stock_owned: int,
+) -> OrderDecision:
     thresholds = strategy.get("thresholds") if isinstance(strategy.get("thresholds"), dict) else {}
     item_name = str(order.item_name or "").strip()
-    stock_owned = max(int(order.stock_owned), int(prison.inventory_by_item.get(item_name, 0)))
 
     if phase == "profit_harvest":
         return OrderDecision(
@@ -977,12 +1023,13 @@ def format_prison_plan_markdown(
     for item in report.warehouse_advice + report.production_advice:
         lines.append(f"- {item}")
 
-    if report.order_decisions:
-        lines.extend(["", "### 黑月订单评估（策略建议）"])
+    if report.order_decisions or report.unread_order_slots:
+        lines.extend(["", "### 黑月订单评估（策略建议）", report.order_scan_summary, ""])
         for od in report.order_decisions:
             note = report.order_scope_note(od.action)
             scope = f"（{note}）" if note else ""
-            lines.append(f"- **{od.item_name}×{od.quantity}**（{od.order_type}，存货 `{od.stock_owned}`）→ `{od.action}`{scope}：{od.reason}")
+            slot = f"槽位#{od.slot_number} " if od.slot_number else ""
+            lines.append(f"- {slot}**{od.item_name}×{od.quantity}**（{od.order_type}，存货 `{od.stock_label}`）→ `{od.action}`{scope}：{od.reason}")
 
     if report.purchase_decisions:
         lines.extend(["", "### 原料采购站评估"])

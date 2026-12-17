@@ -74,6 +74,30 @@ def trade_good_row_texts(entries: list[dict[str, Any]], center_y: float) -> list
     return texts[:16]
 
 
+def trade_good_row_locked(entries: list[dict[str, Any]], center_y: float, row_texts: list[str]) -> bool:
+    if classify_product_unlock_texts(row_texts) == "locked":
+        return True
+    # The investment line is about 47px below the name on a 119px card.
+    # OCR may split around the coin and report its icon as a third symbol.
+    # Keep both halves on one line, within the overlay, away from the price.
+    parts = []
+    for item in entries:
+        x, y = float(item.get("center_x") or 0), float(item.get("center_y") or 0)
+        if not (520 <= x <= 775 and 26 <= y - center_y <= 68):
+            continue
+        text = normalize_number(clean_text(item.get("text")))
+        if re.fullmatch(r"(?:投资)?[0-9]*(?:解锁)?", text) and text:
+            parts.append((x, y, text))
+    parts.sort()
+    for index, (_, y, text) in enumerate(parts):
+        if not text.startswith("投资"):
+            continue
+        line = "".join(t for _, cy, t in parts[index:] if abs(cy - y) <= 10)
+        if re.fullmatch(r"投资[0-9]+解锁", line):
+            return True
+    return False
+
+
 def _numeric_text_variants(text: Any) -> list[str]:
     raw = str(text or "")
     normalized = clean_text(raw).replace(",", "").replace("，", "")
@@ -217,10 +241,7 @@ def visible_product_unlock_status(
             good_entry=entry,
             expected_lot=(expected_buy_lots or {}).get(good),
         )
-        locked = any(
-            any(keyword in clean_text(text) for keyword in PRODUCT_LOCKED_TEXTS)
-            for text in row_texts
-        )
+        locked = trade_good_row_locked(entries, center_y, row_texts)
         out_of_stock = any(
             any(keyword in clean_text(text) for keyword in PRODUCT_OUT_OF_STOCK_TEXTS)
             for text in row_texts
@@ -231,7 +252,7 @@ def visible_product_unlock_status(
             "out_of_stock": out_of_stock,
             "texts": row_texts[:12],
             "center_y": center_y,
-            "buy_lot": buy_lot,
+            "buy_lot": None if locked else buy_lot,
         }
     return matched
 
@@ -243,7 +264,8 @@ def visible_product_unlock_status_from_texts(texts: list[str], targets: list[str
         any(keyword in text for keyword in PRODUCT_LOCKED_TEXTS)
         for text in cleaned
     )
-    if has_lock_hint:
+    # A flat OCR list cannot assign an investment lock to a specific row.
+    if has_lock_hint or (any("投资" in t for t in cleaned) and any("解锁" in t for t in cleaned)):
         return matched
     for text in texts:
         good = match_trade_good(text, targets)

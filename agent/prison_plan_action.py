@@ -18,7 +18,7 @@ from agent.planning_lobby import wait_for_planning_lobby
 from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_stopping, open_drawer, return_to_lobby
-from agent.utils.recognition import _recognition_result_items, _recognition_score, _recognition_text
+from agent.utils.recognition import _raw_recognition_items, _recognition_result_items, _recognition_score, _recognition_text
 from maa_resonance.logic.planning.ocr_amounts import entry_score
 from maa_resonance.logic.planning.prison_auto_guards import (
     confirm_zero_order_stock, confirmed_prison_release_cards, confirmed_prison_reward,
@@ -34,6 +34,7 @@ from maa_resonance.logic.daily_routine import (
 )
 from maa_resonance.logic.paths import ROOT_PATH
 from maa_resonance.logic.numeric_glyphs import matches_numeric_strip
+from maa_resonance.logic.numeric_ocr import trusted_entry
 from maa_resonance.logic.planning import (
     ALL_PRISON_AUTO_MODULES,
     AccountSnapshot,
@@ -1400,18 +1401,47 @@ def _scan_exchange_shop_balances(
     return shop_data
 
 
+def _order_slot_rows(slot_entries: list[dict[str, Any]]) -> list[list[str]]:
+    rows = [(_entry_center(e), _clean_text(e.get("text"))) for e in slot_entries]
+    return [[text for pt, text in rows if pt and abs(pt[1] - y) < 32] for _, y in ORDERS_SLOT_POINTS]
+
+
+def _order_slot_empty(labels: list[str]) -> bool:
+    return any(text in ("空槽", "空闲", "暂无订单", "无订单", "暂无可用订单")
+               or "订单调度" in text or "调度中" in text for text in labels)
+
+
+def _order_slot_has_title(labels: list[str]) -> bool:
+    return any(sum("\u4e00" <= ch <= "\u9fff" for ch in text) >= 2 or "PURCHAS" in text.upper() for text in labels)
+
+
+def _unread_order_slots(slot_entries: list[dict[str, Any]], identified: set[int]) -> list[int]:
+    """只在已知开放范围内报告未确认行。空槽、调度中和未开放行不算漏读。"""
+    rows = _order_slot_rows(slot_entries)
+    end = max(identified, default=-1) + 1
+    for idx, labels in enumerate(rows):
+        if any("解锁" in text or "未开放" in text for text in labels):
+            end = idx
+            break
+        if _order_slot_empty(labels) or _order_slot_has_title(labels):
+            end = max(end, idx + 1)
+    return [idx + 1 for idx in range(end) if idx not in identified and not _order_slot_empty(rows[idx])]
+
+
 def _unlocked_order_slot_points(slot_entries: list[dict[str, Any]]) -> list[tuple[int, tuple[int, int]]]:
     """按右侧实际行标题定位，忽略英文副行和角标，保留同名的独立槽位。"""
     points = []
-    rows = [(_entry_center(e), _clean_text(e.get("text"))) for e in slot_entries]
+    rows = _order_slot_rows(slot_entries)
     for idx, (x, y) in enumerate(ORDERS_SLOT_POINTS):
-        labels = [text for pt, text in rows if pt and abs(pt[1] - y) < 32]
+        labels = rows[idx]
         if any("解锁" in text or "未开放" in text for text in labels):
             if not points:
                 # 旧布局只显示首个锁定提示，仍须逐张核实左侧详情。
-                return list(enumerate(ORDERS_SLOT_POINTS[:idx]))
+                return [(n, pt) for n, pt in enumerate(ORDERS_SLOT_POINTS[:idx]) if not _order_slot_empty(rows[n])]
             break
-        if any(sum("\u4e00" <= ch <= "\u9fff" for ch in text) >= 2 or "PURCHAS" in text.upper() for text in labels):
+        if _order_slot_empty(labels):
+            continue
+        if _order_slot_has_title(labels):
             points.append((idx, (x, y)))
     return points
 
@@ -1513,13 +1543,44 @@ def _enter_daily_orders_screen(
     return ord_img, True, True, False
 
 
-def _read_daily_order_card(context: Context, frame: Any, prefix: str, tag: str) -> dict[str, Any] | None:
-    body = ocr_roi(context, frame, f"{prefix}Body{tag}", ORDERS_BODY_ROI)
-    buttons = ocr_roi(context, frame, f"{prefix}Btn{tag}", ORDERS_DELIVER_BUTTON_ROI)
+def _read_daily_order_card(
+    context: Context, frame: Any, prefix: str, tag: str, *, keep_unverified: bool = False,
+) -> dict[str, Any] | None:
+    body = ocr_roi(context, frame, f"{prefix}Body{tag}", ORDERS_BODY_ROI, include_score=True)
+    buttons = ocr_roi(context, frame, f"{prefix}Btn{tag}", ORDERS_DELIVER_BUTTON_ROI, include_score=True)
     card = parse_single_order_card(body, buttons, order_type="daily")
     if card is None:
         return None
+    verified = _verify_daily_order_stock(context, frame, prefix, tag, buttons, card)
+    if verified is not None or not keep_unverified:
+        return verified
+    # 仅扫描阶段保留身份。执行、删单和回执确认仍要求现场读到可靠库存。
+    return dict(card, stock_known=False, stock_owned=None, deliverable=False, stock_for_planning_only=False)
 
+
+def _order_stock_probe(detail: Any, demand: int) -> tuple[int | None, float] | None:
+    """同一裁剪只能投一票。可信读数冲突时整张卡须复核，不能回退到按钮读数。"""
+    scores: dict[int | None, float] = {}
+    for item in _raw_recognition_items(detail):
+        raw = item.get("score") if isinstance(item, dict) else getattr(item, "score", None)
+        if not trusted_entry({"score": raw}, min_score=0) or not float(raw):
+            continue
+        value = parse_order_stock(_recognition_text(item), demand)
+        scores[value] = max(scores.get(value, 0.0), float(raw))
+
+    candidates = [(value, score) for value, score in scores.items() if score >= .50]
+    if len(candidates) > 1:
+        return None
+    if candidates:
+        return candidates[0]
+    # 低分单值保留给四框 + 字形核实；多值均为低分时弃权。
+    return next(iter(scores.items())) if len(scores) == 1 else (None, 0.0)
+
+
+def _verify_daily_order_stock(
+    context: Context, frame: Any, prefix: str, tag: str,
+    buttons: list[dict[str, Any]], card: dict[str, Any],
+) -> dict[str, Any] | None:
     # 实机锦缎 1059 被整页 OCR 截成 059、按钮 OCR 截成 50。直接识别图标下方
     # 的数字行，避开图案和按钮边框。两种裁剪均可信且一致时才能覆盖原读数。
     read = getattr(context, "run_recognition", None)
@@ -1527,31 +1588,36 @@ def _read_daily_order_card(context: Context, frame: Any, prefix: str, tag: str) 
         (point := _entry_center(entry)) and point[0] >= 900 and 600 <= point[1] <= 640
         for entry in buttons
     ):
-        def stock_reading(idx: int, roi: list[int]) -> tuple[int | None, float]:
-            name = f"{prefix}Stock{tag}_{idx}"
-            detail = read(name, frame, {name: {
-                "recognition": "OCR", "only_rec": True, "roi": roi, "action": "DoNothing",
-            }})
-            results = _recognition_result_items(detail)
-            if len(results) != 1:
-                return None, 0.0
-            value = parse_order_stock(_recognition_text(results[0]), card["quantity"])
-            return value, _recognition_score(results[0])
+        def stock_readings(start: int, *rois: list[int]) -> list[tuple[int | None, float]] | None:
+            readings = []
+            for idx, roi in enumerate(rois, start):
+                name = f"{prefix}Stock{tag}_{idx}"
+                detail = read(name, frame, {name: {
+                    "recognition": "OCR", "only_rec": True, "roi": roi, "action": "DoNothing",
+                }})
+                probe = _order_stock_probe(detail, card["quantity"])
+                if probe is None:
+                    return None
+                readings.append(probe)
+            return readings
 
-        probes = [stock_reading(i, roi) for i, roi in enumerate(([810, 637, 68, 19], [812, 639, 64, 16]))]
+        probes = stock_readings(0, [810, 637, 68, 19], [812, 639, 64, 16])
+        if probes is None:
+            return None
         readings = [value for value, score in probes if value is not None and score >= 0.95]
         if len(set(readings)) > 1:
             return None
-        if len(readings) < 2 and any(score < 0.95 for _, score in probes):
+        supplemental = len(readings) < 2 and any(score < 0.95 for _, score in probes)
+        if supplemental:
             # 雪金锦袍曾出现 2214 与 221 两个弱读数，改用不同的数字裁剪再核实一次。
-            extra = [stock_reading(i, roi) for i, roi in enumerate(
-                ([814, 638, 60, 17], [811, 640, 66, 15]), start=2,
-            )]
+            extra = stock_readings(2, [814, 638, 60, 17], [811, 640, 66, 15])
+            if extra is None:
+                return None
             values = [value for value, score in extra if value is not None and score >= 0.95]
             confirmed = readings + values
             if len(set(confirmed)) > 1:
                 return None
-            if (not confirmed and not card["stock_known"] and card["button_text"] == "物资不足"
+            if (len(confirmed) < 2 and not card["stock_known"] and card["button_text"] == "物资不足"
                     and confirm_zero_order_stock(frame, probes + extra)):
                 card.update(stock_known=True, stock_owned=0, stock_for_planning_only=True)
                 return card
@@ -1575,17 +1641,17 @@ def _read_daily_order_card(context: Context, frame: Any, prefix: str, tag: str) 
                         or not order_stock_digit_count_matches(frame, candidate)):
                     return None
                 readings = [v for v, score in probes + extra if v == candidate and score >= 0.90]
-                if shortage_probe:
-                    card["stock_for_planning_only"] = True
             else:
                 readings.extend(values)
         if len(readings) >= 2:
+            if supplemental and card["stock_owned"] != readings[0]:
+                card["stock_for_planning_only"] = True
             card.update(stock_known=True, stock_owned=readings[0])
         elif not card["stock_known"] or any(value != card["stock_owned"] for value in readings):
             return None
 
     # 库存与按钮互相矛盾时重读卡片，不凭残缺数字规划、交付或认定扣货成功。
-    if card["deliverable"] and (not card["stock_known"] or card["stock_owned"] < card["quantity"]):
+    if not card["stock_known"] or (card["deliverable"] and card["stock_owned"] < card["quantity"]):
         return None
     if "物资不足" in card["button_text"] and card["stock_owned"] >= card["quantity"]:
         return None
@@ -1617,17 +1683,29 @@ def _scan_daily_orders_slots(
             cur_img = safe_screencap(context)
             if cur_img is None:
                 break
-        parsed = _read_daily_order_card(context, cur_img, f"{prefix}OrdCard", str(idx))
-        if parsed is None:
+        parsed = _read_daily_order_card(context, cur_img, f"{prefix}OrdCard", str(idx), keep_unverified=True)
+        if parsed is None or parsed.get("stock_known") is False:
             if not sleep_with_stop(context, 0.6):
                 break
             retry_img = safe_screencap(context)
-            if retry_img is None:
-                break
-            parsed = _read_daily_order_card(context, retry_img, f"{prefix}OrdCard", f"Retry{idx}")
+            if retry_img is not None:
+                retry = _read_daily_order_card(
+                    context, retry_img, f"{prefix}OrdCard", f"Retry{idx}", keep_unverified=True,
+                )
+                if retry is not None:
+                    parsed = retry
         if parsed is not None:
             results.append((idx, slot_pt, parsed))
     return results
+
+
+def _scanned_daily_order(idx: int, card: dict[str, Any]) -> PrisonOrder:
+    return PrisonOrder(
+        item_name=card["item_name"], quantity=card["quantity"], order_type="daily",
+        slot_number=idx + 1, stock_source="screen",
+        stock_owned=card["stock_owned"] if card.get("stock_known", True) else None,
+        stock_for_planning_only=bool(card.get("stock_for_planning_only")),
+    )
 
 
 @dataclass
@@ -2437,7 +2515,8 @@ def _order_receipt_confirmed(
     if _order_slot_dispatching(slots, slot_y):
         return True
     after = _read_daily_order_card(context, frame, f"{prefix}After", tag)
-    if after is None or after.get("stock_for_planning_only"):
+    if (after is None or after.get("stock_known") is False or after.get("stock_for_planning_only")
+            or after.get("stock_owned") is None):
         return False
     if not (after["deliverable"] or "物资不足" in after["button_text"]):
         return False
@@ -2505,13 +2584,13 @@ def _exec_deliver_orders(
                 break
             cur_img = retry_img
             card = _read_daily_order_card(context, cur_img, f"{prefix}ExecOrd", f"Retry{idx}_{round_no}")
-        if card is None:
+        if card is None or card.get("stock_known") is False or card.get("stock_owned") is None:
             state.add_skipped("do", "order_deliver", f"槽位#{idx + 1}", "未能核实订单详情或库存。")
             continue
         if card.get("stock_for_planning_only"):
             state.add_skipped(
                 "do", "order_deliver", card["item_name"],
-                f"槽位#{idx + 1}库存 {card['stock_owned']}/{card['quantity']}，物资不足，保留订单。",
+                f"槽位#{idx + 1}库存 {card['stock_owned']}/{card['quantity']}，补读仅供规划，保留订单。",
             )
             continue
 
@@ -2520,12 +2599,7 @@ def _exec_deliver_orders(
             continue
 
         decision = evaluate_black_moon_order(
-            PrisonOrder(
-                item_name=card["item_name"],
-                quantity=card["quantity"],
-                order_type="daily",
-                stock_owned=card["stock_owned"],
-            ),
+            _scanned_daily_order(idx, card),
             snapshot.prison,
             phase,  # type: ignore[arg-type]
         )
@@ -5452,7 +5526,8 @@ def _execute_safe_auto_actions(
                     "do",
                     "order_deliver",
                     o.item_name,
-                    f"槽位#{idx + 1}（{o.item_name}×{o.quantity}，库存{o.stock_owned}）暂不交付：{dec.action}",
+                    f"槽位#{o.slot_number or idx + 1}（{o.item_name}×{o.quantity}，库存{dec.stock_label}）"
+                    f"暂不交付：{dec.reason}",
                 )
             return
         _exec_deliver_orders(context, state, snapshot, prison_report.phase, prefix)
@@ -5763,6 +5838,7 @@ class PrisonPlanScanAction(CustomAction):
         shop_data: dict[str, int] = {}
         scanned_shop_rows: list[dict[str, Any]] = []
         scanned_orders: list[PrisonOrder] = []
+        unread_order_slots: list[int] = []
         orders_scanned = False
         orders_complete = False
 
@@ -5865,25 +5941,19 @@ class PrisonPlanScanAction(CustomAction):
                         slots = [] if legacy_direct else ocr_roi(context, ord_img, f"{prefix}OrdSlots", ORDERS_RIGHT_SLOTS_ROI)
                         slot_points = _unlocked_order_slot_points(slots)
                         slot_cards = _scan_daily_orders_slots(context, ord_img, prefix, slot_points=slot_points)
+                        identified = {idx for idx, _, _ in slot_cards}
+                        unread_order_slots = _unread_order_slots(slots, identified)
                         orders_complete = (
-                            bool(slot_points) and len(slot_cards) == len(slot_points)
+                            bool(slot_points) and not unread_order_slots and len(slot_cards) == len(slot_points)
                             and all(n == idx for n, (idx, _, _) in enumerate(slot_cards))
                             and (len(slot_points) == len(ORDERS_SLOT_POINTS)
                                  or any("解锁" in str(e.get("text")) for e in slots))
                         )
                         if slot_cards:
-                            for _idx, _pt, card in slot_cards:
-                                scanned_orders.append(
-                                    PrisonOrder(
-                                        item_name=card["item_name"],
-                                        quantity=card["quantity"],
-                                        order_type="daily",
-                                        stock_owned=card["stock_owned"],
-                                    )
-                                )
-                        else:
+                            scanned_orders.extend(_scanned_daily_order(idx, card) for idx, _, card in slot_cards)
+                        elif not slot_points and not any(_order_slot_empty(row) for row in _order_slot_rows(slots)):
                             ord_hdr = ocr_roi(context, ord_img, f"{prefix}OrdHdr", ORDERS_HEADER_ROI)
-                            ord_body = ocr_roi(context, ord_img, f"{prefix}OrdBody", ORDERS_BODY_ROI)
+                            ord_body = ocr_roi(context, ord_img, f"{prefix}OrdBody", ORDERS_BODY_ROI, include_score=True)
                             scanned_orders.extend(parse_orders_screen(ord_hdr, ord_body, order_type="daily"))
 
                             cur_level = int(top_data.get("level") or previous_snapshot.prison.level or 0)
@@ -5893,7 +5963,7 @@ class PrisonPlanScanAction(CustomAction):
                                     w_img = safe_screencap(context)
                                     if w_img is not None:
                                         w_hdr = ocr_roi(context, w_img, f"{prefix}OrdWkHdr", ORDERS_HEADER_ROI)
-                                        w_body = ocr_roi(context, w_img, f"{prefix}OrdWkBody", ORDERS_BODY_ROI)
+                                        w_body = ocr_roi(context, w_img, f"{prefix}OrdWkBody", ORDERS_BODY_ROI, include_score=True)
                                         scanned_orders.extend(
                                             parse_orders_screen(w_hdr, w_body, order_type="weekly")
                                         )
@@ -5913,6 +5983,9 @@ class PrisonPlanScanAction(CustomAction):
                     "shop_row_count": len(scanned_shop_rows),
                     "orders_scanned": orders_scanned,
                     "order_count": len(scanned_orders),
+                    "order_unread_slots": unread_order_slots,
+                    "order_stock_unverified_slots": [o.slot_number for o in scanned_orders if o.stock_owned is None],
+                    "order_stock_planning_only_slots": [o.slot_number for o in scanned_orders if o.stock_for_planning_only],
                 },
             )
 
@@ -6056,6 +6129,7 @@ class PrisonPlanScanAction(CustomAction):
                 snapshot, prison_report, prison_options, scanned_shop_rows=scanned_shop_rows, receipt=run_receipt,
             )
 
+        prison_report.unread_order_slots = unread_order_slots
         run_receipt = _finish_prison_scan(
             context, prefix,
             drawer_wallet=drawer_wallet, fresh_assets=fresh_assets,

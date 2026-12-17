@@ -6,10 +6,29 @@ Only the caller knows whether a quantity may exceed its nominal capacity.
 from __future__ import annotations
 
 import re
-from typing import Iterable, TypeVar
+from typing import Any, Iterable, Mapping, TypeVar
 
 _T = TypeVar("_T")
 _WIDTH = str.maketrans("０１２３４５６７８９，／＋－−．％", "0123456789,/+--.%")
+
+
+def trusted_entry(entry: Mapping[str, Any], *, min_score: float = 0.5) -> bool:
+    """Legacy normalized entries have no score. Runtime unknown scores are explicit None."""
+    if not isinstance(entry, Mapping):
+        return False
+    raw = entry.get("score", 1)
+    if isinstance(raw, bool):
+        return False
+    try:
+        return 0 <= min_score <= float(raw) <= 1
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def accepted_entries(
+    entries: Iterable[Mapping[str, Any]], *, min_score: float = 0.5,
+) -> list[dict[str, Any]]:
+    return [dict(e) for e in entries if trusted_entry(e, min_score=min_score)]
 
 
 def normalize_number(raw: str) -> str:

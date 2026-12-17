@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from maa_resonance.logic.numeric_ocr import trusted_entry
+
 try:
     import numpy as np
 except Exception:  # pragma: no cover
@@ -274,12 +276,127 @@ def select_lobby_quest_button(
 
 def parse_mainline_task_summary(ocr_entries: list[dict[str, Any]]) -> str:
     """Join visible top-right quest panel lines into a compact summary string."""
-    lines: list[str] = []
+    lines = []
     for entry in ocr_entries or ():
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or not trusted_entry(entry, min_score=.65):
             continue
         text = str(entry.get("text") or "").strip()
-        if not text or text in {"任务", "主线", "支线"}:
+        if not text or text in {"任务", "主线", "支线", "NEW"}:
             continue
-        lines.append(text)
-    return " | ".join(lines[:3])
+        box = _normalize_box(entry.get("box") or [entry.get(k) for k in ("x", "y", "w", "h")])
+        if box:
+            x, y = box_center(box)
+            if x < 1040 or not 161 <= y < 222:
+                continue
+        else:
+            x, y = 0, 0
+        lines.append((y, x, text))
+    return " | ".join(row[2] for row in sorted(lines, key=lambda row: row[:2])[:3])
+
+
+def is_freeport_battle_task(panel: list[dict[str, Any]]) -> bool:
+    for row in panel:
+        if not trusted_entry(row, min_score=.85):
+            continue
+        box = _normalize_box(row.get("box") or [row.get(k) for k in ("x", "y", "w", "h")])
+        if box and 1090 <= box_center(box)[0] <= 1200 and 166 <= box_center(box)[1] <= 193:
+            if "".join(str(row.get("text") or "").split()).rstrip("。") == "在7号自由港迎战桦树生物":
+                return True
+    return False
+
+
+def freeport_battle_target(image: Any, labels: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """8-2 uses a red sight beside 莉薇娅 instead of a quest book over the portrait."""
+    if np is None or getattr(image, "shape", ()) != (720, 1280, 3):
+        return None
+    city = False
+    names = []
+    for item in labels:
+        if not trusted_entry(item, min_score=.85):
+            continue
+        box = _normalize_box(item.get("box") or [item.get(k) for k in ("x", "y", "w", "h")])
+        if not box:
+            continue
+        x, y = box_center(box)
+        if item.get("text") == "7号自由港" and 195 <= x <= 308 and 516 <= y <= 577:
+            city = True
+        if item.get("text") == "莉薇娅" and 95 <= x <= 960 and 135 <= y <= 462:
+            names.append((x, y))
+    if not city or len(names) != 1:
+        return None
+    x, y = names[0]
+    b, g, r = image[y-16:y+17, x-62:x-8].astype(np.int16).transpose(2, 0, 1)
+    red = (r >= 170) & (r - g > 75) & (r - b > 75)
+    yy, xx = np.nonzero(red)
+    if not 150 <= len(xx) <= 290:
+        return None
+    cx, cy = int(round(xx.mean())), int(round(yy.mean()))
+    if not (11 <= cx <= 40 and 12 <= cy <= 20):
+        return None
+    dy, dx = np.ogrid[-11:12, -11:12]
+    radius = dx * dx + dy * dy
+    patch = red[cy-11:cy+12, cx-11:cx+12]
+    if patch[(radius >= 70) & (radius <= 105)].mean() < .55 or patch[radius <= 36].mean() > .50:
+        return None
+    return x - 62 + cx + 30, y - 16 + cy + 68
+
+
+def quest_panel_anchor(entries: list[dict[str, Any]], *, lobby: bool) -> tuple[int, int] | None:
+    """Find a unique task caption, excluding task descriptions and other categories."""
+    points = set()
+    for entry in entries:
+        if not trusted_entry(entry, min_score=.7):
+            continue
+        text = "".join(str(entry.get("text") or "").split()).upper()
+        box = _normalize_box(entry.get("box") or [entry.get(k) for k in ("x", "y", "w", "h")])
+        if not box:
+            continue
+        x, y = box_center(box)
+        if lobby and text in ("任务", "任务NEW") and 1010 <= x <= 1140 and 115 <= y <= 175:
+            points.add((x, y))
+        if not lobby and "主线任务" in text and 840 <= x <= 1090 and 90 <= y <= 162:
+            points.add((x, y))
+    return next(iter(points)) if len(points) == 1 else None
+
+
+def mainline_tracking_status(entries: list[dict[str, Any]]) -> str:
+    """Only trust the left tracking button for the matching expanded mainline row."""
+    if not quest_panel_anchor(entries, lobby=False):
+        return "unknown"
+    row, title, buttons = [], [], set()
+    for entry in entries:
+        if not trusted_entry(entry, min_score=.7):
+            continue
+        box = _normalize_box(entry.get("box") or [entry.get(k) for k in ("x", "y", "w", "h")])
+        if not box:
+            continue
+        x, y = box_center(box)
+        text = "".join(str(entry.get("text") or "").split())
+        text = re.sub("[－—–]", "-", text)
+        if 235 <= x <= 580 and 590 <= y <= 680:
+            # PC can attach the right bracket of the target icon to the caption.
+            label = text.lstrip("]】□")
+            if label in ("追踪任务", "取消追踪"):
+                buttons.add(label)
+        if not re.search(r"[\u4e00-\u9fff0-9]", text):
+            continue
+        if 820 <= x <= 1230 and 170 <= y <= 242:
+            row.append((x, text))
+        if 65 <= x <= 590 and 100 <= y <= 165:
+            title.append((x, text))
+    detail = "".join(t for _, t in sorted(row))
+    if "支线任务" in detail:
+        return "collapsed"
+    if "未完待续" in detail:
+        return "finished"
+    # The right column also lists a city. An icon, location or a stale
+    # tracking button left by a side quest cannot identify the selected row.
+    task = "".join(t for x, t in sorted(row) if x < 1080)
+    selected = "".join(t for _, t in sorted(title))
+    if not task or task != selected:
+        return "unknown"
+    if buttons == {"追踪任务"}:
+        return "untracked"
+    if buttons == {"取消追踪"}:
+        return "tracked"
+    return "unknown"

@@ -1,5 +1,6 @@
 """Replay post-pan HUD, entry balances and residual pages from the level-60 run."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -82,6 +83,180 @@ def snapshot(research=60):
 
 
 class PrisonLiveRegressionTests(unittest.TestCase):
+    def test_missing_titles_are_unconfirmed_only_between_visible_rows(self):
+        slots = [row("牛仔布", x, y) for x, y in action.ORDERS_SLOT_POINTS]
+        for label, expected in (("", [4]), ("?", [4]), ("空槽", []), ("暂无订单", []), ("订单调度中", [])):
+            rows = slots[:3] + slots[4:]
+            if label:
+                rows.append(row(label, *action.ORDERS_SLOT_POINTS[3]))
+            with self.subTest(label=label):
+                found = {idx for idx, _ in action._unlocked_order_slot_points(rows)}
+                self.assertEqual(found, set(range(8)) - {3})
+                self.assertEqual(action._unread_order_slots(rows, found), expected)
+                self.assertEqual(action._unread_order_slots(rows, found - {5}), expected + [6])
+        self.assertEqual(action._unread_order_slots(slots[:2], {0, 1}), [])
+        locked = slots[:2] + [row("未解锁", *action.ORDERS_SLOT_POINTS[3])]
+        self.assertEqual(action._unread_order_slots(locked, {0, 1}), [3])
+
+    def test_same_box_stock_conflicts_block_delivery_and_deletion_even_with_button_digits(self):
+        for name, button, first, second in (
+            ("轻奢女装", "交付订单", "120", "0"),
+            ("冲锋衣", "物资不足", "0", "120"),
+        ):
+            body = [row(name, 643, 181), row("120", 967, 288)]
+            buttons = [row(button, 968, 622), row(first, 844, 646)]
+            a, b = row(first, 844, 646), row(second, 844, 646)
+            for detail in (
+                {"all": [a, b]},
+                SimpleNamespace(filtered_results=[a], all_results=[b], best_result=a),
+                {"raw_detail": {"filtered": [b], "best": a}},
+            ):
+                for supplemental in (False, True):
+                    ctx = Mock()
+                    weak = {"all": [row(first, 844, 646, .76)]}
+                    ctx.run_recognition.side_effect = ([weak, weak] if supplemental else []) + [detail] * 4
+                    with self.subTest(name=name, supplemental=supplemental, detail=detail), patch.object(
+                        action, "ocr_roi", side_effect=[body, buttons],
+                    ):
+                        card = action._read_daily_order_card(ctx, None, "OrdCard", "0", keep_unverified=True)
+                        self.assertEqual(card["item_name"], name)
+                        self.assertIsNone(card["stock_owned"])
+                        self.assertFalse(card["deliverable"])
+                        decision = action.evaluate_black_moon_order(
+                            action._scanned_daily_order(0, card), snapshot().prison, "rush_leveling",
+                        )
+                        self.assertEqual(decision.action, "verify_stock")
+
+    def test_only_rec_stock_rejects_invalid_scores_and_counts_a_crop_once(self):
+        body = [row("轻奢女装", 643, 181), row("120", 967, 288)]
+        buttons = [row("交付订单", 968, 622)]
+        for score in (True, False, None, 0, -1, 1.01, float("nan"), float("inf"), "invalid"):
+            ctx = Mock()
+            ctx.run_recognition.return_value = {"all": [row("120", 844, 646, score)]}
+            with self.subTest(score=score), patch.object(action, "ocr_roi", side_effect=[body, buttons]):
+                self.assertIsNone(action._read_daily_order_card(ctx, None, "OrdCard", "0"))
+
+        same = SimpleNamespace(
+            filtered_results=[row("120", 844, 646, .70)],
+            all_results=[row("0", 844, 646, .15), row("120", 844, 646, .99)],
+            best_result=SimpleNamespace(text="120件", score=.98),
+        )
+        for repeated in (False, True):
+            ctx = Mock()
+            ctx.run_recognition.side_effect = [same, same if repeated else None, None, None]
+            with self.subTest(repeated=repeated), patch.object(action, "ocr_roi", side_effect=[body, buttons]):
+                card = action._read_daily_order_card(ctx, None, "OrdCard", "0")
+                self.assertEqual(card and card["stock_owned"], 120 if repeated else None)
+                if card:
+                    self.assertTrue(card["deliverable"])
+                    self.assertFalse(card.get("stock_for_planning_only"))
+
+    def test_pc_and_mumu_keep_eight_cards_when_only_the_stock_fails(self):
+        # 双端报告的异常候选，另补同名订单和已核实的库存作为对照。
+        zero = white_strip(814, 640, 60, (
+            0, 0, 3221225472, 8321499136, 13690208256, 13153337344, 8992587776, 8992587776,
+            8992587776, 13287555072, 13153337344, 13690208256, 8321499136, 3221225472, 0, 0,
+        ))
+        for device, samples, planning, unknown in (
+            ("PC", [
+                ("法兰绒睡衣", "", (("0", .3497), ("0", .65), ("0", .71), ("0", .45))),
+                ("花呢上衣", "T", (("0", .7),) * 4),
+                ("雪金锦袍", "C", (("0", .7),) * 4),
+            ], [1, 2, 3], []),
+            ("MuMu", [
+                ("天鹅绒椅披", "C", (("0", .72), ("0", .63), ("", 0), ("", 0))),
+                ("防弹背心", "", (("1-10", .73), ("0-10", .64), ("1-10", .8), ("-1", .4))),
+                ("抗污染防护服", "2", (("0", .3),) * 4),
+            ], [], [1, 2, 3]),
+        ):
+            cases = samples + [("锦缎", "", (("1059", .99),) * 2)] * 5
+            ctx = Mock()
+
+            def read(_, frame, node, roi, *, include_score):
+                self.assertTrue(include_score)
+                name, noise, probes = cases[int(node[-1])]
+                if "Body" in node:
+                    return [row(name, 643, 181), row("120", 967, 288)]
+                buttons = [row("物资不足" if len(probes) == 4 else "交付订单", 968, 622)]
+                if noise:
+                    buttons.append(row(noise, 844 if noise == "2" else 980, 646 if noise == "2" else 622, .21))
+                return buttons
+
+            def probe(node, frame, config):
+                idx, crop = int(node[-3]), int(node[-1])
+                value, score = cases[idx][2][crop]
+                return {"all": [row(value, 844, 646, score)]}
+
+            ctx.run_recognition.side_effect = probe
+            with (
+                self.subTest(device=device),
+                patch.object(action, "ocr_roi", side_effect=read),
+                patch.object(action, "is_stopping", return_value=False),
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "safe_screencap", return_value=zero),
+                patch.object(action, "tap_point", return_value=True),
+            ):
+                cards = action._scan_daily_orders_slots(ctx, zero, "T", slot_points=list(enumerate(action.ORDERS_SLOT_POINTS)))
+                orders = [action._scanned_daily_order(idx, card) for idx, _, card in cards]
+                self.assertEqual([o.slot_number for o in orders], list(range(1, 9)))
+                self.assertEqual([o.item_name for o in orders], [c[0] for c in cases])
+                self.assertEqual([o.slot_number for o in orders if o.stock_for_planning_only], planning)
+                self.assertEqual([o.slot_number for o in orders if o.stock_owned is None], unknown)
+                self.assertTrue(all(o.quantity == 120 and o.stock_owned == 1059 for o in orders[3:]))
+                self.assertEqual(ctx.run_recognition.call_count, 22 + 4 * len(unknown))
+                snap = snapshot()
+                snap.prison.active_orders = orders
+                snap.prison.inventory_by_item = {o.item_name: 9999 for o in orders}
+                snap = AccountSnapshot.model_validate_json(snap.model_dump_json())
+                report = plan_prison(snap)
+                plan = build_prison_execution_plan(snap, report)
+                self.assertFalse(any(o.action in ("deliver", "delete_free") for o in report.order_decisions[:3]))
+                self.assertTrue(all(o.action == "verify_stock" for o in report.order_decisions if o.slot_number in unknown))
+                self.assertFalse(any(s.action_type.startswith("order_") and s.allowed and s.target != "锦缎"
+                                     for s in plan.do_actions))
+                self.assertEqual(report.order_decisions[3].stock_owned, 1059)
+                for rendered in (format_prison_plan_markdown(report), format_planning_report_html(report),
+                                 " ".join(format_mxu_plain_summary(report))):
+                    self.assertIn(f"记录 8 张，库存未核实 {len(unknown)} 张", rendered)
+                    for slot in unknown:
+                        self.assertIn(f"槽位#{slot}", rendered)
+                    self.assertNotIn("库存None", rendered)
+
+    def test_retry_does_not_erase_order_or_turn_unknown_into_zero(self):
+        body = [row("冲锋衣", 643, 181), row("120", 967, 288)]
+        for second, expected in (([], None), (body, 0)):
+            with (
+                self.subTest(second=second),
+                patch.object(action, "ocr_roi", side_effect=[
+                    body, [row("物资不足", 968, 622)], second, [row("0", 844, 646), row("物资不足", 968, 622)],
+                ]),
+                patch.object(action, "is_stopping", return_value=False),
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "safe_screencap", return_value=object()),
+            ):
+                cards = action._scan_daily_orders_slots(None, object(), "T", slot_points=[(0, action.ORDERS_SLOT_POINTS[0])])
+                self.assertEqual(len(cards), 1)
+                self.assertEqual(cards[0][2]["stock_owned"], expected)
+                self.assertEqual(cards[0][2]["stock_known"], expected is not None)
+
+    def test_conflicting_demand_and_unknown_stock_are_different_report_states(self):
+        name = row("冲锋衣", 643, 181)
+        btn = [row("物资不足", 968, 622), row("2", 844, 646, .57)]
+        for quantities in ([row("120", 967, 288), row("180", 967, 288)], [row("1,20", 967, 288)]):
+            self.assertIsNone(action.parse_single_order_card([name, *quantities], btn))
+        stock_unknown = action.parse_single_order_card([name, row("120", 967, 288)], btn)
+        self.assertFalse(stock_unknown["stock_known"])
+        snap = snapshot()
+        for orders in ([], [action._scanned_daily_order(5, stock_unknown)]):
+            snap.prison.active_orders = orders
+            report = plan_prison(snap)
+            report.unread_order_slots = [4]
+            for rendered in (format_prison_plan_markdown(report), format_planning_report_html(report),
+                             " ".join(format_mxu_plain_summary(report))):
+                self.assertIn("槽位#4详情未识别", rendered)
+                if orders:
+                    self.assertIn("库存未核实 1 张（槽位#6）", rendered)
+
     def test_level60_report_distinguishes_strategy_disabled_module_and_zero_capacity(self):
         snap = snapshot()
         snap.prison.raw_warehouse_used, snap.prison.raw_warehouse_cap = 5858, 6000
@@ -164,12 +339,15 @@ class PrisonLiveRegressionTests(unittest.TestCase):
                 flat("防弹背心", 753, 273, 68, 23, .997422), flat("120", 940, 272, 54, 32, .999789)]
         crops = (("0", .433263), ("0", .665503), ("0", .659323), ("10", .370837))
 
-        def read(img=zero, samples=crops, button="物资不足"):
+        def read(img=zero, samples=crops, button="物资不足", stock=None):
             ctx = Mock()
             ctx.run_recognition.side_effect = [
                 {"all": [row(value, 844, 646, prob)]} for value, prob in samples
             ]
-            with patch.object(action, "ocr_roi", side_effect=[body, [flat(button, 921, 608, 95, 29, .999017)]]):
+            buttons = [flat(button, 921, 608, 95, 29, .999017)]
+            if stock:
+                buttons.append(row(stock[0], 844, 646, stock[1]))
+            with patch.object(action, "ocr_roi", side_effect=[body, buttons]):
                 return action._read_daily_order_card(ctx, img, "OrdCard", "3")
 
         card = read()
@@ -189,6 +367,15 @@ class PrisonLiveRegressionTests(unittest.TestCase):
         self.assertIsNone(read(button=""))
         self.assertEqual(read(ten, (("10", .98),) * 2)["stock_owned"], 10)
         self.assertEqual(read(one, (("1", .98),) * 2)["stock_owned"], 1)
+        # 第 37 包第 3、8 槽：按钮弱数字本身不可信，但不应粘在“物资不足”上阻断字形核实。
+        for image, stock, samples in (
+            (five, ("5", .576538), (("5", .921717), ("5", .946826), ("5", .960890), ("54", .595272))),
+            (zero, ("0", .592452), (("0", .797467), ("0", .913707), ("0", .934627), ("0", .687816))),
+        ):
+            verified = read(image, samples, stock=stock)
+            self.assertEqual(verified["stock_owned"], int(stock[0]))
+            self.assertTrue(verified["stock_for_planning_only"])
+            self.assertIsNone(read(None, samples, stock=stock))
 
     def test_slot_five_insufficient_stock_replays_four_real_crops_without_enabling_actions(self):
         # 第 34 包首扫及执行帧，保留库存条白字像素和同帧 OCR，去掉其余画面。

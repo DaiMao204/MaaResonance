@@ -43,6 +43,7 @@ _ORDER_BADGE: dict[str, tuple[str, str]] = {
     "delete_free": ("免费删单", "badge-danger"),
     "skip_weekly": ("周单不接", "badge-muted"),
     "skip_profit_phase": ("毕业停交", "badge-muted"),
+    "verify_stock": ("核实库存", "badge-warn"),
 }
 
 _HUASHI_BADGE: dict[str, tuple[str, str]] = {
@@ -237,17 +238,20 @@ def format_planning_report_html(
             if scope_note:
                 o_label, o_cls = f"{o_label}（{scope_note}）", "badge-muted"
             o_type = "周单" if od.order_type == "weekly" else "日单"
+            if od.slot_number:
+                o_type += f" · 槽位#{od.slot_number}"
             extra = " · 易爆仓" if od.overflow_warning else (" · 延后做" if od.defer_until_surplus else "")
             o_rows.append(
                 "<tr>"
                 f"<td class='fw-bold'>{_e(od.item_name)}</td>"
                 f"<td>{_e(o_type)}</td>"
-                f"<td class='num'>{od.stock_owned:,} / {od.quantity:,}</td>"
+                f"<td class='num'>{_e(od.stock_label)} / {od.quantity:,}</td>"
                 f"<td><span class='badge {o_cls}'>{_e(o_label)}</span></td>"
                 f"<td class='text-sub'>{_e(od.reason + extra)}</td>"
                 "</tr>"
             )
         orders_block = f"""
+        <p>{_e(prison_report.order_scan_summary)}</p>
         <div class="table-wrap">
           <table>
             <thead>
@@ -257,6 +261,8 @@ def format_planning_report_html(
           </table>
         </div>
         """
+    elif prison_report.unread_order_slots:
+        orders_block = f"<p class='muted-note'>{_e(prison_report.order_scan_summary)}</p>"
     else:
         orders_block = "<p class='muted-note'>本次未识别到可解析的黑月订单条目（可在开启子页面只读扫描后或订单站刷新后重跑）。</p>"
 

@@ -583,6 +583,8 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
             ("delete", True, "other_slot", False),
             ("delete", True, "current_slot", True),
             ("delete", True, "already_dispatching", False),
+            ("delete", True, "unknown_before", False),
+            ("deliver", True, "unknown_before", False),
             ("deliver", True, "blank", False),
             ("deliver", True, "stock_missing", False),
             ("deliver", True, "stock_deducted", True),
@@ -594,7 +596,7 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
             body = [{"text": item, "box": [470,172,95,28]}, {"text": qty, "box": [735,248,60,30]}]
             done = False
 
-            def read(_context, _frame, node, _roi):
+            def read(_context, _frame, node, _roi, *, include_score=False):
                 if receipt == "already_dispatching" and "CurrentSlots" in node:
                     return [{"text": "订单调度中", "box": [1100, 103, 130, 24]}]
                 if done:
@@ -615,8 +617,11 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
                 if "ExecOrdBody" in node:
                     return body
                 if "ExecOrdBtn" in node:
+                    if receipt == "unknown_before":
+                        label = "物资不足" if operation == "delete" else "交付"
+                        return [{"text":label, "box":[870,610,90,26]}, {"text":"210", "box":[630,620,35,22], "score":.2}]
                     if operation == "delete":
-                        return [{"text":"物资不足", "box":[870,610,90,26]}]
+                        return [{"text":"0", "box":[630,620,35,22]}, {"text":"物资不足", "box":[870,610,90,26]}]
                     return [{"text":"210", "box":[630,620,35,22]}, {"text":"交付", "box":[870,610,90,26]}]
                 return []
 
@@ -639,7 +644,7 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
                 patch.object(action, "tap_point", side_effect=tap),
             ):
                 action._exec_deliver_orders(None, state, snapshot, "rush_leveling", "T")
-                self.assertEqual(done, button and receipt != "already_dispatching")
+                self.assertEqual(done, button and receipt not in ("already_dispatching", "unknown_before"))
                 self.assertEqual(bool(state.executed), expected)
 
     def test_merge_shop_data_overrides_noisy_drawer_and_warehouse(self) -> None:
@@ -2145,7 +2150,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             ord_taps: list[tuple[str, tuple[int, int]]] = []
             deleted_flag = {"done": False}
 
-            def fake_ord_ocr(_ctx, _img, name, _roi):
+            def fake_ord_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "Top" in name:
                     return [{"text": "整顿中心 LV7"}]
                 if "Dock" in name:
@@ -2161,7 +2166,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         return [{"text": "冲锋衣", "box": [550, 180, 80, 24]}, {"text": "120", "box": [780, 250, 50, 24]}]
                     return []
                 if "ExecOrdBtn" in name:
-                    return [{"text": "物资不足", "box": [850, 610, 90, 26]}]
+                    return [{"text": "0", "box": [630, 620, 35, 22]}, {"text": "物资不足", "box": [850, 610, 90, 26]}]
                 if "ExecOrdDelBtn" in name:
                     return [{"text": "删除订单", "box": [620, 618, 56, 20]}]
                 if "ExecOrdDelSlots" in name:

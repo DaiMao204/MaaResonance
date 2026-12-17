@@ -6,6 +6,8 @@ import random
 import re
 from typing import Any, Callable, Iterable
 
+from maa_resonance.logic.numeric_ocr import trusted_entry
+
 try:
     import numpy as np
 except Exception:  # pragma: no cover
@@ -15,6 +17,7 @@ except Exception:  # pragma: no cover
 DEFAULT_PLAY_TARGET = (640, 300)
 LEADER_SKILL_POINT = (1190, 575)
 DISCARD_BUTTON_POINT = (1070, 560)
+DISCARD_CONFIRM_POINT = (982, 503)
 NATIVE_AUTO_BUTTON_POINT = (126, 42)
 TACTICAL_CHOICE_POINT = (640, 642)
 
@@ -175,6 +178,43 @@ def _has_label(entries: list[dict[str, Any]], label: str, x: int, y: int, tolera
         except (KeyError, TypeError, ValueError):
             continue
     return False
+
+
+def has_discard_dialog_buttons(image: Any) -> bool:
+    """Cheap BGR check for the wide blue button on the right and grey cancel on the left."""
+    if np is None or not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[:2] != (720, 1280) or image.shape[2] < 3:
+        return False
+    right = image[488:520:3, 700:1220:5, :3]
+    blue = (right[:, :, 0] > 165) & (right[:, :, 1] < 165) & (right[:, :, 2] < 120)
+    left = image[488:520:3, 60:570:5, :3]
+    grey = (left.max(axis=2) < 140) & (left.min(axis=2) > 40) & (np.ptp(left, axis=2) < 30)
+    return bool(blue.mean() > .75 and grey.mean() > .75)
+
+
+def is_discard_hand_dialog(entries: list[dict[str, Any]]) -> bool:
+    """Match only the free, one-card redraw prompt. Never target the preference below it."""
+    expected = {
+        "是否丢弃所有手牌": (640, 334),
+        "丢弃的同时可以抽1张牌": (640, 384),
+        "取消": (348, 503),
+        "确认": DISCARD_CONFIRM_POINT,
+    }
+    seen = set()
+    for entry in entries:
+        text = re.sub(r"[\s，,？?。]", "", str(entry.get("text") or "")).replace("丟", "丢").replace("棄", "弃")
+        if not text or text in ("X", "x", "×", "!", "！", "✓"):
+            continue
+        # Older, wider captures include the setting under the buttons.
+        # It can never stand in for a title, redraw rule or button label.
+        if (text in ("下次弃牌不再提", "下次弃牌不再提示")
+                and _has_label([dict(entry, text=text)], text, 651, 586, 42)):
+            continue
+        if text not in expected or text in seen or not trusted_entry(entry, min_score=.8):
+            return False
+        if not _has_label([dict(entry, text=text)], text, *expected[text], 42):
+            return False
+        seen.add(text)
+    return seen == expected.keys()
 
 
 def is_tactical_choice(header: list[dict[str, Any]], cards: list[dict[str, Any]]) -> bool:

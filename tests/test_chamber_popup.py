@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from maa_resonance.logic.auto_shop import parse_chamber_minimum
+from maa_resonance.logic.auto_shop import parse_chamber_minimum, parse_compact_number, parse_reserve_amount
 from tests.offline_agent import offline_agent_import
 
 with offline_agent_import():
@@ -116,7 +116,148 @@ def offer(price="150", count=1, item="进货采买书", qty="114"):
     ]
 
 
+class FumingTailTest(unittest.TestCase):
+    # PC #47, 00:39:34 after swipe 8. These two OCR boxes were visible
+    # during exit. The "已兑换完" label at y=218 belongs to a different row.
+    item = {"box": [665, 651, 96, 23], "score": .983168, "text": "勘测信标×1"}
+    zero = {"box": [1143, 651, 94, 22], "score": .995923, "text": "当日剩余0次"}
+    other = {"box": [686, 218, 75, 22], "score": .994435, "text": "已兑换完"}
+
+    def scan(self, pages):
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        rule = shop.ShopBuyRule("勘测信标:日*1", "勘测信标", "daily", max_buy=1)
+        with (
+            patch.object(shop, "safe_screencap", return_value=object()),
+            patch.object(shop, "sleep_with_stop", return_value=True),
+            patch.object(shop, "tap_point") as tap,
+            patch.object(shop, "swipe_points", return_value=True) as swipe,
+            patch.object(shop, "ocr_roi", side_effect=[pages[0], *pages]) as read,
+            patch.object(shop, "_confirm_shop_receipt") as receipt,
+        ):
+            result = shop._run_exchange_shop(ctx, "PC", [rule], 2000, shop_kind="fuming")
+        # Each scan direction also reads page zero without a swipe.
+        after_swipes = [c for c in read.call_args_list if "List" in c.args[2] and not c.args[2].endswith("List0")]
+        self.assertEqual(len(after_swipes), swipe.call_count)
+        tap.assert_not_called()
+        receipt.assert_not_called()
+        return result, swipe.call_count
+
+    def test_daily_zero_is_read_after_swipe_eight_even_with_one_missed_swipe(self):
+        pages = [[dict(self.item, text=name)] for name in (
+            "自观测胶卷", "一般武装改造凭证", "逮捕令", "进货采买书", "广告投放券",
+            "银枝薄荷糖", "追加注资申请书", "世界团结",
+        )]
+        for prefix in (pages, pages[:3] + pages[2:]):
+            self.assertEqual(self.scan(prefix + [[self.other, self.item, self.zero]]),
+                             ((True, [], {"daily"}, False), len(prefix)))
+
+    def test_limit_reads_last_page_and_never_claims_missing_item(self):
+        pages = [[dict(self.item, text=f"其他商品{i}")] for i in range(13)]
+        self.assertEqual(self.scan(pages), ((False, [], set(), False), 12))
+        self.assertEqual(self.scan(pages[:-1] + [[self.item, self.zero]]),
+                         ((True, [], {"daily"}, False), 12))
+
+    def test_zero_needs_a_matching_trusted_period_and_row(self):
+        for badges in ([], [dict(self.zero, score=.2)], [dict(self.zero, text="本周剩余0次")],
+                       [dict(self.zero, box=[1143, 522, 94, 22])], [dict(self.zero, text="剩余0次")],
+                       [self.zero, dict(self.zero, text="当日剩余1次")]):
+            with self.subTest(badges=badges):
+                result, _ = self.scan([[self.item, self.other, *badges]] * 6)
+                self.assertEqual(result, (False, [], set(), False))
+
+    def test_clipped_tail_can_only_prove_zero_not_authorize_payment(self):
+        item = dict(self.item, box=[665, 674, 96, 23])
+        badge = dict(self.zero, box=[1143, 674, 94, 22])
+        self.assertEqual(self.scan([[item, badge]])[0], (True, [], {"daily"}, False))
+        self.assertEqual(shop.parse_exchange_shop_rows([item, dict(badge, text="当日剩余1次")]), [])
+
+
 class ChamberPopupTest(unittest.TestCase):
+    # PC 23:08:32, captured at 1280x720. The rejected "." is on the pink
+    # clock beside the limit. The independent top bar read 12251, not 12300.
+    pc_shelf = [
+        {"text": "进货采买书×1", "score": 0.983115, "box": [657, 242, 111, 23]},
+        {"text": "12.3k/150", "score": 0.999305, "box": [814, 240, 81, 20]},
+        {"text": "→", "score": 0.117029, "box": [921, 215, 5, 6]},
+        {"text": "-", "score": 0.262866, "box": [1005, 213, 10, 10]},
+        {"text": ".", "score": 0.144689, "box": [1124, 247, 9, 8]},
+        {"text": "EXCHANGE", "score": 0.994742, "box": [1133, 188, 89, 25]},
+        {"text": "本周剩余5次", "score": 0.999781, "box": [1140, 241, 97, 23]},
+    ]
+
+    def test_shelf_rounding_cannot_spend_the_currency_reserve(self):
+        row, = shop.parse_exchange_shop_rows(self.pc_shelf)
+        def affordable(reserve, label):
+            return shop.affordable_exchange_quantity(
+                row["costs"], reserve, shop_kind="chamber", allow_gold_medal=False,
+                balance_texts={"mileage": label},
+            )
+        self.assertEqual(affordable(12100, "12.3k"), 1)
+        self.assertEqual(affordable(12102, "12.3k"), 0)
+        self.assertEqual(affordable(12150, "12,300"), 1)
+        self.assertIsNone(affordable(0, "12.4k"))
+        self.assertIsNone(affordable(0, None))
+        self.assertEqual(parse_compact_number("1.25m", balance_floor=True), 1245000)
+        self.assertEqual(parse_compact_number("1.2万", balance_floor=True), 11500)
+        self.assertEqual(parse_compact_number("0.123k", balance_floor=True), 123)
+        self.assertEqual(parse_reserve_amount("12.3k"), 12300)
+
+    def test_pc_clock_dot_is_isolated_from_the_mileage_slot(self):
+        row, = shop.parse_exchange_shop_rows(self.pc_shelf)
+        self.assertEqual((row["name"], row["remaining"], row["period"]), ("进货采买书", 5, "weekly"))
+        self.assertEqual(row["balance_texts"], {"mileage": "12.3k"})
+        self.assertEqual((row["costs"][0]["medal"], row["costs"][0]["unit_cost"]), ("mileage", 150))
+        self.assertTrue(row["require_chamber_quote"])
+        base = self.pc_shelf
+        clean, = shop.parse_exchange_shop_rows(base[:4] + base[5:])
+        self.assertEqual(clean["costs"], row["costs"])
+        self.assertFalse(clean["require_chamber_quote"])
+        for i, changes in (
+            (1, {"text": "12.3k/"}), (1, {"score": 0.2}), (1, {"box": [1015, 240, 81, 20]}),
+            (4, {"text": "0"}), (4, {"text": "/"}), (4, {"text": "k"}), (4, {"score": 0.9}),
+            (4, {"score": None}), (4, {"box": [895, 247, 9, 8]}), (4, {"box": [1124, 265, 9, 8]}),
+            (5, {"text": ""}), (6, {"score": 0.3}), (6, {"box": [1170, 241, 97, 23]}),
+        ):
+            with self.subTest(index=i, changes=changes):
+                entries = base[:i] + [dict(base[i], **changes)] + base[i + 1:]
+                self.assertEqual(shop.parse_exchange_shop_rows(entries)[0]["costs"], [])
+        for extra in (base[4], base[6], dict(base[1], box=[904, 240, 81, 20])):
+            self.assertEqual(shop.parse_exchange_shop_rows(base + [extra])[0]["costs"], [])
+        self.assertEqual(shop.parse_exchange_shop_rows(base, classify_medal=True)[0]["costs"], [])
+
+    def test_pc_clock_dot_requires_a_named_matching_modal_and_verified_delivery(self):
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        rule = shop.ShopBuyRule("进货采买书:周*1", "进货采买书", "weekly", max_buy=1)
+        good = offer(qty="1/5")
+        for popup, delivered, submits in (
+            (good, True, 1), (good, False, 1),
+            (offer(price="155", qty="1/5"), True, 0), (offer(count=2, qty="1/5"), True, 0),
+            (offer(item="广告投放券", qty="1/5"), True, 0), (offer(qty="15", price="160"), True, 0),
+            (good[:2] + good[3:], True, 0), (good[:3] + good[4:], True, 0),
+        ):
+            def ocr(_ctx, _image, tag, roi):
+                if roi == shop.SHOP_POPUP_ROI:
+                    return popup
+                if roi == shop.REWARD_POPUP_TITLE_ROI:
+                    return [{"text": "获得物品", "score": .99}] if delivered else []
+                if "AfterBuy" in tag:
+                    # A rounded wallet change by itself is not a receipt.
+                    return [dict(e, text="12.1k/150") if "/" in e["text"] else e for e in self.pc_shelf]
+                return self.pc_shelf
+
+            with (
+                self.subTest(popup=popup, delivered=delivered),
+                patch.object(shop, "safe_screencap", return_value=object()),
+                patch.object(shop, "sleep_with_stop", return_value=True),
+                patch.object(shop, "tap_point", return_value=True) as tap,
+                patch.object(shop, "ocr_roi", side_effect=ocr),
+                patch.object(shop, "dismiss_reward_popup_if_present", return_value=True),
+            ):
+                ok, bought, *_ = shop._run_exchange_shop(ctx, "PC", [rule], 1000, shop_kind="chamber")
+                self.assertEqual(sum("ConfirmR" in c.args[1] for c in tap.call_args_list), submits)
+                self.assertEqual(ok, bool(submits and delivered))
+                self.assertEqual(bought, ["进货采买书(weekly)x1"] if ok else [])
+
     def test_exchange_records_displayed_balances_without_retrying_or_inventing_a_debit(self):
         before = [
             {"text": "进货采买书×1", "box": [657, 374, 109, 20], "score": 0.952},

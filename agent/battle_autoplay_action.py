@@ -18,6 +18,10 @@ from agent.utils.network_guard import exit_on_network_restart
 from maa_resonance.logic.battle_autoplay import (
     BattleState,
     CardWeightConfig,
+    DISCARD_BUTTON_POINT,
+    DISCARD_CONFIRM_POINT,
+    has_discard_dialog_buttons,
+    is_discard_hand_dialog,
     native_auto_button_point,
     TACTICAL_CHOICE_POINT,
     battle_result,
@@ -39,6 +43,9 @@ from maa_resonance.logic.travel_pickup import is_travel_hud
 COST_OCR_ROI = [1020, 645, 250, 75]
 BATTLE_HEADER_ROI = [0, 0, 1280, 100]
 TACTICAL_NAMES_ROI = [230, 420, 660, 65]
+# Exclude the cross left of 取消 (x=293) and the persistent setting below
+# the buttons (y=570). Neither is part of the current discard decision.
+DISCARD_DIALOG_ROI = [312, 276, 740, 272]
 EXIT_MISS_STREAK_LIMIT = 5
 EXIT_MISS_SECONDS_NORMAL = 2.5
 EXIT_MISS_STREAK_NATIVE_AUTO = 7
@@ -260,11 +267,34 @@ class BattleAutoplayLoopAction(CustomAction):
         last_off_sample_at = 0.0
         choice_pending = False
         combat_seen = False
+        discard_deadline = 0.0
+        discard_confirmed = False
 
         for _ in range(max_steps):
             image = safe_screencap(context)
             if image is None:
                 return False
+
+            # Only our own successful discard opens this short-lived window.
+            # A blurred fight HUD may still look active while the modal slides in.
+            if discard_deadline:
+                if has_discard_dialog_buttons(image):
+                    if time.monotonic() >= discard_deadline:
+                        print("[AutoBattle] 弃牌弹窗未能核实或关闭，停止操作。", flush=True)
+                        return False
+                    if not discard_confirmed:
+                        entries = ocr_roi(context, image, f"{argv.node_name}DiscardPrompt",
+                                          DISCARD_DIALOG_ROI, include_score=True)
+                        if is_discard_hand_dialog(entries) and time.monotonic() < discard_deadline:
+                            if not _tap_point(context, f"{argv.node_name}DiscardConfirm", *DISCARD_CONFIRM_POINT):
+                                return False
+                            print("[AutoBattle] 确认本次弃牌抽一张，保留后续提示。", flush=True)
+                            discard_confirmed = True
+                    if not sleep_with_stop(context, .16):
+                        return False
+                    continue
+                if discard_confirmed or time.monotonic() >= discard_deadline:
+                    discard_deadline = 0.0
 
             evidence: list[str] = []
             is_active, definitely_ended = _check_fight_status(context, image, argv.node_name, evidence=evidence)
@@ -493,13 +523,16 @@ class BattleAutoplayLoopAction(CustomAction):
                 print(f"[AutoBattle] discard ({decision['reason']}) @ ({px}, {py})", flush=True)
                 if not _tap_point(context, argv.node_name, px, py):
                     return False
+                if (px, py) == DISCARD_BUTTON_POINT:
+                    discard_deadline = time.monotonic() + 2.5
+                    discard_confirmed = False
                 last_tried_index = None
                 last_signature = None
                 skipped_indices.clear()
                 stuck_cycles = 0
                 leader_cooldown = max(0, leader_cooldown - 1)
                 discard_cooldown = 8 if is_fast_rush else 12
-                if not sleep_with_stop(context, 0.10 if is_fast_rush else 0.30, step=0.05):
+                if not sleep_with_stop(context, 0.25 if is_fast_rush else 0.30, step=0.05):
                     return False
             else:
                 last_tried_index = None

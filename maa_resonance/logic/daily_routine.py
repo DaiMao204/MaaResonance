@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from maa_resonance.logic.consumption_ocr import trusted_entry
+from maa_resonance.logic.numeric_ocr import normalize_ratio
 
 # ---------------------------------------------------------------------------
 # 1280x720 ROIs and reference tap coordinates (verified on real screenshots)
@@ -30,9 +31,14 @@ DRAWER_SCROLL_UP_SWIPE: tuple[int, int, int, int] = (350, 400, 350, 650)
 DRAWER_MAIL_ICON_POINT: tuple[int, int] = (39, 512)
 
 MALL_TOP_BAR_ROI: tuple[int, int, int, int] = (220, 0, 860, 75)
+MALL_WIDE_BAR_ROI: tuple[int, int, int, int] = (220, 6, 1040, 58)
 MALL_TOP_BAR_SWIPE_LEFT: tuple[int, int, int, int] = (960, 38, 280, 38)
 ETERNAL_SUPPLY_HEADER_ROI: tuple[int, int, int, int] = (720, 90, 560, 160)
 ETERNAL_SUPPLY_GRID_ROI: tuple[int, int, int, int] = (220, 240, 1040, 330)
+ETERNAL_SUPPLY_STATUS_ROI: tuple[int, int, int, int] = (450, 291, 830, 274)
+# Day 1 occupies the top right. Days 2–4 and 5–7 use the two rows below.
+ETERNAL_SUPPLY_SLOTS = ((1223, 334), (530, 434), (878, 434), (1223, 434),
+                        (530, 531), (878, 531), (1223, 531))
 
 REWARD_POPUP_TITLE_ROI: tuple[int, int, int, int] = (480, 60, 340, 200)
 REWARD_POPUP_HINT_ROI: tuple[int, int, int, int] = (520, 645, 250, 65)
@@ -264,6 +270,17 @@ def has_reward_popup_entries(
     return False
 
 
+def reward_overlay_state(title: list[dict[str, Any]], hints: list[dict[str, Any]]) -> str | None:
+    """Only a complete receipt proves a reward. A clipped overlay still needs dismissal."""
+    labels = {_clean(e.get("text")) for e in title if trusted_entry(e)}
+    if "获得物品" in labels:
+        return "receipt"
+    hint = "".join(_clean(e.get("text")) for e in hints if trusted_entry(e))
+    if labels & {"获得物", "得物品"} or re.search(r"空白(?:区域|处|位置)?(?:退出|关闭)", hint):
+        return "overlay"
+    return None
+
+
 def is_mail_screen_entries(bottom_entries: list[dict[str, Any]]) -> bool:
     """Return True when the Mail screen bottom bar ('一键领取' / '删除已读') is visible."""
     return any(
@@ -316,8 +333,58 @@ def mail_attachment_state(entries: list[dict[str, Any]]) -> str:
 
 def is_dispatch_screen_entries(header_entries: list[dict[str, Any]]) -> bool:
     """Return True when the Dispatch (派遣委托) header is visible."""
-    texts = [_clean(e.get("text")) for e in header_entries if isinstance(e, dict)]
-    return any("派遣委托" in t or "当前委托队伍" in t for t in texts)
+    texts = [_clean(e.get("text")) for e in header_entries if trusted_entry(e)]
+    return (any("派遣委托" in t or "当前委托队伍" in t for t in texts)
+            and len(_dispatch_team_counts(header_entries)) <= 1)
+
+
+def _dispatch_team_counts(header_entries: list[dict[str, Any]]) -> set[tuple[int, int]]:
+    """The active count can exceed today's limit after a temporary third slot expires."""
+    counts = set()
+    for e in header_entries:
+        if not trusted_entry(e):
+            continue
+        match = re.fullmatch(r"(?:当前委托队伍[:：]?)?([0-3])/([1-3])", normalize_ratio(e.get("text")))
+        if match:
+            counts.add((int(match[1]), int(match[2])))
+    return counts
+
+
+def dispatch_team_count(header_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
+    counts = _dispatch_team_counts(header_entries)
+    return counts.pop() if len(counts) == 1 else None
+
+
+def dispatch_reassignment_state(
+    header: list[dict[str, Any]], buttons: list[dict[str, Any]], cards: list[dict[str, Any]], *, expected: int,
+) -> str:
+    """Evaluate one post-report list. Returning to the list alone is not evidence of departure."""
+    counts = _dispatch_team_counts(header)
+    # A timer can substitute for a missing counter, never for conflicting counts.
+    if len(counts) > 1:
+        return "unknown"
+    count = next(iter(counts), None)
+    labels = {_clean(e.get("text")) for e in buttons if trusted_entry(e)}
+    if count and count[0] == 0:
+        return "idle"
+    if count and count[0] < expected:
+        return "partial"
+    if "领取奖励" in labels or any(trusted_entry(e) and "已完成" in _clean(e.get("text")) for e in cards):
+        return "unclaimed"
+    timers = set()
+    for e in cards:
+        if not trusted_entry(e):
+            continue
+        time = _clean(e.get("text")).replace("：", ":")
+        if re.fullmatch(r"(?:剩余)?(?:\d{1,2}:)?[0-5]\d:[0-5]\d", time) and re.search("[1-9]", time):
+            center = _entry_center(e)
+            if center and all(abs(x - center[0]) > 60 for x in timers):
+                timers.add(center[0])
+    if "派遣" in labels:
+        return "unknown" if timers or "召回" in labels else "idle"
+    if len(timers) >= expected or (count and "召回" in labels):
+        return "active"
+    return "unknown"
 
 
 def is_dispatch_report_entries(report_entries: list[dict[str, Any]]) -> bool:
@@ -1213,6 +1280,48 @@ def find_mall_tab_entry(
     return None
 
 
+def find_supply_tab_entry(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Join split adjacent tab fragments without guessing the tab's position from its neighbours."""
+    parts = []
+    for entry in entries:
+        if not trusted_entry(entry):
+            continue
+        pt = _entry_center(entry)
+        if pt is None or not (230 <= pt[0] < 1260 and 10 <= pt[1] <= 65):
+            continue
+        text = _clean(entry.get("text")).strip("!！★").replace("無垠補給", "无垠补给")
+        if text == "无垠补给":
+            return entry
+        if text and text in "无垠补给":
+            parts.append((text, *pt))
+    for left, x, y in parts:
+        for right, x2, y2 in parts:
+            if left + right == "无垠补给" and 12 <= x2 - x <= 65 and abs(y2 - y) <= 10:
+                return {"text": "无垠补给", "center_x": (x + x2) // 2, "center_y": (y + y2) // 2}
+    return None
+
+
+def supply_tab_absent(entries: list[dict[str, Any]]) -> bool:
+    """Verify the two tabs normally separated by 无垠补给 are direct neighbours."""
+    anchors = {}
+    for entry in entries:
+        pt = _entry_center(entry)
+        if not pt or not (240 <= pt[0] <= 1040 and 12 <= pt[1] <= 63):
+            continue
+        text = _clean(entry.get("text")).strip("!！★☆")
+        if any(word in text for word in ("无垠", "無垠", "补给", "補給")):
+            return False
+        if text in ("特惠礼包", "限定服装", "外观车间") and trusted_entry(entry, min_score=0.8):
+            if text in anchors:
+                return False
+            anchors[text] = pt
+    if len(anchors) != 3:
+        return False
+    a, b, c = (anchors[name] for name in ("特惠礼包", "限定服装", "外观车间"))
+    return (120 <= b[0] - a[0] <= 170 and 120 <= c[0] - b[0] <= 170
+            and max(a[1], b[1], c[1]) - min(a[1], b[1], c[1]) <= 14)
+
+
 def has_mall_tab_red_dot(image: Any, tab_entry: dict[str, Any] | None) -> bool:
     """Return True when the red notification dot at top-right of a Mall tab is visible."""
     if not isinstance(tab_entry, dict):
@@ -1241,8 +1350,30 @@ def has_mall_tab_red_dot(image: Any, tab_entry: dict[str, Any] | None) -> bool:
 
 def is_eternal_supply_page_entries(entries: list[dict[str, Any]]) -> bool:
     """Return True when the '无垠补给礼包7日' daily claim screen is visible."""
-    texts = [_clean(e.get("text")).upper() for e in entries if isinstance(e, dict)]
+    texts = [_clean(e.get("text")).upper() for e in entries if trusted_entry(e)]
     return any("无垠补给" in t or "ETERNALSUPPLY" in t or "累计登录7日" in t for t in texts)
+
+
+def supply_slot(point: tuple[int, int]) -> int | None:
+    for day, (x, y) in enumerate(ETERNAL_SUPPLY_SLOTS, 1):
+        if abs(point[0] - x) <= 54 and abs(point[1] - y) <= 31:
+            return day
+    return None
+
+
+def supply_statuses(grid: list[dict[str, Any]]) -> dict[int, str]:
+    statuses: dict[int, str] = {}
+    for entry in grid:
+        if not trusted_entry(entry):
+            continue
+        text = _clean(entry.get("text"))
+        pt = _entry_center(entry)
+        if pt is None or text not in ("领取", "已领取", "未解锁"):
+            continue
+        day = supply_slot(pt)
+        if day is not None:
+            statuses[day] = text if statuses.get(day, text) == text else "冲突"
+    return statuses
 
 
 def find_eternal_supply_claim_point(
@@ -1250,27 +1381,23 @@ def find_eternal_supply_claim_point(
     grid_entries: list[dict[str, Any]],
 ) -> tuple[int, int] | None:
     """Locate an active orange '领取' button inside the 7-day Eternal Supply grid."""
+    slots = supply_statuses(grid_entries)
     for entry in grid_entries:
-        if not isinstance(entry, dict):
+        if not trusted_entry(entry):
             continue
         if _clean(entry.get("text")) != "领取":
             continue
         center = _entry_center(entry)
-        if center is None:
+        if center is None or slots.get(supply_slot(center)) != "领取":
             continue
         cx, cy = center
         # Strictly exclude the bottom-right purchase button area (y >= 585).
         if cy >= 565:
             continue
         patch = _slice_720(image, cx - 35, cy - 35, cx + 35, cy + 25)
-        if patch is not None:
-            if patch.size == 0:
-                continue
-            b = patch[:, :, 0].astype(np.float32)
-            g = patch[:, :, 1].astype(np.float32)
-            r = patch[:, :, 2].astype(np.float32)
-            orange_ratio = float(np.mean((r > 200) & (g > 110) & (g < 200) & (b < 70)))
-            if orange_ratio < 0.30:
-                continue
-        return cx, cy
+        if patch is None or patch.ndim != 3 or patch.shape[2] < 3 or patch.size == 0:
+            continue
+        b, g, r = patch[:, :, :3].astype(np.float32).transpose(2, 0, 1)
+        if np.mean((r > 200) & (g > 110) & (g < 200) & (b < 70)) >= 0.30:
+            return cx, cy
     return None

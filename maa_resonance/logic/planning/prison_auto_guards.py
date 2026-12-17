@@ -6,7 +6,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 
-from maa_resonance.logic.numeric_ocr import normalize_number, parse_fraction, parse_integer, unique_value
+from maa_resonance.logic.numeric_ocr import accepted_entries, normalize_number, parse_fraction, parse_integer, unique_value
 from maa_resonance.logic.planning.catalogs import load_prison_strategy_catalog
 from maa_resonance.logic.planning.ocr_amounts import entry_score, parse_quoted_pair
 from maa_resonance.logic.planning.prison_scanner import (
@@ -397,7 +397,9 @@ def confirm_zero_order_stock(frame: Any, probes: Sequence[tuple[int | None, floa
     """缺货按钮未读到数量时，仅核对 OCR 提出的单个 0，供规划使用。"""
     # 防弹背心的最窄高度裁剪曾将 0 读作 10。只接受比三个 0 都弱的这个冲突。
     zeros = sorted(score for value, score in probes if value == 0)
-    if (len(probes) != 4 or len(zeros) < 3 or not all(.40 <= score <= 1 for score in zeros) or zeros[-2] < .60
+    # 第四框也为 0 时，弱读数只作弃权，仍须有三框达标和下方独立字形证据。
+    if (len(probes) != 4 or len(zeros) < 3 or not all(0 < score <= 1 for score in zeros)
+            or zeros[-3] < .40 or zeros[-2] < .60
             or any(value != 0 and not (value == 10 and 0 < score < .40) for value, score in probes)):
         return False
     if not order_stock_digit_count_matches(frame, 0):
@@ -430,12 +432,12 @@ def parse_single_order_card(
 ) -> Optional[dict[str, Any]]:
     """从黑月「运输订单」单卡视图解析货物名、需求数量、现有库存与可交付状态。"""
     resolved_type = "weekly" if order_type == "weekly" else "daily"
-    merged_body = _merge_horizontal_adjacent(body_entries, max_gap_x=22, max_row_diff=14.0)
+    merged_body = _merge_horizontal_adjacent(accepted_entries(body_entries), max_gap_x=22, max_row_diff=14.0)
     known_names = _known_order_item_names(catalog)
 
     item_name = ""
     best_name_y = 10_000
-    demand_qty: Optional[int] = None
+    demands: list[int] = []
 
     for entry in merged_body:
         text = _clean_text(entry.get("text"))
@@ -466,29 +468,34 @@ def parse_single_order_card(
 
         # 需求数量单独位于数量框 (x=660..1030, y=215..325)
         if 660 <= cx <= 1030 and 215 <= cy <= 325 and "/" not in text:
-            cleaned_num = text.replace(",", "").replace("，", "")
-            if re.fullmatch(r"\d{1,5}", cleaned_num):
-                val = int(cleaned_num)
-                if 10 <= val <= 5000:
-                    demand_qty = val
+            val = parse_integer(text, max_digits=5)
+            if val is not None and 10 <= val <= 5000:
+                demands.append(val)
 
+    demand_qty = unique_value(demands)
     if not item_name or demand_qty is None:
         return None
 
-    merged_btn = _merge_horizontal_adjacent(btn_entries, max_gap_x=20, max_row_diff=14.0)
+    # PC 和 MuMu 都可能把低分的 T/C 或图标数字拼到“物资不足”，应在拼接前剔除。
+    merged_btn = _merge_horizontal_adjacent(
+        accepted_entries(btn_entries), max_gap_x=20, max_row_diff=14.0, separate_prices=True,
+    )
     btn_parts: list[str] = []
     stock_values: list[int] = []
     for entry in merged_btn:
         text = _clean_text(entry.get("text"))
         if not text:
             continue
-        btn_parts.append(text)
         center = _entry_center(entry)
         cx = center[0] if center else 750
         if 600 <= cx <= 885:
             stock = parse_order_stock(text, demand_qty)
             if stock is not None:
-                stock_values.append(stock)
+                # 单个弱读数不能证明库存，也不能拼进按钮名阻断独立的数字框核实。
+                if entry_score(entry) >= .90:
+                    stock_values.append(stock)
+                continue
+        btn_parts.append(text)
 
     stock_owned = unique_value(stock_values)
     btn_text = "".join(btn_parts)
@@ -496,7 +503,7 @@ def parse_single_order_card(
     return {
         "item_name": item_name,
         "quantity": int(demand_qty),
-        "stock_owned": stock_owned if stock_owned is not None else 0,
+        "stock_owned": stock_owned,
         "stock_known": stock_owned is not None,
         "deliverable": deliverable,
         "button_text": btn_text,

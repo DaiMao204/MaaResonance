@@ -14,6 +14,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHome001",
             "StateRecoveryTapBack001",
             "StateRecoveryCloseActivityPanel",
@@ -22,6 +23,7 @@
             "StateRecoveryCloseAnnouncement",
             "StateRecoveryCloseGenericPopup",
             "StateRecoveryConfirmNetworkPoorPopup",
+            "StateRecoveryConfirmHaggleExitPopup",
             "StateRecoveryConfirmPlainPopup",
             "StateRecoveryCloseRouteMapDetail",
             "StateRecoveryCloseBuySellReport",
@@ -61,6 +63,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHomeAfterRestart001",
             "StateRecoveryTapBackAfterRestart001",
             "StateRecoveryCloseActivityPanel",
@@ -69,6 +72,7 @@
             "StateRecoveryCloseAnnouncement",
             "StateRecoveryCloseGenericPopup",
             "StateRecoveryConfirmNetworkPoorPopup",
+            "StateRecoveryConfirmHaggleExitPopup",
             "StateRecoveryConfirmPlainPopup",
             "StateRecoveryCloseRouteMapDetail",
             "StateRecoveryCloseBuySellReport",
@@ -288,8 +292,8 @@
             "type": "Click",
             "param": {
                 "target": [
-                    1110,
-                    95
+                    40,
+                    360
                 ]
             }
         },
@@ -365,6 +369,19 @@
             "type": "Click"
         },
         "post_delay": 5000,
+        "next": "StateRecoveryObserveAfterStep001"
+    },
+    "StateRecoveryConfirmHaggleExitPopup": {
+        "recognition": {
+            "type": "Custom",
+            "param": {
+                "custom_recognition": "manual_two_city_business_haggle_exit_popup"
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_delay": 800,
         "next": "StateRecoveryObserveAfterStep001"
     },
     "StateRecoveryConfirmPlainPopup": {
@@ -918,6 +935,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHome002",
             "StateRecoveryTapBack002",
             "StateRecoveryCloseActivityPanel",
@@ -926,6 +944,7 @@
             "StateRecoveryCloseAnnouncement",
             "StateRecoveryCloseGenericPopup",
             "StateRecoveryConfirmNetworkPoorPopup",
+            "StateRecoveryConfirmHaggleExitPopup",
             "StateRecoveryConfirmPlainPopup",
             "StateRecoveryCloseRouteMapDetail",
             "StateRecoveryCloseBuySellReport",
@@ -964,6 +983,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHome003",
             "StateRecoveryTapBack003",
             "StateRecoveryCloseActivityPanel",
@@ -972,6 +992,7 @@
             "StateRecoveryCloseAnnouncement",
             "StateRecoveryCloseGenericPopup",
             "StateRecoveryConfirmNetworkPoorPopup",
+            "StateRecoveryConfirmHaggleExitPopup",
             "StateRecoveryConfirmPlainPopup",
             "StateRecoveryCloseRouteMapDetail",
             "StateRecoveryCloseBuySellReport",
@@ -1010,6 +1031,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHome004",
             "StateRecoveryTapBack004",
             "StateRecoveryCloseActivityPanel",
@@ -1018,6 +1040,7 @@
             "StateRecoveryCloseAnnouncement",
             "StateRecoveryCloseGenericPopup",
             "StateRecoveryConfirmNetworkPoorPopup",
+            "StateRecoveryConfirmHaggleExitPopup",
             "StateRecoveryConfirmPlainPopup",
             "StateRecoveryCloseRouteMapDetail",
             "StateRecoveryCloseBuySellReport",
@@ -1056,12 +1079,14 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryCloseActivityPanel",
             "StateRecoveryTapStartScreen",
             "StateRecoveryConfirmResourceDownload",
             "StateRecoveryCloseAnnouncement",
             "StateRecoveryCloseGenericPopup",
             "StateRecoveryConfirmNetworkPoorPopup",
+            "StateRecoveryConfirmHaggleExitPopup",
             "StateRecoveryConfirmPlainPopup",
             "StateRecoveryCloseRouteMapDetail",
             "StateRecoveryCloseBuySellReport",
@@ -1099,6 +1124,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHomeAfterRestart002",
             "StateRecoveryTapBackAfterRestart002",
             "StateRecoveryCloseActivityPanel",
@@ -1107,6 +1133,7 @@
             "StateRecoveryCloseAnnouncement",
             "StateRecoveryCloseGenericPopup",
             "StateRecoveryConfirmNetworkPoorPopup",
+            "StateRecoveryConfirmHaggleExitPopup",
             "StateRecoveryConfirmPlainPopup",
             "StateRecoveryCloseRouteMapDetail",
             "StateRecoveryCloseBuySellReport",
@@ -1145,6 +1172,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHomeAfterRestart003",
             "StateRecoveryTapBackAfterRestart003",
             "StateRecoveryCloseActivityPanel",
@@ -1153,6 +1181,7 @@
             "StateRecoveryCloseAnnouncement",
             "StateRecoveryCloseGenericPopup",
             "StateRecoveryConfirmNetworkPoorPopup",
+            "StateRecoveryConfirmHaggleExitPopup",
             "StateRecoveryConfirmPlainPopup",
             "StateRecoveryCloseRouteMapDetail",
             "StateRecoveryCloseBuySellReport",
@@ -1715,6 +1744,49 @@
             "ManualTwoCityBusinessRecoveryFailed",
             "LaunchGameFailed"
         ]
+    },
+    "StateRecoveryWaitLoading": {
+        "recognition": {
+            "type": "And",
+            "param": {
+                "all_of": [
+                    "StateRecoveryLoadingProgress",
+                    "StateRecoveryLoadingTip"
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "max_hit": 10,
+        "post_delay": 1000
+    },
+    "StateRecoveryLoadingProgress": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [1152, 615, 120, 70],
+                "expected": ["^\\s*(?:[0-9]{1,2}|100)\\s*[%％]\\s*$"]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        }
+    },
+    "StateRecoveryLoadingTip": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [120, 605, 1032, 80],
+                "expected": [
+                    "形态共振|列车暂时|列车可能短暂|请勿在车厢|禁止在车厢|形态污染|列车的形态场",
+                    "列车调度指令传输中|正在环境中生成|正在为列车|正在加载|波克士正在清灰|正在合理化波克士|食物摄入热量是否达标"
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        }
     },
     "StateRecoveryFightActive": {
         "recognition": "Custom",

@@ -57,6 +57,38 @@ def _real_maa_resource():
 
 
 class WakeUpLogicTest(unittest.TestCase):
+    def test_mumu_victory_needs_next_in_place_without_payment_or_confirm(self):
+        result = [dict(text=t, center_x=x, center_y=y, score=s) for t, x, y, s in (
+            ("作战胜利", 191, 451, .99), ("MVP", 119, 504, .96), ("作战数据", 1060, 664, 1),
+            ("一步", 1192, 663, .92))]
+        self.assertTrue(is_game_screen_entries(result[:-1]))
+        for text in ("一步", "下 一步"):
+            page = result[:-1] + [dict(result[-1], text=text)]
+            self.assertEqual(choose_wake_up_action(page), {"action": "battle_next", "point": (1178, 610)})
+        for changes in (dict(text="步"), dict(center_y=240), dict(score=.4)):
+            page = result[:-1] + [dict(result[-1], **changes)]
+            self.assertEqual(choose_wake_up_action(page, unknown_streak=4)["action"], "wait")
+        for page in (result[1:], result + [dict(text="确认")], result + [dict(text="消耗桦石")]):
+            self.assertNotEqual(choose_wake_up_action(page)["action"], "battle_next")
+
+    def test_mumu_exchange_prices_and_tax_are_not_loading_progress(self):
+        for texts in (["交易所", "我要卖", "95%", "103%", "5.0%"], ["交易品", "税率", "5.0%"],
+                      ["5.0%", "95%"], ["列车电力", "89%"], ["104%"]):
+            page = [{"text": text, "box": [980, 530, 86, 33]} for text in texts]
+            self.assertFalse(is_loading_screen(page))
+            self.assertEqual(choose_wake_up_action(page, has_top_home=True)["action"], "nav_home")
+        self.assertTrue(is_game_screen_entries([{"text": "交易所"}]))
+        self.assertFalse(is_loading_screen([{"text": "95%", "box": [740, 334, 70, 22]}]))
+        self.assertTrue(is_loading_screen([{"text": "89％", "box": [540, 656, 70, 22]}]))
+        self.assertEqual(choose_wake_up_action([{"text": "正在加载"}, {"text": "交易所"}],
+                                              has_top_home=True)["action"], "wait")
+        promo = [{"text": "前往活动", "box": [877, 597, 144, 38]}]
+        self.assertEqual(choose_wake_up_action(promo), {"action": "dismiss_popup", "point": (40, 360)})
+        self.assertEqual(choose_wake_up_action(promo + [{"text": "购买"}])["action"], "stop_promotion")
+        for score in (.18, None, True):
+            noisy = [dict(promo[0], score=score), {"text": "交易所"}, {"text": "5.0%"}]
+            self.assertEqual(choose_wake_up_action(noisy, has_top_home=True)["action"], "nav_home")
+
     def test_download_news_title_loading_and_auth_blockers(self) -> None:
         self.assertAlmostEqual(
             parse_resource_download_mb([{"text": "需要下载资源包（共26.44MB）"}]),
@@ -271,7 +303,7 @@ class WakeUpLogicTest(unittest.TestCase):
                 # First two loop checks (L0, L1) see check-in popup; L2 + LVerify2 see lobby.
                 return lobby_calls["count"] >= 3
 
-            def fake_ocr(_ctx, _img, name: str, _roi):
+            def fake_ocr(_ctx, _img, name: str, _roi, **_kw):
                 if lobby_calls["count"] >= 3:
                     return []
                 return [{"text": "每日签到奖励"}, {"text": "触碰空白区域退出"}]

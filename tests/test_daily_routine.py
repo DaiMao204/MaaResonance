@@ -199,7 +199,7 @@ class DailyRoutineLogicTest(unittest.TestCase):
                     title_reads += 1
                     if reward and title_reads == 2:
                         result = [{"text": "获得物品", "box": [592, 93, 168, 48]}]
-                return SimpleNamespace(all_results=result)
+                return SimpleNamespace(all_results=[dict(e, score=.99) for e in result])
 
             def tap(_ctx, name, pt):
                 if "RailMail" not in name:
@@ -227,7 +227,8 @@ class DailyRoutineLogicTest(unittest.TestCase):
         self.assertEqual(replay(drawer, rows), (True, []))
         self.assertEqual(replay(drawer, rows, button_visible=False), (True, []))
         self.assertEqual(replay(notified, rows, reward=True), (True, clicked))
-        self.assertEqual(replay(drawer, pending, reward=True), (True, clicked))
+        self.assertEqual(replay(drawer, pending, after=rows, reward=True), (True, clicked))
+        self.assertEqual(replay(drawer, pending, reward=True), (False, clicked))
         self.assertEqual(replay(drawer, pending, button_visible=False), (False, []))
         self.assertEqual(replay(drawer, pending), (False, clicked))
         self.assertEqual(replay(drawer, pending, after=rows), (True, clicked))
@@ -591,7 +592,8 @@ class DailyRoutineLogicTest(unittest.TestCase):
         ctx = SimpleNamespace(
             tasker=SimpleNamespace(
                 stopping=False,
-                controller=SimpleNamespace(info={"type": "win32", "mouse_method": 256}),
+                controller=SimpleNamespace(info={"type": "win32", "mouse_method": 256},
+                                           cached_image=np.full((720, 1280, 3), 80, np.uint8)),
             ),
             run_action=fake_run_action,
         )
@@ -1043,9 +1045,12 @@ class DailyRoutineLogicTest(unittest.TestCase):
                 if np.array_equal(image, blank_img):
                     return []
                 if "InitHeader" in name or "Header" in name:
-                    return [{"text": "派遣委托", "box": [90, 25, 140, 32]}]
+                    return [{"text": "派遣委托", "box": [440, 12, 114, 33]},
+                            {"text": "当前委托队伍1/3", "box": [399, 45, 202, 24]}]
                 if "ClaimBtn0" in name:
                     return [{"text": "领取奖励", "box": [950, 610, 120, 36]}]
+                if "VerifyButtons" in name:
+                    return [{"text": "召回", "box": [1029, 619, 80, 29]}]
                 return []
 
             ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
