@@ -1234,7 +1234,7 @@
         "ManualTwoCityAutoDrink": {
             "type": "switch",
             "label": "自动喝酒",
-            "description": "开启后，跑商途中在交易所检测到疲劳值高于 300 时，会进入疲劳页并喝完本轮可用次数。",
+            "description": "疲劳值高于 300 时，尝试喝标有「本次免费」的银枝气泡水。免材料次数不代表免费，出现价格、需要材料或无法确认免费时停止喝酒，继续跑商。",
             "default_case": "No",
             "cases": [
                 {

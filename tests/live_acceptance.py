@@ -120,7 +120,7 @@ def evaluate(task: str, success: bool, nodes: list[str], log: str) -> tuple[str,
             return "partial", "补给购买状态不明，未确认领取"
         if re.search("未找到|无法确认|未核实|未识别|未能|未完成|未定位|未确认|未进入|未读清", log):
             return "partial", "有子项未核实"
-        if re.search(r"邮箱已确认「获得物品」回执|已领取\s*[1-9]\d*\s*次奖励|已核实本次领取\s*[1-9]\d*\s*项", log):
+        if re.search(r"邮箱已确认「获得物品」回执|已核实领取\s*[1-9]\d*\s*次奖励|已核实本次领取\s*[1-9]\d*\s*项", log):
             return "confirmed", "有领取证据，其他子项需分别核实"
         if re.search("均已领取|已复核四封可见邮件均显示已领取|无可领取|检查完毕|检查完成|已签", log):
             return "checked", "已检查相关页面，未据此推断新增奖励"

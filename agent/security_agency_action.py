@@ -1242,23 +1242,14 @@ class SecurityAgencyBountyStepAction(CustomAction):
                 return False
             city_img = _select_city_in_list(context, argv.node_name, target["city"], cur_img)
             if city_img is None:
-                if context.tasker.stopping or retry_target is not None:
-                    return False
-                print(f"[SecurityBounty] 未能在左侧列表定位城市「{target['city']}」，跳过该条。", flush=True)
-                state["attempted"].add(row_key)
-                continue
+                print(f"[SecurityBounty] 未确认已切换到「{target['city']}」，停止本次悬赏。", flush=True)
+                return False
 
             slots = parse_bounty_slots(_ocr_roi(context, city_img, f"{argv.node_name}TargetSlots", SECURITY_BOUNTY_SLOTS_ROI))
             slot = _target_bounty_slot(slots, target, state, recovering=retry_target is not None)
-            if slot is None and (retry_target is not None or namesakes or any(
-                _normalize_slot_title(s["title"]) == target_key[1] for s in slots
-            )):
-                print("[SecurityBounty] 无法核对原悬赏所在行，停止出击。", flush=True)
-                return False
             if slot is None:
-                print(f"[SecurityBounty] {target['city']} 右侧已无「{target['title']}」，跳过。", flush=True)
-                state["attempted"].add(row_key)
-                continue
+                print(f"[SecurityBounty] 未核实{target['city']}的悬赏「{target['title']}」所在行，停止出击。", flush=True)
+                return False
 
             if not _tap_point(context, f"{argv.node_name}TapTargetSlot", slot["tap_point"]):
                 return False
@@ -1284,14 +1275,17 @@ class SecurityAgencyBountyStepAction(CustomAction):
                 current_level = parse_bounty_enemy_level(
                     _ocr_roi(context, ready_img, f"{argv.node_name}TargetLevel", SECURITY_BOUNTY_ENEMY_LEVEL_ROI)
                 )
+                if current_level is None:
+                    print("[SecurityBounty] 出击前未能读取敌方等级，停止本次悬赏。", flush=True)
+                    return False
                 if (retry_target is not None or namesakes) and (
-                    not current_level or current_level != target.get("enemy_level")
+                    current_level != target.get("enemy_level")
                     or (level_cap > 0 and current_level > level_cap)
                 ):
                     print("[SecurityBounty] 未核实原悬赏等级，停止出击。", flush=True)
                     return False
-                if current_level is None or (level_cap > 0 and current_level > level_cap):
-                    print(f"[SecurityBounty] 出击前无法确认敌方等级符合上限 {level_cap}，跳过该条。", flush=True)
+                if level_cap > 0 and current_level > level_cap:
+                    print(f"[SecurityBounty] 敌方等级 {current_level} 超过上限 {level_cap}，跳过该条。", flush=True)
                     state["attempted"].add(row_key)
                     continue
             fight_box = find_start_combat_box(

@@ -233,7 +233,7 @@ class DailyRoutineLogicTest(unittest.TestCase):
         self.assertEqual(replay(drawer, pending), (False, clicked))
         self.assertEqual(replay(drawer, pending, after=rows), (True, clicked))
         self.assertEqual(replay(drawer, rows[2:], reward=True), (True, clicked))
-        self.assertEqual(replay(drawer, []), (True, clicked))
+        self.assertEqual(replay(drawer, []), (False, clicked))
         self.assertEqual(replay(drawer, [], button_visible=False), (False, []))
 
     def test_dispatch_parsers_never_hit_instant_complete_or_recall(self) -> None:

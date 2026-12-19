@@ -1444,6 +1444,13 @@ def _scan_and_maybe_collect_trash(
 ) -> dict[str, Any]:
     """打开海岛垃圾产出总览读取等级与暂存容量；仅在 collect_trash=True 时安全点击右侧「一键收取」。"""
     if not tap_point(context, f"{prefix}TapBroom", ISLAND_BROOM_BTN_POINT):
+        if collect_trash:
+            detail = "未能点击扫帚打开海岛垃圾产出总览。"
+            state.skipped.append(IslandActionOutcome(
+                stage="collect_trash", action_type="collect_trash", target="海岛垃圾产出总览",
+                status="failed", detail=detail,
+            ))
+            _record_diag(diag, "collect_trash", "broom_failed", detail, level="WARNING")
         return {}
     img, ok, aborted = poll_screen(
         context,
@@ -1597,6 +1604,13 @@ def _scan_and_maybe_collect_trash(
             data={"stored_before": stored_before, "stored_after": stored_after if confirmed else None,
                   "collected": delta, "notice": notice},
         )
+    else:
+        detail = "未能点击海岛垃圾站「一键收取」。"
+        state.skipped.append(IslandActionOutcome(
+            stage="collect_trash", action_type="collect_trash", target="海岛垃圾站一键收取",
+            status="failed", detail=detail,
+        ))
+        _record_diag(diag, "collect_trash", "tap_failed", detail, level="WARNING")
     _ensure_on_island_main(context, f"{prefix}TrashDoneBack")
     return trash_info
 

@@ -1,5 +1,6 @@
 """Exercise the buy/sell and fatigue actions with synthetic Maa OCR and input receipts."""
 from contextlib import ExitStack
+from itertools import count
 import re
 from types import SimpleNamespace
 import unittest
@@ -411,7 +412,8 @@ class TradeRecoveryGuardsTest(unittest.TestCase):
             if roi == trade.FATIGUE_MEDICINE_POPUP_ROI:
                 if not clicks:
                     return [("提神棒棒糖", 638, 315)]
-                return ([("当前疲劳值", 655, 209), ("持有数量3", 654, 251), ("补充", 1000, 585)]
+                return ([("当前疲劳值", 655, 209), ("持有数量3", 654, 251), ("补充", 1000, 585),
+                         ("提神棒棒糖", 640, 286)]
                         + ([(str(selected), 650, 479)] if clicks > 1 else [(s, 650, 479) for s in initial]))
             if roi in trade.FATIGUE_MEDICINE_COUNT_ROIS["提神棒棒糖"]:
                 return [("3", 710, 267)]
@@ -449,6 +451,120 @@ class TradeRecoveryGuardsTest(unittest.TestCase):
         selected = 3
         self.assertNotIn((1000, 585), self.run_recovery(controller(rows)))
         self.debit.assert_not_called()
+
+    def test_wrong_medicine_or_insufficient_budget_never_confirms(self):
+        def rows(roi, clicks):
+            if roi == trade.FATIGUE_MEDICINE_POPUP_ROI:
+                if not clicks:
+                    return [("提神棒棒糖", 638, 315)]
+                label = changed if changed and clicks > 1 else description
+                return [("当前疲劳值", 655, 209), (f"持有数量{inventory}", 654, 251), ("补充", 1000, 585),
+                        (str(clicks), 650, 479), (label, 640, 286)] + extra
+            if roi in trade.FATIGUE_MEDICINE_COUNT_ROIS["提神棒棒糖"]:
+                return [(card, 710, 267)] if card else []
+            if roi in trade.FATIGUE_MEDICINE_COUNT_ROIS["提神口香糖"]:
+                return [("1", 948, 292)]
+            return [("845/920", 1010, 32)] if clicks >= 2 else []
+
+        correct = "提神棒棒糖，消除60点疲劳值"
+        wrong = "提神口香糖，消除100点疲劳值"
+        for description, extra, changed in (
+            (wrong, [], ""), ("仙人掌提神跳糖，消除900点疲劳值", [], ""),
+            ("提神棒棒糖，消除100点疲劳值", [], ""), ("", [], ""),
+            (correct, [("805", 782, 382)], ""), (correct, [(wrong, 550, 292)], ""),
+            (correct, [], wrong),
+        ):
+            with self.subTest(description=description, extra=extra, changed=changed):
+                card, inventory = "3", 3
+                self.prepare_recovery(lollipop_use_limit=2, huashi_use_limit=0,
+                                      strength_recovery_required=100 if changed else 60)
+                clicks = self.run_recovery(controller(rows, weak=[wrong] if extra else []))
+                self.assertNotIn((1000, 585), clicks)
+                self.assertEqual(self.state["terminal_status"], trade.MANUAL_TWO_CITY_TERMINAL_FAILED)
+                self.debit.assert_not_called()
+
+        description, changed, extra, inventory = correct, "", [], 1
+        for card in ("", "2"):
+            for gum in (0, 1):
+                with self.subTest(card=card, gum=gum):
+                    self.prepare_recovery(lollipop_use_limit=2, huashi_use_limit=0, gum_use_limit=gum)
+                    ctx = controller(rows)
+                    self.assertTrue(trade.ManualTwoCityBusinessRecoverStrengthOnceAction().run(ctx, None))
+                    clicks = [call.args for call in ctx.tasker.controller.post_click.call_args_list]
+                    self.assertEqual((1000, 585) in clicks, bool(gum))
+                    self.assertEqual(self.debit.call_count, gum)
+                    if not gum:
+                        self.assertEqual(self.state["strength_recovery_stop_reason"], "actual_budget_insufficient")
+
+    def test_huashi_missing_or_failed_entry_is_not_exhaustion_after_reentry(self):
+        for failed in (None, 1):
+            def rows(roi, _clicks):
+                if roi == trade.FATIGUE_HUASHI_ROI:
+                    return [("桦石", 900, 613)] if failed else []
+                return [("每日限购8/8", 900, 410)]
+            self.prepare_recovery(huashi_use_limit=1)
+            ctx = controller(rows, fail_at=failed)
+            self.assertTrue(trade.ManualTwoCityBusinessRecoverStrengthOnceAction().run(ctx, None))
+            self.assertTrue(trade.ManualTwoCityBusinessStrengthRecoveryResumeAction().run(ctx, None))
+            self.assertTrue(trade.ManualTwoCityBusinessShouldRecoverStrengthAction().run(ctx, None))
+            self.assertTrue(trade.ManualTwoCityBusinessStopIfFatigueExhaustedAction().run(ctx, None))
+            self.assertFalse(trade.ManualTwoCityBusinessDoneAction().run(ctx, None))
+            self.assertEqual(self.state["terminal_status"], trade.MANUAL_TWO_CITY_TERMINAL_FAILED)
+            self.debit.assert_not_called()
+
+    def drink_steps(self, screens, weak=()):
+        self.state.update(trade_phase="buy", drink_info_observed={"remaining": 6, "total": 6},
+                          drink_used_count=0, drink_unavailable=False, auto_drink=True)
+
+        def rows(roi, clicks):
+            page = screens[min(clicks, len(screens) - 1)]
+            if not roi:
+                return page
+            x, y, w, h = roi
+            return [row for row in page if x <= row[1] <= x+w and y <= row[2] <= y+h]
+
+        ctx = controller(rows, weak=weak)
+        with patch.object(trade.time, "monotonic", side_effect=count()):
+            trade.ManualTwoCityBusinessDrinkUntilCostAction().run(ctx, None)
+        return [c.args for c in ctx.tasker.controller.post_click.call_args_list]
+
+    def test_drink_free_selection_rejects_cost_unknown_stale_and_repeated_popups(self):
+        free = [("银枝气泡水", 840, 419), ("本次免费！", 1068, 422)]
+        for prompt, label in (("是否消耗银枝", "确认"), ("是否花费10银枝？", "确认"),
+                              ("是否消耗100桦石购买？", "确认"), ("未知提示", "确认"),
+                              ("本次免费", "不确定")):
+            dialog = [(prompt, 645, 313), ("取消", 320, 503), (label, 982, 506)]
+            self.assertEqual(self.drink_steps([free, dialog]), [(1068, 422), (320, 503)])
+            self.assertEqual(self.state["drink_used_count"], 0)
+        positive = [("本次免费", 645, 313), ("取消", 320, 503), ("确认", 982, 506)]
+        self.assertEqual(self.drink_steps([free, positive]), [(1068, 422), (982, 506)])
+        self.assertEqual(self.state["drink_used_count"], 0)
+        self.assertEqual(self.drink_steps([positive]), [(320, 503)])
+        self.assertEqual(self.drink_steps([free], weak=["本次免费！"]), [])
+        self.assertEqual(self.drink_steps([free + [("500", 1050, 420)]]), [])
+
+    def test_drink_real_free_to_paid_transition_preserves_buff_warning_and_skip(self):
+        # MuMu had 6 material-free servings but the action changed to a price
+        # after two cups. A buff replacement warning is distinct from payment.
+        free = [("银枝气泡水", 840, 419), ("本次免费！", 1068, 422)]
+        skip = [("SKIP", 1210, 45)]
+        repeat = [("取消", 349, 504), ("还没有到失效时间，还要再喝一杯吗？", 640, 200),
+                  ("当前生效：亚莉奈的心意", 610, 291), ("再喝一杯", 997, 501)]
+        screens = [
+            [("FATIGUE", 156, 70), ("前往休息区", 1112, 343), ("桦石", 850, 425), ("银枝", 850, 246)],
+            [("休息区", 990, 176), ("喝一杯", 1162, 325)], free, skip,
+            [("交易所抬价成功率+10%（剩余30分钟）", 640, 330), ("亚莉奈的心意", 620, 390)],
+            free, repeat, skip, [("疲劳值已消除50点", 609, 390)],
+            [("银枝气泡水", 840, 419), ("500", 1078, 422)],
+        ]
+        self.assertEqual(self.drink_steps(screens), [
+            (1112, 343), (1162, 325), (1068, 422), (1210, 45), (640, 500),
+            (1068, 422), (997, 501), (1210, 45), (640, 500),
+        ])
+        self.assertEqual(self.state["drink_used_count"], 2)
+        self.assertTrue(self.state["drink_unavailable"])
+        self.assertEqual(self.drink_steps([free, repeat]), [(1068, 422), (997, 501)])
+        self.assertEqual(self.state["drink_used_count"], 0)
 
     def test_sell_precheck_uses_remaining_legs_for_both_origins_cleanup_and_resume(self):
         legs = [{"buy_city": "武林源", "sell_city": "岚心城", "tired": 81},

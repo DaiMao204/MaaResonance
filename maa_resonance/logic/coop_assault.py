@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from maa_resonance.logic.numeric_ocr import parse_fraction, unique_value
+from maa_resonance.logic.numeric_ocr import parse_fraction, trusted_entry, unique_value
 
 COOP_HOME_ENTER_ROI: tuple[int, int, int, int] = (740, 540, 480, 110)
 COOP_HOME_ENTER_FALLBACK: tuple[int, int] = (975, 595)
@@ -27,11 +27,7 @@ COOP_BOSS_SLOT_FALLBACKS: dict[str, tuple[int, int]] = {
     "center": (640, 350),
     "right": (1045, 260),
 }
-COOP_REWARD_TAB_FALLBACKS: tuple[tuple[str, tuple[int, int]], ...] = (
-    ("boss1", (403, 641)),
-    ("boss2", (639, 641)),
-    ("boss3", (874, 641)),
-)
+COOP_REWARD_TAB_CENTERS_X = (403, 639, 874)
 
 _DIGIT_CONFUSIONS = str.maketrans({
     "O": "0",
@@ -332,10 +328,10 @@ def is_coop_reward_screen_entries(entries: list[dict[str, Any]]) -> bool:
 
 
 def parse_coop_reward_tabs(tab_entries: list[dict[str, Any]]) -> list[tuple[str, tuple[int, int]]]:
-    """Extract bottom boss tabs ``[(label, tap_point), ...]`` sorted left-to-right."""
-    tabs: list[tuple[int, str, tuple[int, int]]] = []
+    """Require a label in each boss column; missing tabs need a fresh frame."""
+    tabs: dict[int, tuple[str, tuple[int, int]]] = {}
     for entry in tab_entries:
-        if not isinstance(entry, dict):
+        if not trusted_entry(entry, min_score=.7):
             continue
         cleaned = _clean(entry.get("text"))
         if len(cleaned) < 2 or "血量" in cleaned or "%" in cleaned:
@@ -343,19 +339,30 @@ def parse_coop_reward_tabs(tab_entries: list[dict[str, Any]]) -> list[tuple[str,
         if not re.search(r"[\u4e00-\u9fff]", cleaned):
             continue
         center = _entry_center(entry)
-        if center is not None and center[1] <= 665:
-            tabs.append((center[0], cleaned, center))
-    if not tabs:
-        return list(COOP_REWARD_TAB_FALLBACKS)
-    tabs.sort(key=lambda item: item[0])
-    return [(label, pt) for _, label, pt in tabs]
+        if center is not None and 610 <= center[1] <= 665:
+            for x in COOP_REWARD_TAB_CENTERS_X:
+                if abs(center[0] - x) <= 85:
+                    tabs[x] = (cleaned, center)
+                    break
+    if len(tabs) != len(COOP_REWARD_TAB_CENTERS_X):
+        return []
+    return [tabs[x] for x in COOP_REWARD_TAB_CENTERS_X]
+
+
+def coop_reward_status_visible(entries: list[dict[str, Any]]) -> bool:
+    """A report title or decoration alone does not establish reward status."""
+    return any(
+        trusted_entry(e, min_score=.7)
+        and _clean(e.get("text")).upper() in {"已领取", "暂未达成", "未达成", "未解锁", "未开放", "CLAIMD", "CLAIMED"}
+        for e in entries
+    )
 
 
 def find_coop_reward_claim_point(claim_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
     """Find an unclaimed '领取奖励' / 'CLAIM' button; strictly excludes '已领取' / 'CLAIMD'."""
     fallback_claim: tuple[int, int] | None = None
     for entry in claim_entries:
-        if not isinstance(entry, dict):
+        if not trusted_entry(entry, min_score=.7):
             continue
         cleaned = _clean(entry.get("text")).upper()
         if not cleaned:
@@ -365,7 +372,7 @@ def find_coop_reward_claim_point(claim_entries: list[dict[str, Any]]) -> tuple[i
         center = _entry_center(entry)
         if center is None:
             continue
-        if "领取奖励" in cleaned:
+        if cleaned == "领取奖励":
             return center
         if cleaned == "CLAIM" and fallback_claim is None:
             fallback_claim = center

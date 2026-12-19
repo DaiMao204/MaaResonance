@@ -441,6 +441,7 @@
         "action": "Custom",
         "custom_action": "guarded_click",
         "custom_action_param": {
+            "settlement_guard": true,
             "target": [1088, 455, 1, 1]
         },
         "post_delay": 700,
@@ -496,6 +497,7 @@
         ]
     },
     "AutoBattlePostStorySkip": {
+        "max_hit": 3,
         "recognition": "OCR",
         "expected": [
             "跳过",
@@ -535,6 +537,7 @@
         "action": "Custom",
         "custom_action": "guarded_click",
         "custom_action_param": {
+            "settlement_guard": true,
             "target": [
                 640,
                 660,
@@ -559,6 +562,9 @@
         ],
         "action": "Custom",
         "custom_action": "guarded_click",
+        "custom_action_param": {
+            "settlement_guard": true
+        },
         "post_delay": 1200,
         "next": [
             "AutoBattleSettlementAfterNext"
@@ -577,12 +583,16 @@
         ],
         "action": "Custom",
         "custom_action": "guarded_click",
+        "custom_action_param": {
+            "settlement_guard": true
+        },
         "post_delay": 1200,
         "next": [
             "AutoBattleSettlementAfterNext"
         ]
     },
     "AutoBattleSettleBannerWait01": {
+        "max_hit": 15,
         "recognition": "OCR",
         "expected": [
             "作战胜利",

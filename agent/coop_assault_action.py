@@ -25,6 +25,7 @@ from maa_resonance.logic.coop_assault import (
     COOP_REWARD_TABS_ROI,
     choose_coop_boss_slot,
     choose_coop_difficulty_point,
+    coop_reward_status_visible,
     detect_unlocked_coop_difficulties,
     find_coop_home_enter_point,
     find_coop_prepare_enter_point,
@@ -353,18 +354,36 @@ class CoopAssaultClaimAndFinishAction(CustomAction):
     """Claim available Assault Report (攻坚战果) rewards across all boss tabs, then return to lobby."""
 
     def _claim_current_reward_tab(self, context: Context, prefix: str) -> bool:
+        submitted_rows: list[int] = []
+
+        def read_reward(img, idx):
+            header = ocr_roi(context, img, f"{prefix}Check{idx}", [300, 20, 960, 480])
+            if not is_coop_reward_screen_entries(header):
+                return None
+            entries = ocr_roi(context, img, f"{prefix}Claim{idx}", COOP_REWARD_CLAIM_ROI)
+            point = find_coop_reward_claim_point(entries)
+            if point and any(abs(point[1] - y) < 40 for y in submitted_rows):
+                return None  # Wait for the submitted row to change without repeating the tap.
+            if point or coop_reward_status_visible(entries):
+                return (point,)
+            return None
+
         for step in range(5):
-            img = safe_screencap(context)
-            if img is None:
+            _, status, aborted = poll_screen(
+                context, read_reward, initial_delay=0, interval=.4, max_checks=3,
+                screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+            )
+            if aborted or not status:
+                print("[CoopAssault] 未能核实当前页的奖励状态，停止领取。", flush=True)
                 return False
-            claim_entries = ocr_roi(context, img, f"{prefix}Claim{step}", COOP_REWARD_CLAIM_ROI)
-            claim_pt = find_coop_reward_claim_point(claim_entries)
+            claim_pt, = status
             if claim_pt is None:
-                return is_coop_reward_screen_entries(ocr_roi(context, img, f"{prefix}Check", [300, 20, 960, 480]))
+                return True
             if step == 4:
                 return False
             if not tap_point(context, f"{prefix}TapClaim{step}", claim_pt):
                 return False
+            submitted_rows.append(claim_pt[1])
             if not sleep_with_stop(context, 0.85):
                 return False
             if not dismiss_reward_popup_if_present(
@@ -397,21 +416,24 @@ class CoopAssaultClaimAndFinishAction(CustomAction):
             if not tap_point(context, f"{prefix}OpenRewards", btn_pt):
                 return CustomAction.RunResult(success=False)
 
-            img, matched_rewards, aborted = poll_screen(
+            def read_tabs(frame, idx):
+                header = ocr_roi(context, frame, f"{prefix}Check{idx}", [300, 20, 960, 480])
+                if not is_coop_reward_screen_entries(header):
+                    return None
+                return parse_coop_reward_tabs(ocr_roi(context, frame, f"{prefix}Tabs{idx}", COOP_REWARD_TABS_ROI))
+
+            _, tabs, aborted = poll_screen(
                 context,
-                lambda frame, idx: is_coop_reward_screen_entries(
-                    ocr_roi(context, frame, f"{prefix}Check{idx}", [300, 20, 960, 480])
-                ),
+                read_tabs,
                 initial_delay=1.0,
                 interval=0.5,
                 max_checks=4,
                 screencap_fn=safe_screencap,
                 sleep_fn=sleep_with_stop,
             )
-            if aborted or not matched_rewards:
+            if aborted or not tabs:
+                print("[CoopAssault] 未完整识别攻坚战果的三个页签，停止检查。", flush=True)
                 return CustomAction.RunResult(success=False)
-            tab_entries = ocr_roi(context, img, f"{prefix}Tabs", COOP_REWARD_TABS_ROI)
-            tabs = parse_coop_reward_tabs(tab_entries)
             for idx, (label, tab_pt) in enumerate(tabs):
                 if not tap_point(context, f"{prefix}Tab{idx}_{label}", tab_pt):
                     return CustomAction.RunResult(success=False)

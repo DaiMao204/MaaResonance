@@ -1440,6 +1440,7 @@ class AutoShopRunAction(CustomAction):
 
         force_run = str(params.get("schedule_mode") or "smart").strip().lower() == "force"
         hq_enabled = bool(params.get("hq_enabled", True))
+        rule_errors: dict[str, list[str]] = {}
         gold_rules = resolve_shop_buy_rules(
             params,
             pick_prefix="hq_gold_pick_",
@@ -1448,6 +1449,7 @@ class AutoShopRunAction(CustomAction):
             ui_configured_key="hq_gold_ui_configured",
             default_items=DEFAULT_HQ_GOLD_ITEMS,
             default_currency="gold",
+            errors=rule_errors.setdefault("黑月总部铁盟币", []) if hq_enabled else None,
         )
         hq_gold_reserve = parse_reserve_amount(params.get("hq_gold_reserve"), DEFAULT_HQ_GOLD_RESERVE)
         hq_ticket_enabled = bool(params.get("hq_ticket_enabled", False))
@@ -1460,6 +1462,7 @@ class AutoShopRunAction(CustomAction):
                 ui_configured_key="hq_ticket_ui_configured",
                 default_items=DEFAULT_HQ_TICKET_ITEMS,
                 default_currency="ticket",
+                errors=rule_errors.setdefault("黑月总部采购券", []) if hq_enabled else None,
             )
             if hq_ticket_enabled
             else []
@@ -1474,6 +1477,7 @@ class AutoShopRunAction(CustomAction):
             legacy_key="fuming_items",
             ui_configured_key="fuming_ui_configured",
             default_items=DEFAULT_FUMING_ITEMS,
+            errors=rule_errors.setdefault("赴命商店", []) if fuming_enabled else None,
         )
         fuming_purple_reserve = parse_reserve_amount(
             params.get("fuming_purple_reserve"), DEFAULT_FUMING_PURPLE_RESERVE
@@ -1488,12 +1492,20 @@ class AutoShopRunAction(CustomAction):
             legacy_key="chamber_items",
             ui_configured_key="chamber_ui_configured",
             default_items=DEFAULT_CHAMBER_ITEMS,
+            errors=rule_errors.setdefault("商会里程", []) if chamber_enabled else None,
         )
         chamber_reserve = parse_reserve_amount(params.get("chamber_reserve"), DEFAULT_CHAMBER_RESERVE)
 
         if not (hq_enabled or fuming_enabled or chamber_enabled):
             print("[AutoShop] 三个自动商店子开关均已关闭，跳过。", flush=True)
             return CustomAction.RunResult(success=True)
+
+        if any(rule_errors.values()):
+            for shop, errors in rule_errors.items():
+                for error in errors:
+                    print(f"[AutoShop] {shop}清单{error}。", flush=True)
+            print("[AutoShop] 采购清单有误，本次未购买任何商品，请修正后重试。", flush=True)
+            return CustomAction.RunResult(success=False)
 
         drawer_img, drawer_entries = open_drawer(context, f"{prefix}Drawer")
         if drawer_img is None:

@@ -124,7 +124,8 @@ class LiveAcceptanceTest(unittest.TestCase):
                 self.assertEqual(check("邮箱无红点，四封可见邮件均已领取，跳过一键领取。"), "checked")
                 self.assertEqual(check("限时签到「启程签到」已领取 0 次奖励。"), "unverified")
                 self.assertEqual(check(receipt), "confirmed")
-                self.assertEqual(check(status + "\n限时签到「启程签到」已领取 2 次奖励。"), "confirmed")
+                self.assertEqual(check(status + "\n限时签到「启程签到」已领取 2 次奖励。"), "checked")
+                self.assertEqual(check(status + "\n限时签到「启程签到」已核实领取 1 次奖励。"), "confirmed")
                 self.assertEqual(check("已核实本次领取 1 项。"), "confirmed")
                 for warning in ("已检查邮箱，附件状态未能完整读取。", "未确认派遣处理完成。", "领取后未能核实结果",
                                 "未能打开个人抽屉，跳过邮箱领取。", "未进入派遣委托界面，跳过。"):

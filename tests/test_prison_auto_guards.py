@@ -608,7 +608,7 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
             body = [{"text": item, "box": [470,172,95,28]}, {"text": qty, "box": [735,248,60,30]}]
             done = False
 
-            def read(_context, _frame, node, _roi, *, include_score=False):
+            def read(_context, _frame, node, _roi, *, include_score=False, filtered_only=False):
                 if receipt == "already_dispatching" and "CurrentSlots" in node:
                     return [{"text": "订单调度中", "box": [1100, 103, 130, 24]}]
                 if done:
@@ -2163,7 +2163,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             ord_taps: list[tuple[str, tuple[int, int]]] = []
             deleted_flag = {"done": False}
 
-            def fake_ord_ocr(_ctx, _img, name, _roi, *, include_score=False):
+            def fake_ord_ocr(_ctx, _img, name, _roi, *, include_score=False, filtered_only=False):
                 if "Top" in name:
                     return [{"text": "整顿中心 LV7"}]
                 if "Dock" in name:

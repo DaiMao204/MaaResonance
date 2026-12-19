@@ -77,6 +77,39 @@ def act(run, kind):
 
 
 class StageTransitionTest(unittest.TestCase):
+    def test_restart_before_settlement_never_reopens_unconfirmed_fight(self):
+        for attempts in (1, 2):
+            with self.subTest(attempts=attempts), harness() as run:
+                run.args.custom_action_param.update(run_count=1, target="miniscape_break")
+                self.assertTrue(act(run, "detail"))
+                run.screen = formation()
+                for _ in range(attempts):
+                    self.assertTrue(act(run, "start"))
+                # EventStageFarmAfterRestartReenter routes to EventStageFarmStart.
+                run.args.node_name = "EventStageFarmStart"
+                run.screen = {}
+                with patch.object(farm, "open_activity_hub") as reopen:
+                    result = farm.EventStageFarmNavigateAction().run(run.ctx, run.args)
+                    self.assertFalse(result.success)
+                    reopen.assert_not_called()
+                self.assertFalse(run.state["done"])
+                self.assertEqual(run.state["completed_runs"], 0)
+                self.assertEqual(run.guard.call_count, attempts)
+
+    def test_restart_after_receipt_preserves_count_and_allows_next_round(self):
+        with harness() as run:
+            self.assertTrue(act(run, "detail"))
+            run.screen = formation()
+            self.assertTrue(act(run, "start"))
+            self.assertTrue(act(run, "settle"))
+            run.args.node_name = "EventStageFarmStart"
+            run.screen = detail()
+            self.assertTrue(farm.EventStageFarmNavigateAction().run(run.ctx, run.args).success)
+            self.assertEqual(run.state["completed_runs"], 1)
+            self.assertTrue(act(run, "detail"))
+            run.screen = formation()
+            self.assertTrue(act(run, "start"))
+
     def test_detail_can_yield_once_to_same_round_formation_without_input(self):
         for scale in (1, 2):
             with self.subTest(scale=scale), harness() as run:

@@ -787,7 +787,9 @@ def effective_product_buy_lot(
     options: RoutePlanOptions, city: str, calculated: int | None, observed: int | None,
 ) -> int | None:
     """Use a complete exchange scan in either direction, never a partial cart delta."""
-    if not observed or normalize_city_name(city) not in options.verified_buy_lot_cities:
+    # An old complete scan can contain a row's unlock requirement (e.g. 4500).
+    # Without a model quantity even a "normal" row has no independent bound.
+    if not calculated or not observed or normalize_city_name(city) not in options.verified_buy_lot_cities:
         return calculated
     # Apply the same plausibility bounds as the scanner to stored observations.
     return observed if product_buy_lot_trusted(observed, calculated) else calculated

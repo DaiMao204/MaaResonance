@@ -136,6 +136,12 @@ class TradeObservedLotsTest(unittest.TestCase):
                 self.assertEqual(trade._manual_two_city_product_scan_buy_lot_trusted(observed, 22), observed == expected)
                 self.assertEqual(planner.effective_product_buy_lot(options, DEST, 22, observed), 22)
 
+    def test_old_unlock_threshold_is_not_used_as_stock_without_a_model_quantity(self):
+        options = manual_trade._auto_planner_options_from_account(account())
+        self.assertIn(CITY, options.verified_buy_lot_cities)
+        for expected in (None, 0, 72):
+            self.assertEqual(planner.effective_product_buy_lot(options, CITY, expected, 4500), expected)
+
     def test_incomplete_or_unverified_scan_keeps_theory_for_entire_city(self):
         for case in ("tax", "tax_flag", "count", "no_meta", "no_row", "no_status", "unknown", 0, True, 1.2, "12?"):
             profile = account()

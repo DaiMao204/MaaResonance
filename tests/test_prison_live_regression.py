@@ -91,6 +91,60 @@ def snapshot(research=60):
 
 
 class PrisonLiveRegressionTests(unittest.TestCase):
+    def test_free_order_deletion_and_receipt_require_filtered_confident_text(self):
+        # Keep the rejected candidate in both all_results and best_result, as in Maa.
+        for stage, score, filtered in (
+            ("button", .12, False), ("button", .96, False), ("button", .12, True),
+            ("receipt", .12, False), ("receipt", .98, False), ("receipt", None, True),
+            ("ok", .99, True),
+        ):
+            deleted = False
+
+            def recognize(name, frame, override):
+                if "Stock" in name:
+                    rows = [row("0", 844, 646)]
+                elif "Slots" in name:
+                    rows = [row("订单调度中" if deleted else "运输订单", 1165, 115)]
+                elif "DelBtn" in name:
+                    rows = [row("删除订单", 648, 628)]
+                elif "Body" in name:
+                    rows = [row("冲锋衣", 518, 186), row("120", 765, 263)]
+                elif "Btn" in name:
+                    rows = [row("0", 648, 631), row("物资不足", 915, 623)]
+                else:
+                    rows = []
+                passed = rows
+                if ((stage == "button" and "DelBtn" in name)
+                        or (stage == "receipt" and deleted and "Slots" in name)):
+                    rows[0]["score"] = score
+                    if not filtered:
+                        passed = []
+                return SimpleNamespace(all_results=rows, filtered_results=passed, best_result=rows[0] if rows else None)
+
+            def tap(_, node, point):
+                nonlocal deleted
+                if "ExecOrdDelete" in node:
+                    self.assertFalse(deleted)
+                    deleted = True
+                return True
+
+            state = action._ExecState(30_000_000, 7500, 0, 15_000_000)
+            with (
+                self.subTest(stage=stage, score=score, filtered=filtered),
+                patch.object(action, "_enter_daily_orders_screen", return_value=(object(), True, False, False)),
+                patch.object(action, "_back_to_prison_overview", return_value=True),
+                patch.object(action, "is_stopping", return_value=False),
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "safe_screencap", return_value=object()),
+                patch.object(action, "tap_point", side_effect=tap),
+            ):
+                ctx = SimpleNamespace(run_recognition=recognize)
+                action._exec_deliver_orders(ctx, state, snapshot(), "rush_leveling", "T")
+                self.assertEqual(deleted, stage != "button")
+                self.assertEqual(bool(state.executed), stage == "ok")
+                if stage != "ok":
+                    self.assertTrue(state.skipped)
+
     def test_missing_titles_are_unconfirmed_only_between_visible_rows(self):
         slots = [row("牛仔布", x, y) for x, y in action.ORDERS_SLOT_POINTS]
         for label, expected in (("", [4]), ("?", [4]), ("空槽", []), ("暂无订单", []), ("订单调度中", [])):

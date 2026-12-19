@@ -63,6 +63,7 @@ def ocr_roi(
     roi: Sequence[int],
     *,
     include_score: bool = False,
+    filtered_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Run OCR on the specified ROI and return normalized entries."""
     detail = context.run_recognition(
@@ -76,6 +77,10 @@ def ocr_roi(
             }
         },
     )
+    if filtered_only:
+        # For affirmative actions an empty filtered result is meaningful. Raw
+        # candidates and best_result must not revive a rejected button.
+        detail = SimpleNamespace(filtered_results=getattr(detail, "filtered_results", None))
     return _ocr_entries(SimpleNamespace(reco_detail=detail), include_score=include_score)
 
 

@@ -399,11 +399,6 @@ FATIGUE_DRINK_INFO_DISMISS_TARGET = (640, 650)
 FATIGUE_DRINK_INFO_TEXTS = ["剩余次数", "剩余", "次数", "今日", "每日", "喝酒", "饮酒", r"\d+\s*/\s*\d+"]
 FATIGUE_DRINK_INFO_COUNT_KEYWORDS = ["银枝气泡水", "气泡水", "免材料次数", "材料次数", "免费次数", "剩余次数", "休息区"]
 FATIGUE_DRINK_INFO_RATIO_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[/／|｜丨\\lI]\s*(\d{1,2})(?!\d)")
-FATIGUE_DRINK_ENTRY_TARGET = (1112, 343)
-FATIGUE_DRINK_SKIP_CONFIRM_CHECKBOX_TARGET = (562, 670)
-FATIGUE_DRINK_SKIP_CONFIRM_BUTTON_TARGET = (963, 505)
-FATIGUE_DRINK_REPEAT_CONFIRM_CHECKBOX_TARGET = (580, 672)
-FATIGUE_DRINK_REPEAT_CONFIRM_BUTTON_TARGET = (963, 505)
 MANUAL_TWO_CITY_TRAVEL_STALL_SECONDS = 75.0
 MANUAL_TWO_CITY_TRAVEL_STALL_MIN_HITS = 8
 MANUAL_TWO_CITY_TRAVEL_STALL_MAX_RESTARTS = 1
@@ -7151,6 +7146,7 @@ def _manual_two_city_probe_medicine_actual_budget(
     status: dict[str, int] | None,
     required: int,
     phase: str,
+    available: dict[str, int | None] | None = None,
 ) -> bool:
     remaining, gap = _manual_two_city_strength_gap(status, required)
     if gap <= 0:
@@ -7306,6 +7302,9 @@ def _manual_two_city_probe_medicine_actual_budget(
 
     budget_parts: list[str] = []
     for detail in actual_details:
+        if available is not None and detail["allowed"]:
+            unknown = detail.get("reason") in {"未识别页面数量", "daily_remaining_missing"}
+            available[detail["resource"]] = None if unknown else detail["restore_budget"]
         try:
             detail_count = int(detail.get("actual_count") or 0)
             detail_restore = int(detail.get("restore") or 0)
@@ -12123,12 +12122,31 @@ def _fatigue_recovery_baseline(
     if len(current) > 1 or len(projected) > 1:
         return None
     if not current or not projected:
+        if current and current != {status["current"]}:
+            return None
+        if projected and projected != {max(0, status["current"] - restore)}:
+            return None
         return status
     value = next(iter(current))
     if (status["current"] - value not in (0, 1) or not 0 < value <= status["total"]
             or projected != {max(0, value - restore)}):
         return None
     return {**status, "current": value, "remaining": status["total"] - value}
+
+
+def _fatigue_medicine_matches(resource: str, texts: list[str], *, require_identity: bool = False) -> bool:
+    # A weak conflicting candidate vetoes payment. Only high-confidence labels
+    # or an unambiguous before/after pair may authorize a specific item.
+    joined = "".join(clean_text(text) for text in texts)
+    if "桦石" in joined:
+        return False
+    other_names = [name.split("提神")[-1] for name in FATIGUE_MEDICINE_RESOURCES if name != resource]
+    if any(name in joined for name in other_names):
+        return False
+    units = set(re.findall(r"(?:消除|恢复):?(\d+)点?疲劳", joined))
+    if units and units != {str(FATIGUE_MEDICINE_RESOURCES[resource]["restore"])}:
+        return False
+    return not require_identity or resource in joined or bool(units)
 
 
 def _manual_two_city_medicine_popup(
@@ -12181,6 +12199,7 @@ def _manual_two_city_try_medicine_recovery(
     required: int,
     status: dict[str, int] | None,
     phase: str,
+    available: dict[str, int | None] | None = None,
 ) -> dict[str, Any]:
     recovery = _manual_two_city_strength_recovery_state(state)
     allowed, skip_reason, limit, used = _manual_two_city_medicine_limit_state(state, resource)
@@ -12233,6 +12252,8 @@ def _manual_two_city_try_medicine_recovery(
     inventory = medicine_inventory_count(trusted)
     if not popup_hit or "桦石" in "".join(popup_texts):
         return stop_unverified("使用弹窗未核实")
+    if not _fatigue_medicine_matches(resource, popup_texts):
+        return stop_unverified("弹窗药品或单份恢复量与所选不符")
     if medicine_no_inventory_seen(trusted) or inventory == 0:
         reason = "库存不足"
         _manual_two_city_recovery_mark_unavailable(recovery, resource, reason)
@@ -12277,6 +12298,24 @@ def _manual_two_city_try_medicine_recovery(
         )
         return {"used": False, "resource": resource, "reason": "target_count_zero", "use_plan": use_plan}
 
+    # The picker may overread a count or miss it entirely. Replace its estimate
+    # with the popup inventory before consuming even the first partial dose.
+    others = {
+        item: value for item, value in (available or {}).items()
+        if item != resource and item not in recovery["unavailable"]
+    }
+    restore = use_plan["restore"] * target_count
+    total_restore = restore + sum(value or 0 for value in others.values())
+    if total_restore < use_plan["gap"]:
+        if None in others.values():
+            return stop_unverified("和其他已启用补给的库存不足以确认能完成行程")
+        _manual_two_city_mark_recovery_budget_insufficient(
+            state, phase=phase, status=status, required=required, reason="actual_budget_insufficient",
+            budget={"kind": "popup", "resource": resource, "inventory": inventory,
+                    "restore_budget": total_restore, "other_resources": others},
+        )
+        return {"used": False, "resource": resource, "stop_pending": True}
+
     adjust_result = _manual_two_city_adjust_medicine_popup_count(
         context,
         resource_key,
@@ -12303,10 +12342,15 @@ def _manual_two_city_try_medicine_recovery(
             or selected != target_count or len(buttons) != 1):
         return stop_unverified("使用数量或确认按钮未核实")
 
-    restore = use_plan["restore"] * target_count
+    if not _fatigue_medicine_matches(resource, popup_texts):
+        return stop_unverified("弹窗药品或单份恢复量与所选不符")
     baseline = _fatigue_recovery_baseline(status, popup_entries, restore)
     if baseline is None:
         return stop_unverified("疲劳预览与恢复量不符")
+    if not (_fatigue_medicine_matches(resource, trusted, require_identity=True)
+            or (_fatigue_preview_values(popup_entries, 496) and _fatigue_preview_values(popup_entries, 782)
+                and baseline["current"] >= restore)):
+        return stop_unverified("未能核实药品名称或恢复量")
     pending = {"inventory_count": inventory, "use_plan": use_plan, "adjust_result": adjust_result}
     recovery["pending"][resource] = pending
     try:
@@ -12377,7 +12421,6 @@ def _manual_two_city_try_huashi_recovery(
         delay=1.0,
     )
     if not clicked:
-        _manual_two_city_recovery_mark_unavailable(recovery, resource, "未识别入口")
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             "跑商补疲劳：未识别到桦石入口，停止补疲劳。",
@@ -12385,7 +12428,7 @@ def _manual_two_city_try_huashi_recovery(
             event="manual_two_city_strength_huashi_entry_missing",
             data={"phase": phase, "texts": click_texts[:20]},
         )
-        return {"used": False, "resource": resource, "reason": "entry_missing"}
+        return stop_unverified("未能核实桦石补给入口或点击未生效，已停止补给。")
 
     def cancel_prompt(rows: list[dict[str, Any]]) -> bool:
         cancel = [(int(e["center_x"]), int(e["center_y"])) for e in rows
@@ -12488,292 +12531,137 @@ def _fatigue_drink_ocr(
     *,
     roi: list[int] | None = None,
 ) -> tuple[bool, list[dict[str, Any]], list[str]]:
-    return _manual_two_city_ocr_entries(context, name, FATIGUE_DRINK_OCR_EXPECTED, roi=roi)
-
-
-def _fatigue_drink_texts(context: Context, name: str = "FatigueDrinkProbe") -> list[str]:
-    _, _, texts = _fatigue_drink_ocr(context, name)
-    return texts
-
-
-def _fatigue_is_no_remind_text(text: Any) -> bool:
-    compact = clean_text(text)
-    if any(clean_text(keyword) in compact for keyword in FATIGUE_NO_REMIND_TEXTS):
-        return True
-    return "不再" in compact and any(keyword in compact for keyword in ("提示", "提醒", "弹", "显示", "跳过"))
-
-
-def _fatigue_tap_no_remind_if_present(context: Context, name: str = "FatigueDrinkNoRemind") -> bool:
-    _, entries, texts = _fatigue_drink_ocr(context, name, roi=[0, 300, 1280, 390])
-    for entry in entries:
-        if not _fatigue_is_no_remind_text(entry.get("text")):
-            continue
-        x = int(float(entry.get("x") or entry.get("center_x") or 0))
-        y = int(float(entry.get("center_y") or 0))
-        if y <= 0:
-            continue
-        target = (max(24, x - 52), y)
-        _manual_two_city_click(context, target, 0.25)
-        _append_user_log(
-            _fatigue_drink_task_entry(),
-            f"喝酒弹窗：已勾选 {entry.get('text')}",
-            event="fatigue_drink_no_remind_checked",
-            data={"text": entry.get("text"), "target": target, "texts": texts[:20]},
-        )
-        return True
-    return False
-
-
-def _fatigue_click_drink_text(
-    context: Context,
-    name: str,
-    expected: list[str],
-    *,
-    roi: list[int] | None = None,
-    fallback: tuple[int, int] | None = None,
-    delay: float = 0.75,
-) -> tuple[bool, list[str]]:
-    return _manual_two_city_click_ocr_text(context, name, expected, roi=roi, fallback=fallback, delay=delay)
-
-
-def _fatigue_click_drink_select(context: Context, name: str, *, delay: float = 0.9) -> tuple[bool, list[str]]:
-    expected = ["本次免费", "银枝气泡水", "喝一杯吗"]
-    _hit, entries, texts = _manual_two_city_ocr_entries(
-        context,
-        name,
-        expected,
-        roi=[700, 330, 520, 170],
-    )
-    for preferred in ("本次免费", "银枝气泡水", "喝一杯吗"):
-        for entry in entries:
-            text = clean_text(entry.get("text"))
-            if preferred not in text:
-                continue
-            x = int(float(entry.get("center_x") or 0))
-            y = int(float(entry.get("center_y") or 0))
-            if preferred == "银枝气泡水":
-                x = max(1020, min(1165, x + 225))
-            _manual_two_city_click(context, (x, y), delay)
-            return True, texts
-    full_texts = _fatigue_drink_texts(context, f"{name}Full")
-    if _fatigue_drink_page_kind(full_texts) != "drink_select":
-        return False, texts + full_texts
-    _manual_two_city_click(context, (1068, 421), delay)
-    return True, texts + full_texts
+    return _manual_two_city_ocr_entries(context, name, FATIGUE_DRINK_OCR_EXPECTED, roi=roi, verified=True)
 
 
 def _fatigue_is_drink_cost_confirm(texts: list[str]) -> bool:
-    cleaned_texts = _fatigue_clean_texts(texts)
-    joined = "".join(cleaned_texts)
-    if not joined:
-        return False
+    joined = "".join(_fatigue_clean_texts(texts))
     if _fatigue_has_any_text(texts, FATIGUE_DRINK_COST_CONFIRM_TEXTS):
         return True
-    if "银枝" not in joined:
-        return False
-    has_cost_word = any(keyword in joined for keyword in ("使用", "消耗"))
-    has_modal_action = any(keyword in joined for keyword in ("取消", "确认", "确定"))
-    if has_cost_word and has_modal_action:
-        return True
-    return False
+    # The item name itself contains 银枝. A material count does not mean
+    # the drink is free; a numeric price may replace 本次免费 on the next cup.
+    return any(token in joined.replace("银枝气泡水", "") for token in (
+        "花费", "消耗", "支付", "购买", "扣除", "桦石", "铁盟币", "银枝",
+    ))
 
 
-def _fatigue_dismiss_drink_cost_confirm(context: Context, texts: list[str] | None = None) -> bool:
-    current_texts = texts if texts is not None else _fatigue_drink_texts(context, "FatigueDrinkCostConfirmProbe")
-    if not _fatigue_is_drink_cost_confirm(current_texts):
+def _fatigue_drink_button(
+    context: Context,
+    entries: list[dict[str, Any]],
+    labels: list[str],
+    roi: tuple[int, int, int, int],
+) -> bool:
+    left, top, right, bottom = roi
+    points = [
+        (int(e["center_x"]), int(e["center_y"])) for e in entries
+        if left <= e["center_x"] <= right and top <= e["center_y"] <= bottom
+        and clean_text(e["text"]).strip("√✓✔!！") in labels
+    ]
+    if len(points) != 1:
         return False
-    clicked, confirm_texts = _fatigue_click_drink_text(
-        context,
-        "FatigueDrinkCancelCostConfirm",
-        ["取消", "关闭"],
-        roi=[160, 410, 420, 260],
-        fallback=(320, 503),
-        delay=0.8,
-    )
-    _append_user_log(
-        _fatigue_drink_task_entry(),
-        "喝酒：检测到使用银枝提示，已停止免费喝酒循环并取消弹窗。",
-        event="fatigue_drink_cost_confirm_seen",
-        data={"clicked": clicked, "texts": current_texts[:30], "confirm_texts": confirm_texts[:20]},
-    )
+    _manual_two_city_click(context, points[0], 0.8)
     return True
 
 
-def _fatigue_handle_drink_repeat_confirm(context: Context, *, attempt: int) -> bool:
-    checked = _fatigue_tap_no_remind_if_present(context, f"FatigueDrinkRepeatNoRemind{attempt:03d}")
-    if not checked:
-        _manual_two_city_click(context, FATIGUE_DRINK_REPEAT_CONFIRM_CHECKBOX_TARGET, 0.2)
-    _manual_two_city_click(context, FATIGUE_DRINK_REPEAT_CONFIRM_BUTTON_TARGET, 0.9)
-    texts = _fatigue_drink_texts(context, f"FatigueDrinkRepeatConfirmAfterClick{attempt:03d}")
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_REPEAT_CONFIRM_TEXTS):
-        _manual_two_city_click(context, FATIGUE_DRINK_REPEAT_CONFIRM_BUTTON_TARGET, 0.9)
-        texts = _fatigue_drink_texts(context, f"FatigueDrinkRepeatConfirmAfterRetry{attempt:03d}")
-    handled = not _fatigue_has_any_text(texts, FATIGUE_DRINK_REPEAT_CONFIRM_TEXTS)
-    _append_user_log(
-        _fatigue_drink_task_entry(),
-        "喝酒：已处理再喝一杯确认弹窗。" if handled else "喝酒：再喝一杯确认弹窗仍未关闭。",
-        level="info" if handled else "warning",
-        event="fatigue_drink_repeat_confirm",
-        data={"attempt": attempt, "handled": handled, "checked_by_ocr": checked, "texts": texts[:30]},
-    )
-    return handled
-
-
-def _fatigue_checkbox_looks_checked(context: Context, target: tuple[int, int]) -> bool:
-    try:
-        import numpy as np
-    except Exception:
-        return False
+def _fatigue_click_drink_select(context: Context, name: str) -> bool:
+    # Use the same frame for modal vetoes and for the amount on the button.
     image = _manual_two_city_screencap(context)
-    if image is None:
+    full = _manual_two_city_ocr_detail_from_image(context, name + "Full", FATIGUE_DRINK_OCR_EXPECTED, image)
+    texts = _ocr_texts_from_detail(full)
+    if _fatigue_drink_page_kind(texts) != "drink_select":
         return False
-    try:
-        array = np.asarray(image)
-    except Exception:
-        return False
-    if array.ndim < 2 or getattr(array, "size", 0) <= 0:
-        return False
-    height, width = array.shape[:2]
-    if width <= 0 or height <= 0:
-        return False
-    x = int(round(float(target[0]) * width / 1280.0))
-    y = int(round(float(target[1]) * height / 720.0))
-    x1, x2 = max(0, x - 10), min(width, x + 11)
-    y1, y2 = max(0, y - 10), min(height, y + 11)
-    crop = array[y1:y2, x1:x2]
-    if crop.ndim < 3 or crop.shape[0] < 12 or crop.shape[1] < 12:
-        return False
-    inner = crop[5:-5, 5:-5, :3].astype("float32")
-    bright_ratio = float((inner.mean(axis=2) > 185.0).mean())
-    return bright_ratio >= 0.08
-
-
-def _fatigue_handle_drink_skip_confirm(context: Context, *, attempt: int) -> bool:
-    state = _fatigue_recovery_state()
-    checked_now = False
-    if not state.get("drink_skip_no_remind_attempted"):
-        already_checked = _fatigue_checkbox_looks_checked(context, FATIGUE_DRINK_SKIP_CONFIRM_CHECKBOX_TARGET)
-        if not already_checked:
-            _manual_two_city_click(context, FATIGUE_DRINK_SKIP_CONFIRM_CHECKBOX_TARGET, 0.2)
-            checked_now = True
-        state["drink_skip_no_remind_attempted"] = True
-    else:
-        already_checked = None
-    _manual_two_city_click(context, FATIGUE_DRINK_SKIP_CONFIRM_BUTTON_TARGET, 0.9)
-    texts = _fatigue_drink_texts(context, f"FatigueDrinkSkipConfirmAfterClick{attempt:03d}")
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_SKIP_CONFIRM_TEXTS):
-        _manual_two_city_click(context, FATIGUE_DRINK_SKIP_CONFIRM_BUTTON_TARGET, 0.9)
-        texts = _fatigue_drink_texts(context, f"FatigueDrinkSkipConfirmAfterRetry{attempt:03d}")
-    handled = not _fatigue_has_any_text(texts, FATIGUE_DRINK_SKIP_CONFIRM_TEXTS)
-    _append_user_log(
-        _fatigue_drink_task_entry(),
-        "喝酒：已处理跳过演出确认弹窗。" if handled else "喝酒：跳过演出确认弹窗仍未关闭。",
-        level="info" if handled else "warning",
-        event="fatigue_drink_skip_confirm",
-        data={
-            "attempt": attempt,
-            "handled": handled,
-            "checked_now": checked_now,
-            "already_checked": already_checked,
-            "texts": texts[:30],
-        },
+    detail = _manual_two_city_ocr_detail_from_image(
+        context, name, FATIGUE_DRINK_SELECT_TEXTS, image, roi=[700, 330, 520, 170],
     )
-    return handled
+    entries = _ocr_entries_from_detail(detail, verified=True)
+    if (_fatigue_is_drink_cost_confirm(_ocr_texts_from_detail(detail))
+            or not any(clean_text(e["text"]) == "银枝气泡水" for e in entries)):
+        return False
+    if any(960 <= e["center_x"] <= 1210 and 375 <= e["center_y"] <= 465
+           and re.search(r"\d", e["text"])
+           for frame in (full, detail) for e in _ocr_entries_from_detail(frame)):
+        return False
+    return _fatigue_drink_button(context, entries, ["本次免费"], (960, 375, 1210, 465))
+
+
+def _fatigue_cancel_drink(context: Context, entries: list[dict[str, Any]]) -> None:
+    # Never use a fixed-coordinate fallback on an unknown confirmation.
+    _fatigue_drink_button(context, entries, ["取消", "关闭"], (160, 420, 540, 640))
 
 
 def _fatigue_drink_page_kind(texts: list[str]) -> str:
     joined = "".join(_fatigue_clean_texts(texts))
-    has_strength_recovery_page = any(
-        keyword in joined
-        for keyword in ("请选择恢复疲劳值方式", "前往便当柜", "前往休息区", "FATIGUE")
-    )
-    has_drink_select = (
-        "本次免费" in joined
-        or ("喝一杯吗" in joined and "再喝一杯" not in joined)
-        or ("银枝气泡水" in joined and not has_strength_recovery_page)
-    )
+    # Both 桦石 and 银枝 are normal labels on the recovery picker. This
+    # branch only navigates to the bar and must not confirm any overlay.
+    if ("前往休息区" in joined and any(k in joined for k in ("请选择恢复疲劳值方式", "前往便当柜", "FATIGUE"))
+            and not any(k in joined for k in ("确认", "确定", "取消", "是否", "不再提醒"))):
+        return "strength_page"
     if _fatigue_is_drink_cost_confirm(texts):
         return "cost_confirm"
     if _fatigue_has_any_text(texts, FATIGUE_DRINK_UNAVAILABLE_TEXTS):
         return "unavailable"
     if _fatigue_has_any_text(texts, FATIGUE_DRINK_SKIP_CONFIRM_TEXTS):
         return "skip_confirm"
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_REPEAT_CONFIRM_TEXTS) or (
-        "再喝一杯" in joined and any(keyword in joined for keyword in ("取消", "当前生效", "失效时间", "剩余", "当天不再"))
-    ):
+    if "还要再喝" in joined or "再喝一杯" in joined or "再来一杯" in joined:
         return "repeat_confirm"
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_RESULT_TEXTS):
-        return "result_popup"
-    if has_strength_recovery_page:
-        return "strength_page"
-    if has_drink_select:
+    if any(token in joined for token in ("确认", "确定", "取消", "是否", "不再提醒")):
+        return "confirm_popup"
+    if any(word in joined for word in FATIGUE_DRINK_SELECT_TEXTS):
         return "drink_select"
     if "休息区" in joined or "所有城市合计每日提供" in joined:
         return "rest_area"
+    if ("疲劳值已消除" in joined or "疲劳已消除" in joined
+            or ("心意" in joined and "剩余" in joined and "分钟" in joined and "当前生效" not in joined)):
+        return "result_popup"
     if _fatigue_has_any_text(texts, FATIGUE_DRINK_SKIP_TEXTS):
         return "skip"
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_CONFIRM_TEXTS) or _fatigue_has_any_text(texts, FATIGUE_NO_REMIND_TEXTS):
-        return "confirm_popup"
     return "unknown"
 
 
 def _fatigue_finish_one_drink(context: Context, *, attempt: int, timeout: float = 16.0) -> str:
+    # Called only after selecting an explicitly free cup. A delayed response
+    # must not retransmit a confirmation or change the user's reminder setting.
     start = time.monotonic()
-    skip_fallback_clicked = False
-    confirm_clicked = False
-    saw_drink_flow = False
+    sent: set[str] = set()
     while time.monotonic() - start < timeout:
-        texts = _fatigue_drink_texts(context, f"FatigueDrinkFinishProbe{attempt:03d}")
-        if _fatigue_dismiss_drink_cost_confirm(context, texts):
-            return "cost_confirm"
-        if _fatigue_has_any_text(texts, FATIGUE_DRINK_UNAVAILABLE_TEXTS):
-            return "unavailable"
+        _, entries, texts = _fatigue_drink_ocr(context, f"FatigueDrinkFinishProbe{attempt:03d}")
         kind = _fatigue_drink_page_kind(texts)
-        if saw_drink_flow and time.monotonic() - start > 1.2 and kind in {"drink_select", "rest_area", "strength_page"}:
-            return "done"
-        if kind == "result_popup" and time.monotonic() - start > 0.8:
+        trusted = _verified_texts(entries)
+        if kind == "cost_confirm":
+            _fatigue_cancel_drink(context, entries)
+            return kind
+        if kind == "unavailable":
+            return kind
+        if kind in sent or kind != _fatigue_drink_page_kind(trusted):
+            time.sleep(0.45)
+            continue
+        if kind == "result_popup":
             _manual_two_city_click(context, (640, 500), 0.8)
             return "done"
-        if kind == "repeat_confirm":
-            if not _fatigue_handle_drink_repeat_confirm(context, attempt=attempt):
-                return "repeat_confirm_stuck"
-            saw_drink_flow = True
-            continue
-        if kind == "skip_confirm":
-            if not _fatigue_handle_drink_skip_confirm(context, attempt=attempt):
-                return "skip_confirm_stuck"
-            saw_drink_flow = True
-            continue
         if kind == "skip":
-            clicked, _ = _fatigue_click_drink_text(
-                context,
-                f"FatigueDrinkTapSkip{attempt:03d}",
-                FATIGUE_DRINK_SKIP_TEXTS,
-                roi=[1040, 0, 240, 120],
-                fallback=(1218, 42),
-                delay=0.8,
-            )
-            saw_drink_flow = saw_drink_flow or clicked
-            continue
-        if kind == "confirm_popup":
-            _fatigue_tap_no_remind_if_present(context, f"FatigueDrinkConfirmNoRemind{attempt:03d}")
-            clicked, _ = _fatigue_click_drink_text(
-                context,
-                f"FatigueDrinkConfirmPopup{attempt:03d}",
-                FATIGUE_DRINK_CONFIRM_TEXTS + FATIGUE_DRINK_SKIP_TEXTS,
-                roi=[540, 340, 720, 350],
-                fallback=(1000, 585),
-                delay=0.9,
-            )
-            confirm_clicked = confirm_clicked or clicked
-            saw_drink_flow = saw_drink_flow or clicked
-            continue
-        if saw_drink_flow and not skip_fallback_clicked and time.monotonic() - start > 2.0:
-            _manual_two_city_click(context, (1218, 42), 0.8)
-            skip_fallback_clicked = True
-            continue
-        if confirm_clicked and kind in {"unknown", "confirm_popup"}:
-            time.sleep(0.45)
+            if _fatigue_drink_button(context, entries, FATIGUE_DRINK_SKIP_TEXTS, (1040, 0, 1280, 120)):
+                sent.add(kind)
+                continue
+        if kind in {"confirm_popup", "repeat_confirm", "skip_confirm"}:
+            labels = ["确认", "确定"]
+            joined = "".join(_fatigue_clean_texts(trusted))
+            # The special repeat dialog warns about overwriting the previous
+            # buff. It appears only after the explicitly free drink selection.
+            if kind == "repeat_confirm":
+                valid = ("失效时间" in joined and "还要再喝一杯" in joined and "当前生效" in joined)
+                labels = FATIGUE_DRINK_REPEAT_TEXTS
+            elif kind == "skip_confirm":
+                valid = _fatigue_has_any_text(trusted, FATIGUE_DRINK_SKIP_CONFIRM_TEXTS)
+                labels += FATIGUE_DRINK_SKIP_TEXTS
+            else:
+                valid = any(clean_text(e["text"]).strip("!！") == "本次免费"
+                            and 300 <= e["center_x"] <= 920 and e["center_y"] < 410 for e in entries)
+            if kind != "skip_confirm" and sent.intersection({"confirm_popup", "repeat_confirm", "skip"}):
+                valid = False
+            if not valid or not _fatigue_drink_button(context, entries, labels, (720, 430, 1130, 640)):
+                _fatigue_cancel_drink(context, entries)
+                return "unverified_confirmation"
+            sent.add(kind)
             continue
         time.sleep(0.45)
     return "timeout"
@@ -12800,114 +12688,50 @@ def _run_fatigue_drink_until_cost(
     stop_reason = "max_attempts"
     probe_step = 0
     max_probe_steps = max(max_attempts * 6, max_attempts + 8)
-    result_popup_logged = False
     try:
         _append_user_log(
             task_entry,
-            "喝酒：开始循环选择银枝气泡水，遇到使用银枝提示即停止。",
+            "喝酒：只选择明确标有「本次免费」的银枝气泡水。",
             event="fatigue_drink_loop_started",
             data={"max_attempts": max_attempts, "max_probe_steps": max_probe_steps},
         )
         attempt = 1
         while attempt <= max_attempts and probe_step < max_probe_steps:
             probe_step += 1
-            texts = _fatigue_drink_texts(context, f"FatigueDrinkLoopProbe{attempt:03d}")
+            _, entries, texts = _fatigue_drink_ocr(context, f"FatigueDrinkLoopProbe{attempt:03d}")
             kind = _fatigue_drink_page_kind(texts)
-            if kind == "cost_confirm":
-                _fatigue_dismiss_drink_cost_confirm(context, texts)
-                stop_reason = "cost_confirm"
+            if kind in {"cost_confirm", "confirm_popup", "repeat_confirm", "skip_confirm"}:
+                _fatigue_cancel_drink(context, entries)
+                stop_reason = kind
                 break
             if kind == "unavailable":
-                state.setdefault("unavailable", {})["喝酒"] = "次数或城市条件不可用"
-                _append_user_log(
-                    task_entry,
-                    "喝酒：页面提示次数或城市条件不可用，停止喝酒循环。",
-                    level="warning",
-                    event="fatigue_drink_unavailable",
-                    data={"texts": texts[:30]},
-                )
                 stop_reason = "unavailable"
                 break
             if kind == "result_popup":
-                if not result_popup_logged:
-                    _append_user_log(
-                        task_entry,
-                        "喝酒：检测到恢复结果浮层，等待关闭后继续喝下一杯。",
-                        event="fatigue_drink_result_popup_seen",
-                        data={"attempt": attempt, "drank_count": drank_count, "texts": texts[:30]},
-                    )
-                    result_popup_logged = True
-                _manual_two_city_click(context, (640, 500), 0.8)
+                # The previous receipt was already dismissed. Wait for it to
+                # disappear rather than sending another click into a new page.
+                time.sleep(0.45)
                 continue
-            if kind == "strength_page":
-                clicked, _ = _fatigue_click_drink_text(
-                    context,
-                    f"FatigueDrinkTapEntry{attempt:03d}",
-                    FATIGUE_DRINK_ACTION_TEXTS,
-                    roi=[1010, 150, 240, 495],
-                    fallback=FATIGUE_DRINK_ENTRY_TARGET,
-                    delay=1.0,
-                )
+            if kind in {"strength_page", "rest_area"}:
+                if kind == "strength_page":
+                    clicked = _fatigue_drink_button(context, entries, ["前往休息区"], (1010, 150, 1250, 645))
+                else:
+                    clicked, _ = _manual_two_city_click_ocr_text(
+                        context, f"FatigueDrinkTapRestArea{attempt:03d}", ["喝一杯"],
+                        roi=[720, 260, 490, 115], verified=True, delay=1.0,
+                    )
                 if not clicked:
                     stop_reason = "entry_click_failed"
                     break
                 continue
-            if kind == "rest_area":
-                clicked, _ = _fatigue_click_drink_text(
-                    context,
-                    f"FatigueDrinkTapRestArea{attempt:03d}",
-                    ["喝一杯"],
-                    roi=[720, 260, 490, 115],
-                    fallback=(1162, 325),
-                    delay=1.0,
-                )
-                if not clicked:
-                    stop_reason = "rest_area_click_failed"
-                    break
-                continue
-            if kind == "confirm_popup":
-                _fatigue_tap_no_remind_if_present(context, f"FatigueDrinkOuterConfirmNoRemind{attempt:03d}")
-                _fatigue_click_drink_text(
-                    context,
-                    f"FatigueDrinkOuterConfirm{attempt:03d}",
-                    FATIGUE_DRINK_CONFIRM_TEXTS + FATIGUE_DRINK_SKIP_TEXTS,
-                    roi=[540, 340, 720, 350],
-                    fallback=(1000, 585),
-                    delay=0.9,
-                )
-                result = _fatigue_finish_one_drink(context, attempt=attempt)
-            elif kind == "repeat_confirm":
-                if not _fatigue_handle_drink_repeat_confirm(context, attempt=attempt):
-                    result = "repeat_confirm_stuck"
-                else:
-                    result = _fatigue_finish_one_drink(context, attempt=attempt)
-            elif kind == "skip_confirm":
-                result = _fatigue_finish_one_drink(context, attempt=attempt)
-            else:
-                if kind != "drink_select":
-                    clicked, _ = _fatigue_click_drink_text(
-                        context,
-                        f"FatigueDrinkEnsureEntry{attempt:03d}",
-                        FATIGUE_DRINK_ACTION_TEXTS,
-                        roi=[1010, 150, 240, 495],
-                        fallback=None,
-                        delay=1.0,
-                    )
-                    if not clicked:
-                        stop_reason = "ensure_entry_failed"
-                        break
-                    continue
-                clicked, _ = _fatigue_click_drink_select(
-                    context,
-                    f"FatigueDrinkTapSilverSoda{attempt:03d}",
-                )
-                if not clicked:
-                    stop_reason = "drink_select_click_failed"
-                    break
-                result = _fatigue_finish_one_drink(context, attempt=attempt)
+            if kind != "drink_select" or not _fatigue_click_drink_select(
+                context, f"FatigueDrinkTapSilverSoda{attempt:03d}",
+            ):
+                stop_reason = "free_drink_unverified"
+                break
+            result = _fatigue_finish_one_drink(context, attempt=attempt)
             if result == "done":
                 drank_count += 1
-                result_popup_logged = False
                 _fatigue_record_drink_used(state, 1)
                 _append_user_log(
                     task_entry,
@@ -12950,6 +12774,12 @@ def _run_fatigue_drink_until_cost(
             event="fatigue_drink_loop_finished",
             data={"drank_count": drank_count, "max_attempts": max_attempts, "stop_reason": stop_reason, "used": dict(state.get("used") or {})},
         )
+        if stop_reason != "target_reached":
+            state.setdefault("unavailable", {})["喝酒"] = stop_reason
+            _append_user_log(
+                task_entry, "喝酒：暂无可核实的免费饮品或未取得饮用结果，本轮停止喝酒，返回交易页。",
+                event="fatigue_drink_stopped", data={"reason": stop_reason},
+            )
         state["stop_reason"] = stop_reason
         return drank_count
     finally:
@@ -16450,6 +16280,11 @@ class ManualTwoCityBusinessShouldRecoverStrengthAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _argv_param(argv)
         state = _manual_two_city_state()
+        if state.get("strength_recovery_stop_pending") and state.get("strength_recovery_stop_reason") in (
+            "huashi_unverified", "recovery_unverified",
+        ):
+            # A re-entered precheck cannot turn an uncertain action into exhaustion.
+            return True
         phase = str(params.get("phase") or state.get("trade_phase") or "buy").strip().lower()
         pre_buy_cleanup = bool(state.get("pre_buy_cleanup"))
         state["strength_recovery_stop_pending"] = False
@@ -16694,12 +16529,14 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
             status = bento_result.get("status")
             status_texts = []
 
+        available: dict[str, int | None] = {}
         if not _manual_two_city_probe_medicine_actual_budget(
             context,
             state,
             status=status,
             required=required,
             phase=phase,
+            available=available,
         ):
             state["skip_next_drink_check"] = True
             _json_payload(
@@ -16725,6 +16562,7 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
                 required=required,
                 status=status,
                 phase=phase,
+                available=available,
             )
             if result.get("stop_pending"):
                 _json_payload("manual_two_city_business_recover_strength_once",

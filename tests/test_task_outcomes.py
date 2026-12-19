@@ -27,12 +27,23 @@ class ConfirmationTest(unittest.TestCase):
             (["需要下载资源包", "MB"], "stop_unknown_download"),
             (["需要下载资源包", "200 MB"], "confirm_download"),
             (["需要下载更新", "100KB"], "confirm_download"),
+            (["需要下载资源包，剩余空间 120 MB"], "stop_unknown_download"),
+            (["需要下载资源包，下载速度 12 MB/s"], "stop_unknown_download"),
+            (["需要下载资源包", "12 MB", "/s"], "stop_unknown_download"),
+            (["需要下载资源包", "12MB每秒"], "stop_unknown_download"),
+            (["需要下载更新", "1.5 GB", "剩余空间120MB"], "stop_unknown_download"),
+            (["需要下载资源包（共", "26.44", "MB）"], "confirm_download"),
         ]:
             with self.subTest(parts=parts):
                 result = choose_wake_up_action([entry(t) for t in parts] + [entry("确定", 790, 456)])
                 self.assertEqual(result["action"], action)
                 if action != "confirm_download":
                     self.assertIsNone(result["point"])
+
+    def test_weak_download_amount_cannot_authorize_confirmation(self):
+        weak = dict(entry("12MB"), score=0.12)
+        result = choose_wake_up_action([entry("需要下载资源包"), weak, entry("确定")])
+        self.assertEqual(result["action"], "stop_unknown_download")
 
     def test_skip_requires_both_intent_and_a_unique_button(self):
         top = [entry("跳过", 1140, 20)]

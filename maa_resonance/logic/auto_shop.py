@@ -199,73 +199,60 @@ def _strip_max_buy_suffix(text: str) -> tuple[str, int | None]:
     return text[: m.start()].strip(), int(m.group(1))
 
 
-def parse_shop_buy_rules(raw_text: Any, *, default_currency: str | None = None) -> list[ShopBuyRule]:
+def _parse_shop_rule(token: str, default_currency: str | None) -> ShopBuyRule:
+    pin_top = token.startswith(("^", "＾"))
+    body = token.lstrip("^＾").strip().replace("＠", "@").replace("：", ":")
+    bad_limit = "数量须为无前导零的正整数，例如 提神棒棒糖:周*3"
+    # Support *N before the period, before the currency or at the end, exactly once.
+    body, limit = _strip_max_buy_suffix(body)
+    currency = default_currency
+    if "@" in body:
+        body, tag = body.rsplit("@", 1)
+        if re.search(r"[*＊xX×]", tag):
+            raise ValueError(bad_limit)
+        currency = _parse_currency_tag(tag)
+        if currency not in ("gold", "ticket"):
+            raise ValueError("币种仅支持铁盟币或采购券，不可使用桦石")
+        if limit is None:
+            body, limit = _strip_max_buy_suffix(body)
+    period = None
+    if ":" in body:
+        body, tag = body.rsplit(":", 1)
+        if re.search(r"[*＊xX×]", tag):
+            raise ValueError(bad_limit)
+        period = _parse_period_tag(tag)
+        if period is None:
+            raise ValueError("周期请填写日、周或月")
+        if limit is None:
+            body, limit = _strip_max_buy_suffix(body)
+    # OCR normalization strips even ×0. Never let it erase an invalid user limit.
+    if re.search(r"[*＊×]|[xX](?:\s*[+\-\d]|\s*$)", body):
+        raise ValueError(bad_limit)
+    name = normalize_shop_item_name(body)
+    if not name or re.search(r"[@:^＾]", body):
+        raise ValueError("请检查商品名、周期和币种，不能重复指定")
+    return ShopBuyRule(token, name, period, currency, limit, pin_top)
+
+
+def parse_shop_buy_rules(
+    raw_text: Any, *, default_currency: str | None = None, errors: list[str] | None = None,
+) -> list[ShopBuyRule]:
     """Parse comma/semicolon/newline-separated priority item rules.
 
     Supports ``^`` prefix (explicit pin-to-top), suffixes ``:日/:周/:月``, ``@铁盟币/@采购券``,
     and quantity limit suffix ``*N`` / ``xN`` / ``×N``. Any explicit ``@桦石`` rule is rejected.
     """
-    text = str(raw_text or "").strip()
-    if not text:
-        return []
     rules: list[ShopBuyRule] = []
-    for token in re.split(r"[,，;；\n]+", text):
-        raw_token = token.strip()
-        if not raw_token:
-            continue
-        pin_top = False
-        body = raw_token
-        while body.startswith(("^", "＾")):
-            pin_top = True
-            body = body[1:].strip()
-        if not body:
-            continue
-        max_buy: int | None = None
-        body, parsed_max = _strip_max_buy_suffix(body)
-        if parsed_max is not None:
-            max_buy = parsed_max
-
-        currency = default_currency
-        if "@" in body:
-            body, cur_part = body.rsplit("@", 1)
-            parsed_cur = _parse_currency_tag(cur_part)
-            if parsed_cur == "huashi":
-                # Never allow currency=huashi purchases.
+    for line_no, line in enumerate(str(raw_text or "").splitlines(), 1):
+        for token in re.split(r"[,，;；]", line):
+            token = token.strip()
+            if not token:
                 continue
-            if parsed_cur is not None:
-                currency = parsed_cur
-            if max_buy is None:
-                body, parsed_max = _strip_max_buy_suffix(body)
-                if parsed_max is not None:
-                    max_buy = parsed_max
-
-        period: str | None = None
-        for sep in (":", "："):
-            if sep in body:
-                left, right = body.rsplit(sep, 1)
-                parsed_period = _parse_period_tag(right)
-                if parsed_period is not None:
-                    body = left
-                    period = parsed_period
-                    if max_buy is None:
-                        body, parsed_max = _strip_max_buy_suffix(body)
-                        if parsed_max is not None:
-                            max_buy = parsed_max
-                    break
-
-        item_name = normalize_shop_item_name(body)
-        if not item_name:
-            continue
-        rules.append(
-            ShopBuyRule(
-                raw=raw_token,
-                item_name=item_name,
-                period=period,
-                currency=currency,
-                max_buy=max_buy,
-                pin_top=pin_top,
-            )
-        )
+            try:
+                rules.append(_parse_shop_rule(token, default_currency))
+            except ValueError as exc:
+                if errors is not None:
+                    errors.append(f"第 {line_no} 行「{token[:80]}」{exc}")
     return rules
 
 
@@ -401,30 +388,50 @@ def resolve_shop_buy_rules(
     ui_configured_key: str,
     default_items: str,
     default_currency: str | None = None,
+    errors: list[str] | None = None,
 ) -> list[ShopBuyRule]:
     """Resolve priority purchase rules from checkbox picks, extra input, or legacy list."""
     ui_configured = bool(params.get(ui_configured_key))
-    extra_raw = str(params.get(extra_key) or "").strip()
+    extra_raw = str(params.get(extra_key) or "")
+    invalid: list[str] = []
+
+    def parse(raw: Any) -> list[ShopBuyRule]:
+        parsed = parse_shop_buy_rules(raw, default_currency=default_currency, errors=invalid)
+        if default_currency is None:
+            for rule in parsed:
+                if rule.currency is not None:
+                    invalid.append(f"「{rule.raw}」仅黑月总部支持指定币种")
+        return parsed
+
+    def rejected() -> bool:
+        if invalid and errors is not None:
+            errors.extend(invalid)
+        return bool(invalid)
+
     picked_entries = sorted(
         (str(key), str(val).strip())
         for key, val in params.items()
         if str(key).startswith(pick_prefix) and val is not None and not isinstance(val, bool) and str(val).strip()
     )
 
-    if legacy_key in params and not ui_configured and not picked_entries and not extra_raw:
-        return parse_shop_buy_rules(params.get(legacy_key), default_currency=default_currency)
+    if legacy_key in params and not ui_configured and not picked_entries and not extra_raw.strip():
+        legacy_rules = parse(params.get(legacy_key))
+        return [] if rejected() else legacy_rules
 
-    if ui_configured or picked_entries or extra_raw:
+    if ui_configured or picked_entries or extra_raw.strip():
         dedup_picked: list[ShopBuyRule] = []
         picked_keys: set[tuple[str, str | None, str | None]] = set()
         for _key, raw_item in picked_entries:
-            for rule in parse_shop_buy_rules(raw_item, default_currency=default_currency):
+            for rule in parse(raw_item):
                 dedup_key = (rule.item_name, rule.period, rule.currency)
                 if dedup_key not in picked_keys:
                     picked_keys.add(dedup_key)
                     dedup_picked.append(rule)
 
-        extra_rules = parse_shop_buy_rules(extra_raw, default_currency=default_currency)
+        extra_rules = parse(extra_raw)
+        # An invalid override must not expose the uncapped checkbox underneath it.
+        if rejected():
+            return []
         pinned_rules: list[ShopBuyRule] = []
         pinned_keys: set[tuple[str, str | None, str | None]] = set()
         in_place_overrides: dict[tuple[str, str | None, str | None], ShopBuyRule] = {}

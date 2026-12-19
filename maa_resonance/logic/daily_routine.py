@@ -485,8 +485,9 @@ def find_revenue_ranking_stamp_point(stamp_entries: list[dict[str, Any]]) -> tup
 
 def parse_like_progress(badge_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
     """Parse daily like counter such as '1/3?' or '3/3？' into (current, total)."""
+    readings = set()
     for entry in badge_entries:
-        if not isinstance(entry, dict):
+        if not trusted_entry(entry):
             continue
         cleaned = _clean(entry.get("text")).translate(_DIGIT_CONFUSIONS)
         match = re.search(r"(\d{1,2})\s*/\s*(\d{1,2})", cleaned)
@@ -494,14 +495,14 @@ def parse_like_progress(badge_entries: list[dict[str, Any]]) -> tuple[int, int] 
             continue
         current = int(match.group(1))
         total = int(match.group(2))
-        if total > 0 and 0 <= current <= total:
-            return current, total
-    return None
+        if total == 3 and 0 <= current <= total:
+            readings.add((current, total))
+    return readings.pop() if len(readings) == 1 else None
 
 
 def has_like_limit_toast(toast_entries: list[dict[str, Any]]) -> bool:
     """Return True when '点赞数量已达上限' banner is visible."""
-    texts = [_clean(e.get("text")) for e in toast_entries if isinstance(e, dict)]
+    texts = [_clean(e.get("text")) for e in toast_entries if trusted_entry(e)]
     return any("已达上限" in t or "点赞数量" in t for t in texts)
 
 
@@ -966,22 +967,41 @@ def is_event_checkin_screen_entries(
     return day_hits >= 2
 
 
-def find_event_checkin_first_card_point(card_entries: list[dict[str, Any]]) -> tuple[int, int]:
-    """Find the leftmost DAY card center on the Event Check-in screen."""
-    candidates: list[tuple[int, int, int]] = []
-    for entry in card_entries:
-        if not isinstance(entry, dict):
+def first_checkin_day(card_entries: list[dict[str, Any]]) -> tuple[str, tuple[int, int]] | None:
+    """Return a visible day and its target together, so OCR jitter cannot create a new day."""
+    candidates = []
+    labels = [(_clean(e.get("text")).upper(), _entry_center(e)) for e in card_entries if trusted_entry(e)]
+    for text, center in labels:
+        if not center:
             continue
-        cleaned = _clean(entry.get("text")).upper()
-        if re.search(r"\d+\s*DAY", cleaned):
-            center = _entry_center(entry)
-            if center is not None:
-                candidates.append((center[0], center[0], center[1]))
-    if candidates:
-        candidates.sort(key=lambda item: item[0])
-        _, cx, cy = candidates[0]
-        return cx, min(500, cy + 120)
-    return CHECKIN_FIRST_CARD_FALLBACK
+        day = re.fullmatch(r"D?(\d{1,2})\.?DAY", text)
+        if day:
+            candidates.append((center[0], center[1], day[1]))
+        elif text == "DAY":
+            # PC can split "32." and "DAY" into overlapping, offset boxes.
+            for number, point in labels:
+                part = re.fullmatch(r"D?(\d{1,2})\.?", number)
+                if part and point and 0 < center[0] - point[0] <= 85 and abs(center[1] - point[1]) <= 35:
+                    candidates.append((center[0], point[1], part[1]))
+    if not candidates:
+        return None
+    cx, cy, label = min(candidates)
+    return label.lstrip("0") or "0", (cx, min(500, cy + 120))
+
+
+def find_event_checkin_first_card_point(card_entries: list[dict[str, Any]]) -> tuple[int, int]:
+    day = first_checkin_day(card_entries)
+    return day[1] if day else CHECKIN_FIRST_CARD_FALLBACK
+
+
+def checkin_claimed_at(entries: list[dict[str, Any]], point: tuple[int, int]) -> bool:
+    for row in entries:
+        if not trusted_entry(row) or _clean(row.get("text")) not in _RIBBON_CLAIMED_KEYWORDS:
+            continue
+        center = _entry_center(row)
+        if center and abs(center[0] - point[0]) <= 65 and abs(center[1] - point[1]) <= 45:
+            return True
+    return False
 
 
 def is_event_checkin_first_card_highlighted(image: Any) -> bool:

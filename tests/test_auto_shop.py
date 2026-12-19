@@ -80,6 +80,46 @@ def _paint_bgr(img: np.ndarray, x1: int, y1: int, x2: int, y2: int, bgr: tuple[i
 
 
 class AutoShopLogicTest(unittest.TestCase):
+    def test_invalid_rule_does_not_fall_back_to_uncapped_checkbox_or_gold(self):
+        options = dict(pick_prefix="pick_", extra_key="extra", legacy_key="items",
+                       ui_configured_key="ui", default_items=DEFAULT_HQ_GOLD_ITEMS, default_currency="gold")
+        for suffix in (
+            "@采购券*0", "@采购券*01", "@采购劵", "@桦石*0", "@金币*", "@券@金币",
+            "×0", "x01", "X-1", "*1*2", "*2@券*1", ":每周", "*3abc", "＊0", "@",
+        ):
+            with self.subTest(suffix=suffix):
+                invalid = "自观测胶卷:日" + suffix
+                self.assertEqual(parse_shop_buy_rules(invalid, default_currency="gold"), [])
+                errors = []
+                rules = resolve_shop_buy_rules(
+                    {"pick_01": "自观测胶卷:日", "extra": "进货采买书:周*1\n" + invalid},
+                    errors=errors, **options,
+                )
+                self.assertEqual(rules, [])
+                self.assertIn("第 2 行", errors[0])
+                self.assertIn(invalid, errors[0])
+                self.assertEqual(resolve_shop_buy_rules({"items": invalid}, **options), [])
+        valid = "＾自观测胶卷：日＠采购券＊1"
+        self.assertEqual(resolve_shop_buy_rules({"extra": valid}, **options),
+                         [ShopBuyRule(valid, "自观测胶卷", "daily", "ticket", 1, True)])
+
+    def test_invalid_enabled_list_stops_before_navigating(self):
+        with offline_agent_import():
+            from agent import auto_shop_action as action
+        for key in ("hq_gold_extra", "hq_ticket_extra", "hq_gold_items", "fuming_extra", "chamber_extra"):
+            params = {key: "自观测胶卷:日@采购券*0", "hq_ticket_enabled": True}
+            argv = SimpleNamespace(node_name="AutoShopStart", custom_action_param=params)
+            with (
+                self.subTest(key=key),
+                patch.object(action, "open_drawer") as drawer,
+                patch.object(action, "tap_point") as tap,
+                patch("builtins.print") as message,
+            ):
+                self.assertFalse(action.AutoShopRunAction().run(SimpleNamespace(), argv).success)
+                drawer.assert_not_called()
+                tap.assert_not_called()
+                self.assertIn("自观测胶卷:日@采购券*0", str(message.call_args_list))
+
     def test_rule_parsing_and_name_matching(self) -> None:
         rules = parse_shop_buy_rules(
             "拉普拉斯协议:周, 追加注资申请书:月, 进货采买书@铁盟币, 本源之弦:月@采购券, 自观测胶卷:日@桦石",

@@ -33,6 +33,30 @@ def row(text, x=700, y=200):
 
 
 class IslandLiveRegressionTests(unittest.TestCase):
+    def test_trash_only_task_reports_failed_entry_or_collect_tap(self):
+        for failure in ("TapBroom", "TapCollect"):
+            with self.subTest(failure=failure), TemporaryDirectory() as tmp, ExitStack() as stack:
+                scan = action._scan_and_maybe_collect_trash
+                fake = self._mock_daily_run(stack, tmp)
+                fake["_resolve_plan_params"].return_value.update(enabled_modules=["collect_trash"],
+                                                                 mod_pick_collect_trash=True)
+                fake["_scan_and_maybe_collect_trash"].side_effect = scan
+                fake["tap_point"].side_effect = lambda ctx, node, pt: not node.endswith(failure)
+
+                def read(_, frame, name, roi, **kwargs):
+                    if name.endswith("TrashBtns"):
+                        return [row("一键收取", 1168, 644)]
+                    if name.endswith("TrashSto"):
+                        return [row("400/2700")]
+                    return []
+
+                fake["ocr_roi"].side_effect = read
+                receipt = self._daily_result(tmp, False)
+                self.assertEqual([(s["stage"], s["status"]) for s in receipt["skipped"]],
+                                 [("collect_trash", "failed")])
+                self.assertTrue(fake["tap_point"].call_args.args[1].endswith(failure))
+                fake["_return_to_lobby_from_island"].assert_called_once()
+
     def test_pc_slow_drawer_mumu_empty_drawer_and_changed_page(self):
         # 第 47 包 PC 两次早期轮询只读到 SUPERMAN，回主页时才出现好友页签。
         header = [row("FRIEND"), row("好友"), row("清扫"), row("治安"), row("访问记录")]

@@ -297,6 +297,11 @@ class EventStageFarmNavigateAction(CustomAction):
     @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         state = _stage_state(context, argv)
+        # Formation retries are only valid on the original screen. A return to
+        # Start after a restart cannot prove that the previous tap was rejected.
+        if state.get("formation_attempts"):
+            print("[EventStageFarm] 重连前已提交开战，未确认结算，停止刷关。请核对场次和澄明度。", flush=True)
+            return CustomAction.RunResult(success=False)
         state["auto_wait_ticks"] = 0
         state["auto_toggle_attempts"] = 0
         state["done"] = False

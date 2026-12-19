@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Callable
 
 from maa.agent.agent_server import AgentServer
 from maa.context import Context
@@ -115,7 +115,8 @@ from maa_resonance.logic.daily_routine import (
     find_dispatch_report_action_point,
     find_drawer_entry_point,
     find_eternal_supply_claim_point,
-    find_event_checkin_first_card_point,
+    checkin_claimed_at,
+    first_checkin_day,
     find_friend_support_coin_point,
     find_generic_checkin_claim_point,
     find_lobby_revenue_pill_point,
@@ -177,6 +178,9 @@ def _ocr_roi(
     node_name: str,
     roi: tuple[int, int, int, int],
 ) -> list[dict[str, Any]]:
+    if roi in (CHECKIN_HEADER_ROI, CHECKIN_CARDS_ROI, CHECKIN_RIBBON_DAY_ROI, CHECKIN_RIBBON_STATUS_ROI,
+               CHECKIN_GENERIC_BTN_ROI, REVENUE_LIKE_BADGE_ROI, REVENUE_LIMIT_TOAST_ROI):
+        return [e for e in ocr_roi(context, image, node_name, roi, include_score=True) if trusted_entry(e)]
     if roi in (PASS_TITLE_ROI, MAIL_BOTTOM_ROI, MAIL_CLAIM_ALL_ROI, MAIL_STATUS_ROI,
                DISPATCH_HEADER_ROI, DISPATCH_CARD_STRIP_ROI, DISPATCH_CLAIM_BTN_ROI, DISPATCH_REPORT_BTN_ROI,
                MALL_WIDE_BAR_ROI, ETERNAL_SUPPLY_HEADER_ROI, ETERNAL_SUPPLY_GRID_ROI, ETERNAL_SUPPLY_STATUS_ROI,
@@ -323,7 +327,7 @@ def _open_drawer(context: Context, prefix: str) -> tuple[Any | None, list[dict[s
 class DailyRoutineMailAction(CustomAction):
     """Check attachment state, then claim once if needed and check for a receipt."""
 
-    def _check_claim(self, context: Context, prefix: str, *, pending: bool) -> bool:
+    def _check_claim(self, context: Context, prefix: str) -> bool:
         received = False
         for attempt in range(3):
             def inspect(frame: Any, index: int) -> str | None:
@@ -337,7 +341,7 @@ class DailyRoutineMailAction(CustomAction):
                 if not is_mail_screen_entries(_ocr_roi(context, frame, f"{tag}Bottom", MAIL_BOTTOM_ROI)):
                     return None
                 state = mail_attachment_state(_ocr_roi(context, frame, f"{tag}Rows", MAIL_STATUS_ROI))
-                if state == "claimed" or (index >= 3 and state == "unknown" and (received or not pending)):
+                if state == "claimed" or (index >= 3 and state == "unknown" and received):
                     return state
                 return None  # A pending list can remain visible until the receipt arrives.
 
@@ -356,7 +360,7 @@ class DailyRoutineMailAction(CustomAction):
             if result == "claimed":
                 print("[DailyRoutine] 已复核四封可见邮件均显示已领取。", flush=True)
                 return True
-            if result == "unknown" and (received or (not pending and attempt == 0)):
+            if result == "unknown" and received:
                 print("[DailyRoutine] 已检查邮箱，附件状态未能完整读取。", flush=True)
                 return True
             break
@@ -435,7 +439,7 @@ class DailyRoutineMailAction(CustomAction):
         if not _tap_point(context, f"{prefix}ClaimAll", claim_pt):
             return CustomAction.RunResult(success=False)
         print("[DailyRoutine] 已点击邮箱「一键领取」，正在核对结果。", flush=True)
-        checked = self._check_claim(context, prefix, pending=pending or badge is None)
+        checked = self._check_claim(context, prefix)
         if _is_stopping(context):
             return CustomAction.RunResult(success=False)
         returned = _return_to_lobby(context, f"{prefix}Done")
@@ -745,6 +749,7 @@ class DailyRoutineRevenueLikeAction(CustomAction):
 
         attempts_by_row: dict[int, int] = {}
         swipes = 0
+        completed = False
         for step in range(8):
             if not _dismiss_reward_popup_if_present(context, f"{prefix}StepDismiss{step}"):
                 return CustomAction.RunResult(success=False)
@@ -755,6 +760,7 @@ class DailyRoutineRevenueLikeAction(CustomAction):
             toast_entries = _ocr_roi(context, img, f"{prefix}Toast{step}", REVENUE_LIMIT_TOAST_ROI)
             if has_like_limit_toast(toast_entries):
                 print("[DailyRoutine] 检测到「点赞数量已达上限」，排行榜点赞完成。", flush=True)
+                completed = True
                 break
 
             badge_entries = _ocr_roi(context, img, f"{prefix}Badge{step}", REVENUE_LIKE_BADGE_ROI)
@@ -764,6 +770,7 @@ class DailyRoutineRevenueLikeAction(CustomAction):
                     f"[DailyRoutine] 营收排行榜点赞完成（{cur_progress[0]}/{cur_progress[1]}）。",
                     flush=True,
                 )
+                completed = True
                 break
 
             candidates = [
@@ -792,8 +799,22 @@ class DailyRoutineRevenueLikeAction(CustomAction):
 
             break
 
+        if not completed:
+            # The final iteration may have submitted a like. Allow a late counter
+            # or toast to arrive without sending another tap.
+            def verify(frame: Any, index: int) -> bool:
+                badge = _ocr_roi(context, frame, f"{prefix}LastBadge{index}", REVENUE_LIKE_BADGE_ROI)
+                return parse_like_progress(badge) == (3, 3) or has_like_limit_toast(
+                    _ocr_roi(context, frame, f"{prefix}LastToast{index}", REVENUE_LIMIT_TOAST_ROI)
+                )
+
+            _, completed, aborted = _poll_screen(context, verify, initial_delay=0.2, interval=0.35, max_checks=3)
+            if aborted:
+                return CustomAction.RunResult(success=False)
+            if not completed:
+                print("[DailyRoutine] 未确认营收排行榜点赞达到上限，停止尝试。", flush=True)
         returned = _return_to_lobby(context, f"{prefix}Done")
-        return CustomAction.RunResult(success=returned and not _is_stopping(context))
+        return CustomAction.RunResult(success=bool(completed) and returned and not _is_stopping(context))
 
 
 
@@ -1328,12 +1349,30 @@ class DailyRoutineEventCheckinAction(CustomAction):
     """Open Activity Hub -> 限时活动 and claim all available '*签到' event rewards."""
 
     @staticmethod
-    def _ribbon_sig(
-        day_entries: list[dict[str, Any]],
-        status_entries: list[dict[str, Any]],
-    ) -> tuple[tuple[int, str], ...]:
-        cols = parse_ribbon_checkin_columns(day_entries, status_entries)
-        return tuple((int(col["x"]) // 25, str(col["status"])) for col in cols)
+    def _verify_claim(
+        context: Context, prefix: str, changed: Callable[[Any, str], bool],
+    ) -> bool:
+        """Only a receipt or a positive change at the selected reward proves a claim."""
+        def inspect(frame: Any, index: int) -> str | None:
+            tag = f"{prefix}Verify{index}"
+            overlay = _reward_overlay(context, frame, tag)
+            if overlay:
+                return overlay
+            return "claimed" if changed(frame, tag) else None
+
+        for attempt in range(2):
+            frame, result, aborted = _poll_screen(
+                context, inspect, initial_delay=0.65 if not attempt else 0.2, interval=0.35, max_checks=4,
+            )
+            if aborted or not result:
+                return False
+            if result == "claimed":
+                return True
+            if not _close_reward(context, frame, f"{prefix}Close{attempt}", result):
+                return False
+            if result == "receipt":
+                return True
+        return False
 
     def _claim_horizontal_checkin(
         self,
@@ -1344,37 +1383,31 @@ class DailyRoutineEventCheckinAction(CustomAction):
         *,
         had_red_dot: bool,
     ) -> tuple[bool, int]:
-        claimed = 0
-        pending_red_dot = had_red_dot
-        for step in range(2):
-            if step == 0:
-                img = init_img
-                header_entries, card_entries = init_payload
-            else:
-                img = safe_screencap(context)
-                if img is None:
-                    return False, claimed
-                header_entries = _ocr_roi(context, img, f"{prefix}Hdr{step}", CHECKIN_HEADER_ROI)
-                card_entries = _ocr_roi(context, img, f"{prefix}Cards{step}", CHECKIN_CARDS_ROI)
-                if not is_event_checkin_screen_entries(header_entries, card_entries):
-                    break
-            can_claim = (pending_red_dot and step == 0) or is_event_checkin_first_card_highlighted(img)
-            if not can_claim:
-                break
-            tap_pt = find_event_checkin_first_card_point(card_entries)
-            if not _tap_point(context, f"{prefix}TapDay{step}", tap_pt):
-                return False, claimed
-            if not sleep_with_stop(context, 1.0):
-                return False, claimed
-            if not _dismiss_reward_popup_if_present(
-                context,
-                f"{prefix}Dismiss{step}",
-                dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
-            ):
-                return False, claimed
-            claimed += 1
-            pending_red_dot = False
-        return True, claimed
+        highlighted = is_event_checkin_first_card_highlighted(init_img)
+        if not had_red_dot and not highlighted:
+            return True, 0
+        day = first_checkin_day(init_payload[1])
+        if day is None:
+            return False, 0
+        label, point = day
+        if checkin_claimed_at(init_payload[1], point):
+            return True, 0
+
+        def claimed(frame: Any, tag: str) -> bool:
+            cards = _ocr_roi(context, frame, f"{tag}Cards", CHECKIN_CARDS_ROI)
+            current = first_checkin_day(cards)
+            if not current or current[0] != label or abs(current[1][0] - point[0]) > 35:
+                return False
+            return checkin_claimed_at(cards, point) or (
+                highlighted and not is_event_checkin_first_card_highlighted(frame)
+                and is_event_checkin_screen_entries(_ocr_roi(context, frame, f"{tag}Hdr", CHECKIN_HEADER_ROI), cards)
+            )
+
+        # Each activity is visited once. A persistent highlight is not a second reward.
+        if not _tap_point(context, f"{prefix}TapDay0", point):
+            return False, 0
+        ok = self._verify_claim(context, prefix, claimed)
+        return ok, int(ok)
 
     def _claim_ribbon_checkin(
         self,
@@ -1387,12 +1420,11 @@ class DailyRoutineEventCheckinAction(CustomAction):
     ) -> tuple[bool, int]:
         claimed = 0
         scrolled_right = False
-        pending_img = init_img
+        tapped_columns: list[int] = []
         pending_payload: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = init_payload
 
         for step in range(4):
             if pending_payload is not None:
-                img = pending_img
                 day_entries, status_entries = pending_payload
                 pending_payload = None
             else:
@@ -1426,31 +1458,21 @@ class DailyRoutineEventCheckinAction(CustomAction):
             if tap_pt is None:
                 break
 
-            before_sig = self._ribbon_sig(day_entries, status_entries)
+            if any(abs(x - tap_pt[0]) <= 45 for x in tapped_columns):
+                break
+            tapped_columns.append(tap_pt[0])
             if not _tap_point(context, f"{prefix}RibTap{step}", tap_pt):
                 return False, claimed
-            if not sleep_with_stop(context, 1.0):
-                return False, claimed
-            if not _dismiss_reward_popup_if_present(
-                context,
-                f"{prefix}RibDismiss{step}",
-                dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
-            ):
-                return False, claimed
 
-            after_img = safe_screencap(context)
-            if after_img is None:
+            def column_claimed(frame: Any, tag: str) -> bool:
+                days = _ocr_roi(context, frame, f"{tag}RibAfterDay", CHECKIN_RIBBON_DAY_ROI)
+                badges = _ocr_roi(context, frame, f"{tag}RibAfterStat", CHECKIN_RIBBON_STATUS_ROI)
+                return any(abs(col["x"] - tap_pt[0]) <= 55 and col["status"] == "claimed"
+                           for col in parse_ribbon_checkin_columns(days, badges))
+
+            if not self._verify_claim(context, f"{prefix}Rib{step}", column_claimed):
                 return False, claimed
-            after_day = _ocr_roi(context, after_img, f"{prefix}RibAfterDay{step}", CHECKIN_RIBBON_DAY_ROI)
-            after_status = _ocr_roi(context, after_img, f"{prefix}RibAfterStat{step}", CHECKIN_RIBBON_STATUS_ROI)
-            after_sig = self._ribbon_sig(after_day, after_status)
-            col_roi = (max(260, tap_pt[0] - 55), 480, 110, 180)
-            changed = (after_sig != before_sig) or images_differ_in_roi(img, after_img, col_roi, threshold=12.0)
-            if not changed:
-                break
             claimed += 1
-            pending_img = after_img
-            pending_payload = (after_day, after_status)
 
         return True, claimed
 
@@ -1462,43 +1484,28 @@ class DailyRoutineEventCheckinAction(CustomAction):
         init_entries: list[dict[str, Any]],
     ) -> tuple[bool, int]:
         claimed = 0
-        pending_img = init_img
-        pending_entries: list[dict[str, Any]] | None = init_entries
+        tapped: list[tuple[int, int]] = []
+        gen_entries = init_entries
         for step in range(2):
-            if pending_entries is not None:
-                img = pending_img
-                gen_entries = pending_entries
-                pending_entries = None
-            else:
+            if step:
                 img = safe_screencap(context)
                 if img is None:
                     return False, claimed
                 gen_entries = _ocr_roi(context, img, f"{prefix}Gen{step}", CHECKIN_GENERIC_BTN_ROI)
             tap_pt = find_generic_checkin_claim_point(gen_entries)
-            if tap_pt is None:
+            if tap_pt is None or any(abs(x - tap_pt[0]) <= 50 and abs(y - tap_pt[1]) <= 35 for x, y in tapped):
                 break
+            tapped.append(tap_pt)
             if not _tap_point(context, f"{prefix}GenTap{step}", tap_pt):
                 return False, claimed
-            if not sleep_with_stop(context, 1.0):
+
+            def button_claimed(frame: Any, tag: str) -> bool:
+                entries = _ocr_roi(context, frame, f"{tag}GenAfter", CHECKIN_GENERIC_BTN_ROI)
+                return checkin_claimed_at(entries, tap_pt)
+
+            if not self._verify_claim(context, f"{prefix}Gen{step}", button_claimed):
                 return False, claimed
-            if not _dismiss_reward_popup_if_present(
-                context,
-                f"{prefix}GenDismiss{step}",
-                dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
-            ):
-                return False, claimed
-            after_img = safe_screencap(context)
-            if after_img is None:
-                return False, claimed
-            after_entries = _ocr_roi(context, after_img, f"{prefix}GenAfter{step}", CHECKIN_GENERIC_BTN_ROI)
-            after_pt = find_generic_checkin_claim_point(after_entries)
-            btn_roi = (max(260, tap_pt[0] - 60), max(240, tap_pt[1] - 30), 120, 60)
-            changed = (after_pt != tap_pt) or images_differ_in_roi(img, after_img, btn_roi, threshold=12.0)
-            if not changed:
-                break
             claimed += 1
-            pending_img = after_img
-            pending_entries = after_entries
         return True, claimed
 
     def _claim_current_checkin_page(
@@ -1512,17 +1519,19 @@ class DailyRoutineEventCheckinAction(CustomAction):
         def _detect_page(frame: Any, idx: int) -> tuple[str, Any] | None:
             hdr = _ocr_roi(context, frame, f"{prefix}HdrReady{idx}", CHECKIN_HEADER_ROI)
             cards = _ocr_roi(context, frame, f"{prefix}CardsReady{idx}", CHECKIN_CARDS_ROI)
-            if any("启程签到" in str(e.get("text") or "") for e in hdr if isinstance(e, dict)):
+            if first_checkin_day(cards) and any("启程签到" in str(e.get("text") or "") for e in hdr):
                 return ("horizontal", (hdr, cards))
             day_e = _ocr_roi(context, frame, f"{prefix}RibDayReady{idx}", CHECKIN_RIBBON_DAY_ROI)
             status_e = _ocr_roi(context, frame, f"{prefix}RibStatReady{idx}", CHECKIN_RIBBON_STATUS_ROI)
             if is_ribbon_checkin_screen_entries(day_e, status_e):
                 return ("ribbon", (day_e, status_e))
-            if is_event_checkin_screen_entries(hdr, cards):
+            if first_checkin_day(cards) and is_event_checkin_screen_entries(hdr, cards):
                 return ("horizontal", (hdr, cards))
             gen_e = _ocr_roi(context, frame, f"{prefix}GenReady{idx}", CHECKIN_GENERIC_BTN_ROI)
             if find_generic_checkin_claim_point(gen_e) is not None:
                 return ("generic", gen_e)
+            if any(str(e.get("text", "")).strip() in ("今日已签到", "今日已签", "今日已领取") for e in gen_e):
+                return ("done", None)
             return None
 
         init_img, matched, aborted = _poll_screen(
@@ -1535,10 +1544,12 @@ class DailyRoutineEventCheckinAction(CustomAction):
         if aborted:
             return False, 0
         if matched is None:
-            print(f"[DailyRoutine] 限时签到「{card_label}」未识别到可领面板，跳过。", flush=True)
-            return True, 0
+            print(f"[DailyRoutine] 限时签到「{card_label}」未识别到签到面板，状态未核实。", flush=True)
+            return False, 0
 
         kind, payload = matched
+        if kind == "done":
+            return True, 0
         if kind == "horizontal":
             ok, claimed = self._claim_horizontal_checkin(
                 context,
@@ -1559,9 +1570,10 @@ class DailyRoutineEventCheckinAction(CustomAction):
             ok, claimed = self._claim_generic_checkin(context, prefix, init_img, payload)
 
         if not ok:
+            print(f"[DailyRoutine] 限时签到「{card_label}」未确认领取结果，不再重复点击。", flush=True)
             return False, claimed
         if claimed > 0:
-            print(f"[DailyRoutine] 限时签到「{card_label}」已领取 {claimed} 次奖励。", flush=True)
+            print(f"[DailyRoutine] 限时签到「{card_label}」已核实领取 {claimed} 次奖励。", flush=True)
         else:
             print(f"[DailyRoutine] 限时签到「{card_label}」今日已签或暂无可领项。", flush=True)
         return True, claimed
@@ -1586,7 +1598,9 @@ class DailyRoutineEventCheckinAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             sidebar_entries = _ocr_roi(context, img, f"{prefix}Sidebar{scroll_idx}", ACTIVITY_HUB_SIDEBAR_ROI)
             if not is_activity_hub_entries(sidebar_entries):
-                break
+                print("[DailyRoutine] 未能确认活动列表，签到检查未完成。", flush=True)
+                _return_to_lobby(context, f"{prefix}SidebarAbort", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
+                return CustomAction.RunResult(success=False)
 
             if scroll_idx == 0 and not is_category_expanded(sidebar_entries, "限时活动"):
                 cat_pt = find_activity_category_point(sidebar_entries, "限时活动")
@@ -1619,6 +1633,8 @@ class DailyRoutineEventCheckinAction(CustomAction):
                     had_red_dot=had_red_dot,
                 )
                 if not ok:
+                    if not _is_stopping(context):
+                        _return_to_lobby(context, f"{prefix}ClaimAbort", dismiss_point=REWARD_POPUP_TOP_SAFE_POINT)
                     return CustomAction.RunResult(success=False)
                 checked_count += 1
                 total_claimed += card_claimed

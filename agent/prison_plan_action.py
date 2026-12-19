@@ -1630,11 +1630,22 @@ def _enter_daily_orders_screen(
     return ord_img, True, True, False
 
 
+def _order_action_ocr(
+    context: Context, frame: Any, name: str, roi: tuple[int, int, int, int],
+) -> list[dict[str, Any]]:
+    entries = ocr_roi(context, frame, name, roi, include_score=True, filtered_only=True)
+    return [entry for entry in entries if trusted_entry(entry, min_score=.8)]
+
+
 def _read_daily_order_card(
     context: Context, frame: Any, prefix: str, tag: str, *, keep_unverified: bool = False,
 ) -> dict[str, Any] | None:
-    body = ocr_roi(context, frame, f"{prefix}Body{tag}", ORDERS_BODY_ROI, include_score=True)
-    buttons = ocr_roi(context, frame, f"{prefix}Btn{tag}", ORDERS_DELIVER_BUTTON_ROI, include_score=True)
+    if keep_unverified:
+        body = ocr_roi(context, frame, f"{prefix}Body{tag}", ORDERS_BODY_ROI, include_score=True)
+        buttons = ocr_roi(context, frame, f"{prefix}Btn{tag}", ORDERS_DELIVER_BUTTON_ROI, include_score=True)
+    else:
+        body = _order_action_ocr(context, frame, f"{prefix}Body{tag}", ORDERS_BODY_ROI)
+        buttons = _order_action_ocr(context, frame, f"{prefix}Btn{tag}", ORDERS_DELIVER_BUTTON_ROI)
     card = parse_single_order_card(body, buttons, order_type="daily")
     if card is None:
         return None
@@ -2666,7 +2677,7 @@ def _order_receipt_confirmed(
 ) -> bool:
     if frame is None:
         return False
-    slots = ocr_roi(context, frame, f"{prefix}Slots{tag}", ORDERS_RIGHT_SLOTS_ROI)
+    slots = _order_action_ocr(context, frame, f"{prefix}Slots{tag}", ORDERS_RIGHT_SLOTS_ROI)
     if _order_slot_dispatching(slots, slot_y):
         return True
     after = _read_daily_order_card(context, frame, f"{prefix}After", tag)
@@ -2712,7 +2723,7 @@ def _exec_deliver_orders(
         state.add_skipped("do", "order_deliver", "黑月订单", "未能进入黑月运输订单页，跳过交付。")
         return
 
-    slot_entries = ocr_roi(context, ord_img, f"{prefix}ExecOrdSlots", ORDERS_RIGHT_SLOTS_ROI)
+    slot_entries = _order_action_ocr(context, ord_img, f"{prefix}ExecOrdSlots", ORDERS_RIGHT_SLOTS_ROI)
     slot_points = _unlocked_order_slot_points(slot_entries)
     acted_any = False
     if not slot_points:
@@ -2799,7 +2810,7 @@ def _exec_deliver_orders(
                     f"槽位#{idx + 1}（{card['item_name']}×{card['quantity']}）可免费删除但已关闭「低效订单免费删除」。",
                 )
                 continue
-            del_entries = ocr_roi(context, cur_img, f"{prefix}ExecOrdDelBtn{idx}_{round_no}", ORDERS_DELETE_BTN_ROI)
+            del_entries = _order_action_ocr(context, cur_img, f"{prefix}ExecOrdDelBtn{idx}_{round_no}", ORDERS_DELETE_BTN_ROI)
             del_pt = None
             for entry in _merge_horizontal_adjacent(del_entries, max_gap_x=12, max_row_diff=12.0):
                 if _clean_text(entry.get("text")) in ("删除", "删除订单", "免费删除"):

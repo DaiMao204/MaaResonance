@@ -105,6 +105,21 @@ class SecurityAgencyRuntimeTest(unittest.TestCase):
         self.assertIsNone(self.state["pending_target"])
         self.assertFalse(self.state["attempted"])
 
+    def test_unverified_city_or_lost_queue_target_does_not_count_as_processed(self):
+        for city, slots in ((None, [self.slot]), (self.argv.image, []),
+                            (self.argv.image, [dict(self.slot, text="低温灾害")])):
+            with self.subTest(city=city, slots=slots):
+                self.city.return_value = city
+                self.slots = slots
+                self.assertFalse(self.step.run(self.context, self.argv))
+                self.assertFalse(self.state["done"])
+                self.assertFalse(self.state["attempted"])
+                self.assertEqual(self.state["completed_runs"], 0)
+                self.tap.assert_not_called()
+        self.state["queue"] = []
+        self.assertTrue(self.step.run(self.context, self.argv))
+        self.assertTrue(self.state["done"])
+
     def test_unconfirmed_input_never_completes_fixed_run(self):
         self.assertTrue(self.step.run(self.context, self.argv))
         self.assertTrue(self.step.run(self.context, self.argv))
@@ -533,8 +548,18 @@ class SecurityAgencyRuntimeTest(unittest.TestCase):
 
     def test_final_enemy_level_must_be_read_when_a_cap_is_set(self):
         self.options["max_enemy_level"] = 60
+        self.assertFalse(self.step.run(self.context, self.argv))
+        self.assertEqual([c.args[1] for c in self.tap.call_args_list], ["TestTapTargetSlot"])
+        self.assertFalse(self.state["attempted"])
+        self.assertFalse(self.state["done"])
+        self.assertEqual(self.state["completed_runs"], 0)
+
+    def test_confirmed_over_limit_level_is_skipped_without_a_fight(self):
+        self.options["max_enemy_level"] = 60
+        self.level = [dict(text="敌方等级：61", box=[714, 558, 127, 21])]
         self.assertTrue(self.step.run(self.context, self.argv))
         self.assertEqual([c.args[1] for c in self.tap.call_args_list], ["TestTapTargetSlot"])
+        self.assertTrue(self.state["done"])
         self.assertEqual(self.state["completed_runs"], 0)
 
     def test_failed_lobby_navigation_leaves_completion_unset(self):

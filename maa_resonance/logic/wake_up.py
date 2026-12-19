@@ -61,14 +61,20 @@ def _download_failed(entries: list[dict[str, Any]]) -> bool:
 def parse_resource_download_mb(entries: list[dict[str, Any]]) -> float | None:
     """Read the complete size. An unreadable prompt is never a zero-byte update."""
     prompt = _download_prompt(entries)
-    if prompt is None:
+    if prompt is None or prompt != _download_prompt([e for e in entries if trusted_entry(e)]):
         return None
-    # Do not accept a suffix of a malformed number, e.g. the 24 in 1,024 MB.
-    matches = re.findall(r"(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?(GB|MB|KB)", prompt)
-    if len(matches) != 1:
+    # Bind the amount to the download label. A capacity or transfer speed
+    # elsewhere in the dialog cannot establish the download size.
+    match = re.match(
+        r"[（(,：:]*(?:大小|总大小|下载大小)?[：:]?(?:共计|共|约|为)?"
+        r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(\.[0-9]+)?(GB|MB|KB)"
+        r"(?![/／每A-Z])",
+        prompt,
+    )
+    if not match or re.search(r"\d(?:GB|MB|KB)", prompt[match.end():]):
         return None
-    integer, fraction, unit = matches[0]
-    size = float(integer.replace(",", "") + fraction)
+    integer, fraction, unit = match.groups()
+    size = float(integer.replace(",", "") + (fraction or ""))
     return size * {"GB": 1024, "MB": 1, "KB": 1 / 1024}[unit] if size > 0 else None
 
 
