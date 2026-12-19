@@ -5,10 +5,12 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from maa_resonance.logic.numeric_ocr import accepted_entries, normalize_ratio, parse_fraction, parse_integer
+from maa_resonance.logic.numeric_ocr import (
+    accepted_entries, normalize_number, normalize_ratio, parse_compact_amount, parse_fraction, parse_integer, unique_value,
+)
 from maa_resonance.logic.planning.account_snapshot import PrisonOrder
 from maa_resonance.logic.planning.catalogs import load_prison_strategy_catalog
-from maa_resonance.logic.planning.ocr_amounts import entry_score
+from maa_resonance.logic.planning.ocr_amounts import amount_fragment, entry_score
 from maa_resonance.logic.planning.prison_executor import PrisonExecutionPlan, PrisonRunReceipt
 from maa_resonance.logic.planning.prison_planner import PrisonPlanReport
 
@@ -700,15 +702,74 @@ def _filter_top_bar_icon_noise(entries: Sequence[Mapping[str, Any]]) -> list[Map
         if not text:
             continue
         box = _entry_box(entry)
-        if box is not None and box[3] >= 34 and len(text) <= 2:
+        if box is not None and len(text) <= 2 and (box[3] >= 34 or min(box[2:]) >= 30):
             continue
         cleaned.append(entry)
     return cleaned
 
 
+def _warehouse_balances(entries: Sequence[Mapping[str, Any]], *, exact: bool) -> dict[str, int]:
+    """Resolve currency identity once, both for the scan and for post-payment reads."""
+    top = _filter_top_bar_icon_noise(entries)
+    fields: dict[str, set[int | None]] = {}
+
+    def record(key: str, text: str, score: float, *, compact: bool = False) -> None:
+        amount = None
+        if score >= .8:
+            amount = parse_compact_amount(text) if compact and not exact else parse_integer(text)
+        fields.setdefault(key, set()).add(amount)
+
+    labels = {"铁盟币": "coins", "金币": "coins", "桦石": "huashi", "工票": "work_tickets"}
+    if any(label in str(e.get("text") or "") for e in top for label in labels):
+        # Do not fall back to positions on a partially read labelled bar.
+        labeled = _merge_horizontal_adjacent(top, max_gap_x=10, max_row_diff=12, separate_prices=True)
+        labeled.extend(dict(e) for e in top if _entry_box(e) is None)
+        for entry in labeled:
+            text = normalize_number(entry["text"])
+            for label, key in labels.items():
+                if text.startswith(label):
+                    raw = text[len(label):].lstrip(":：")
+                    if key == "huashi":
+                        raw = raw.removesuffix("+").removesuffix("十")
+                    record(key, raw, entry_score(entry), compact=True)
+                    break
+    else:
+        numeric = []
+        for entry in top:
+            center = _entry_center(entry)
+            text = normalize_number(entry.get("text"))
+            if (center and 10 <= center[1] <= 60 and center[0] >= 500
+                    and (re.search(r"[0-9]", text) or (text != "+" and amount_fragment(text)))):
+                numeric.append((center[0], text, entry_score(entry)))
+        numeric.sort()
+        if numeric and numeric[0][0] < 885:
+            # The old work-ticket slot overlaps the current coin slot. Never
+            # interpret the last number of an incomplete legacy bar as coins.
+            if not (len(numeric) == 3 and numeric[0][0] < 720 <= numeric[1][0] < 885
+                    <= numeric[2][0] < 1070):
+                return {}
+            for key, (_, text, score) in zip(("coins", "huashi", "work_tickets"), numeric):
+                record(key, text, score, compact=True)
+        elif any(x >= 1070 and re.search(r"[0-9]", text) for x, text, _ in numeric):
+            # One isolated number in the overlap cannot identify the layout.
+            for x, text, score in numeric:
+                if x < 1070:
+                    record("coins", text, score)
+                else:
+                    record("huashi", text.removesuffix("+").removesuffix("十"), score)
+
+    return {key: value for key, values in fields.items() if len(values) == 1
+            for value in values if value is not None}
+
+
+def warehouse_receipt_coins(entries: Sequence[Mapping[str, Any]]) -> int | None:
+    return _warehouse_balances(entries, exact=True).get("coins")
+
+
 def parse_warehouse_screen(
     top_entries: Sequence[Mapping[str, Any]],
     body_entries: Sequence[Mapping[str, Any]],
+    *, exact_balances: bool = False,
 ) -> dict[str, Any]:
     """只读解析整顿中心「仓库」页面中的两仓库存占用、铁盟币、桦石与工票。"""
     result: dict[str, Any] = {}
@@ -750,52 +811,7 @@ def parse_warehouse_screen(
     if fin_frac is not None:
         result["finished_warehouse_used"], result["finished_warehouse_cap"] = fin_frac
 
-    # 顶栏资产解析：先滤除高框单字图标噪点并使用紧邻参数合并，防铁盟币粘上相邻图标数字
-    merged_top = _merge_horizontal_adjacent(clean_top_entries, max_gap_x=10, max_row_diff=12.0)
-    unlabeled_nums: list[tuple[int, int]] = []
-    for entry in merged_top:
-        text = _clean_text(entry.get("text"))
-        center = _entry_center(entry)
-        if not text or center is None:
-            continue
-        if "铁盟币" in text or "金币" in text:
-            val = parse_cn_number(text)
-            if val is not None:
-                result["coins"] = val
-            continue
-        if "桦石" in text:
-            val = parse_cn_number(text)
-            if val is not None:
-                result["huashi"] = val
-            continue
-        if "工票" in text:
-            val = parse_cn_number(text)
-            if val is not None:
-                result["work_tickets"] = val
-            continue
-        if "/" in text:
-            continue
-        val = parse_cn_number(text)
-        if val is not None:
-            unlabeled_nums.append((center[0], val))
-
-    # 无文字标签的纯图标顶栏（常见左->右：[铁盟币, 桦石, 工票] 或 [铁盟币, 桦石]）
-    if unlabeled_nums:
-        unlabeled_nums.sort(key=lambda pair: pair[0])
-        vals = [v for _, v in unlabeled_nums]
-        if "coins" not in result:
-            large_candidates = [v for v in vals if v >= 100_000]
-            if large_candidates:
-                result["coins"] = max(large_candidates)
-        remaining_vals = [v for v in vals if v != result.get("coins")]
-        if len(remaining_vals) >= 2:
-            if "huashi" not in result:
-                result["huashi"] = remaining_vals[0]
-            if "work_tickets" not in result:
-                result["work_tickets"] = remaining_vals[1]
-        elif len(remaining_vals) == 1 and "huashi" not in result:
-            result["huashi"] = remaining_vals[0]
-
+    result.update(_warehouse_balances(top_entries, exact=exact_balances))
     return result
 
 

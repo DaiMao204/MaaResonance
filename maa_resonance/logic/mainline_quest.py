@@ -341,8 +341,8 @@ def freeport_battle_target(image: Any, labels: list[dict[str, Any]]) -> tuple[in
     return x - 62 + cx + 30, y - 16 + cy + 68
 
 
-def quest_panel_anchor(entries: list[dict[str, Any]], *, lobby: bool) -> tuple[int, int] | None:
-    """Find a unique task caption, excluding task descriptions and other categories."""
+def quest_panel_candidates(entries: list[dict[str, Any]], *, lobby: bool) -> set[tuple[int, int]]:
+    """Keep ambiguity distinct from a missed caption when trying another crop."""
     points = set()
     for entry in entries:
         if not trusted_entry(entry, min_score=.7):
@@ -356,6 +356,12 @@ def quest_panel_anchor(entries: list[dict[str, Any]], *, lobby: bool) -> tuple[i
             points.add((x, y))
         if not lobby and "主线任务" in text and 840 <= x <= 1090 and 90 <= y <= 162:
             points.add((x, y))
+    return points
+
+
+def quest_panel_anchor(entries: list[dict[str, Any]], *, lobby: bool) -> tuple[int, int] | None:
+    """Find a unique task caption, excluding task descriptions and other categories."""
+    points = quest_panel_candidates(entries, lobby=lobby)
     return next(iter(points)) if len(points) == 1 else None
 
 

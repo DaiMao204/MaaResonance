@@ -1339,11 +1339,16 @@
             }
         },
         "post_delay": 200,
-        "next": "ManualTwoCityBusinessInitialTransferStrengthCheck",
+        "next": "ManualTwoCityBusinessProductScanNeeded",
         "on_error": [
             "ManualTwoCityBusinessMarketReplanFailed",
             "ManualTwoCityBusinessProductScanNeeded"
         ]
+    },
+    "ManualTwoCityBusinessTransferStockChecked": {
+        "recognition": "Custom",
+        "custom_recognition": "manual_two_city_business_transfer_stock_checked",
+        "next": "ManualTwoCityBusinessInitialTransferStrengthCheck"
     },
     "ManualTwoCityBusinessInitialTransferStrengthCheck": {
         "recognition": {
@@ -1474,8 +1479,11 @@
             }
         },
         "post_delay": 200,
-        "next": "ManualTwoCityBusinessReturnHomeAfterBuy",
-        "on_error": "ManualTwoCityBusinessTradeEntryFailed"
+        "next": "ManualTwoCityBusinessMarketReplanFailed",
+        "on_error": [
+            "ManualTwoCityBusinessMarketReplanFailed",
+            "ManualTwoCityBusinessTradeEntryFailed"
+        ]
     },
     "ManualTwoCityBusinessInitialTransferSelectionReadyAfterRetry": {
         "recognition": {
@@ -1545,6 +1553,7 @@
         "next": "ManualTwoCityBusinessProductScanPrepare",
         "on_error": [
             "ManualTwoCityBusinessMarketReplanFailed",
+            "ManualTwoCityBusinessTransferStockChecked",
             "ManualTwoCityBusinessBuyDrinkCheck"
         ]
     },
@@ -2215,7 +2224,10 @@
             }
         },
         "post_delay": 300,
-        "next": "ManualTwoCityBusinessBuyDrinkCheck",
+        "next": [
+            "ManualTwoCityBusinessTransferStockChecked",
+            "ManualTwoCityBusinessBuyDrinkCheck"
+        ],
         "on_error": [
             "ManualTwoCityBusinessMarketReplanFailed",
             "ManualTwoCityBusinessProductScanRetryMissingTradeFields"
@@ -4059,6 +4071,7 @@
             "param": {
                 "expected": [
                     "驭照等级",
+                    "完成.{0,16}主线.{0,32}解锁",
                     "级开放",
                     "未开放",
                     "暂未开放",
@@ -4085,7 +4098,7 @@
             "ManualTwoCityBusinessDestinationUnavailableCloseAndRetry",
             "ManualTwoCityBusinessDestinationUnavailableStop"
         ],
-        "on_error": "ManualTwoCityBusinessTapGoDestination"
+        "on_error": "ManualTwoCityBusinessDepartFailed"
     },
     "ManualTwoCityBusinessDestinationUnavailableCloseAndRetry": {
         "recognition": "Custom",
@@ -4897,7 +4910,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1500,
         "next": [
@@ -5292,8 +5308,11 @@
                 ]
             }
         },
-        "post_delay": 2500,
-        "next": "ManualTwoCityBusinessFightMonitor",
+        "post_delay": 320,
+        "next": [
+            "ManualTwoCityBusinessFightRoadblockMismatch",
+            "ManualTwoCityBusinessFightCheckStart"
+        ],
         "on_error": "ManualTwoCityBusinessTravelMonitor"
     },
     "ManualTwoCityBusinessFightStartByOcr": {
@@ -5323,8 +5342,11 @@
                 ]
             }
         },
-        "post_delay": 2500,
-        "next": "ManualTwoCityBusinessFightMonitor",
+        "post_delay": 320,
+        "next": [
+            "ManualTwoCityBusinessFightRoadblockMismatch",
+            "ManualTwoCityBusinessFightCheckStart"
+        ],
         "on_error": "ManualTwoCityBusinessTravelMonitor"
     },
     "ManualTwoCityBusinessFightAutoButton": {
@@ -5341,6 +5363,66 @@
         "next": "ManualTwoCityBusinessFightMonitor",
         "on_error": "ManualTwoCityBusinessFightMonitor"
     },
+    "ManualTwoCityBusinessFightCheckStart": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "pre_delay": 0,
+        "post_delay": 900,
+        "next": [
+            "ManualTwoCityBusinessFightRoadblockMismatch",
+            "ManualTwoCityBusinessFightWaitStart"
+        ]
+    },
+    "ManualTwoCityBusinessFightWaitStart": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "pre_delay": 0,
+        "post_delay": 1120,
+        "next": [
+            "ManualTwoCityBusinessFightRoadblockMismatch",
+            "ManualTwoCityBusinessFightMonitor"
+        ]
+    },
+    "ManualTwoCityBusinessFightRoadblockMismatch": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    315,
+                    324,
+                    650,
+                    73
+                ],
+                "expected": [
+                    "^\\s*拦路怪不匹配\\s*$",
+                    "^\\s*(?:拦路怪不匹配\\s*)?method\\s*=\\s*battle\\.start_battle\\s*rc\\s*=\\s*2\\.2\\.3\\s*$"
+                ]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_stage",
+                "custom_action_param": {
+                    "stage": "行车遇敌失败",
+                    "detail": "游戏提示拦路怪不匹配，已停止跑商。请重新登录游戏并确认行车和货物状态后再继续。",
+                    "terminal_status": "failed",
+                    "level": "error"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "RunManualTwoCityBusinessDone"
+    },
     "ManualTwoCityBusinessFightMonitor": {
         "recognition": {
             "type": "DirectHit"
@@ -5356,6 +5438,7 @@
             "ManualTwoCityBusinessTrainManageScreenRecovery",
             "ManualTwoCityBusinessFightClearTeamPopupCancel",
             "ManualTwoCityBusinessFightEndButton",
+            "ManualTwoCityBusinessFightRoadblockMismatch",
             "ManualTwoCityBusinessFightStartByOcr",
             "ManualTwoCityBusinessFightFormationReady",
             "ManualTwoCityBusinessFightAutoButton",
@@ -5455,7 +5538,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 2000,
         "next": "ManualTwoCityBusinessTravelMonitor",

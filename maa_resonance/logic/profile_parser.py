@@ -12,6 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .numeric_ocr import normalize_ratio, parse_fraction, parse_integer, unique_value
+
 try:
     import numpy as np
 except Exception:  # pragma: no cover - Maa 运行环境缺 numpy 时跳过模板识别。
@@ -113,13 +115,6 @@ AVAILABLE_CITY_TEXTS = (
     "当前城市",
     "列车所在站",
 )
-CITY_DETAIL_PANEL_TEXTS = (
-    "发展度",
-    "声望",
-    "交易品",
-    "推荐等级",
-    "路程",
-)
 
 
 def read_json(path: Path, default: Any) -> Any:
@@ -204,34 +199,25 @@ def should_confirm_uid_via_drawer(
 
 
 def parse_cargo_capacity(texts: list[str]) -> int | None:
-    """Parse max cargo capacity from OCR texts such as 13/545 or 011096."""
-    slash_candidates: list[int] = []
-    inferred_candidates: list[int] = []
+    """Account profile only. Do not infer a smaller capacity from a standalone 1217."""
+    capacities = set()
     for text in texts:
-        cleaned = clean_text(text)
-        for match in re.finditer(r"(\d+)\s*/\s*(\d+)", cleaned):
-            slash_candidates.append(int(match.group(2)))
-        digits = re.sub(r"\D+", "", cleaned)
-        if not digits:
+        raw = normalize_ratio(text).removeprefix("载货量").lstrip("：:")
+        if not re.search(r"[0-9]", raw):
             continue
-        value = int(digits)
-        if 100 <= value <= 9999:
-            inferred_candidates.append(value)
-        if len(digits) < 4:
-            continue
-        # OCR sometimes drops the slash and merges used/max cargo, e.g. 0/1096
-        # becomes 011096. Try every split and keep plausible max-capacity parts.
-        for split in range(1, len(digits)):
-            try:
-                used = int(digits[:split])
-                capacity = int(digits[split:])
-            except ValueError:
-                continue
-            if 100 <= capacity <= 9999 and used <= capacity * 2:
-                inferred_candidates.append(capacity)
-    if slash_candidates:
-        return max(slash_candidates)
-    return min(inferred_candidates) if inferred_candidates else None
+        if "/" in raw:
+            pair = parse_fraction(raw, max_digits=5)
+            if not pair or pair[0] > 2 * pair[1]:
+                return None
+            capacity = pair[1]
+        else:
+            # Known empty profile card: the slash in 0/1096 is often read as 1.
+            merged = re.fullmatch(r"01([1-9][0-9]{3})", raw)
+            capacity = parse_integer(merged[1] if merged else raw, max_digits=4)
+        if capacity is None or not 100 <= capacity <= 9999:
+            return None
+        capacities.add(capacity)
+    return unique_value(capacities)
 
 
 def normalize_role_text(text: str) -> str:
@@ -1634,7 +1620,7 @@ def classify_city_unlock_probe(texts: list[str]) -> str:
     if not cleaned:
         return "unknown"
     window = "".join(cleaned)
-    if re.search(r"(?:驭照等级)?\d+级开放", window):
+    if re.search(r"(?:驭照等级)?\d+级开放|完成.{0,16}主线.{0,32}解锁", window):
         return "unavailable"
     if any(keyword in window for keyword in UNAVAILABLE_CITY_TEXTS):
         return "unavailable"
@@ -1642,8 +1628,8 @@ def classify_city_unlock_probe(texts: list[str]) -> str:
         return "available"
     if any(keyword in window for keyword in AVAILABLE_CITY_TEXTS):
         return "available"
-    if any(keyword in window for keyword in CITY_DETAIL_PANEL_TEXTS):
-        return "unavailable"
+    # Generic labels such as 推荐等级 or 声望 appear while the footer is
+    # still loading. They do not establish a lock on the destination.
     return "unknown"
 
 

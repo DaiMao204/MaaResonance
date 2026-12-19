@@ -234,6 +234,8 @@ class SecurityAgencyLogicTest(unittest.TestCase):
         pipeline = json.loads(pipe_path.read_text(encoding="utf-8"))
         guard_path = pipe_path.parent.parent / "common/network_guard.json"
         known_nodes = set(pipeline) | set(json.loads(guard_path.read_text(encoding="utf-8")))
+        battle = json.loads((pipe_path.parent / "battle_autoplay.json").read_text(encoding="utf-8"))
+        known_nodes.update({"CombatEquipmentFullStop"} & set(battle))
         task_cfg = json.loads(task_path.read_text(encoding="utf-8"))
         iface_cfg = json.loads(iface_path.read_text(encoding="utf-8"))
 
@@ -253,6 +255,17 @@ class SecurityAgencyLogicTest(unittest.TestCase):
         loop_next = pipeline["SecurityAgencyLoop"]["next"]
         self.assertLessEqual(pipeline["SecurityAgencyLoop"]["timeout"], 60000)
         self.assertFalse(pipeline["SecurityAgencyLoop"].get("on_error"))
+        self.assertEqual(loop_next[-1], "SecurityAgencyExchangeHome")
+        home = pipeline["SecurityAgencyExchangeHome"]
+        retry = pipeline["SecurityAgencyExchangeHomeRetry"]
+        for node in (home, retry):
+            self.assertEqual(node["custom_recognition"], "security_agency_exchange_home")
+            self.assertEqual(node["custom_action"], "guarded_click")
+        self.assertEqual(home["next"], ["SecurityAgencyLobbyEnterTerminal", "SecurityAgencyExchangeHomeRetry"])
+        self.assertEqual(retry["next"], ["SecurityAgencyLobbyEnterTerminal"])
+        for case in task_cfg["option"]["SecurityAutoEnterTerminal"]["cases"]:
+            self.assertEqual(case["pipeline_override"]["SecurityAgencyExchangeHome"]["enabled"],
+                             case["name"] == "Yes")
         self.assertLess(loop_next.index("SecurityAgencyBountyVictoryEvidence"), loop_next.index("SecurityAgencySettleArrest"))
         self.assertEqual(pipeline["SecurityAgencySettleArrest"]["next"], ["SecurityAgencyRecordBountySettlement"])
         self.assertNotIn("SecurityAgencyRecordBountySettlement", pipeline["SecurityAgencySettleNextTemplate"]["next"])

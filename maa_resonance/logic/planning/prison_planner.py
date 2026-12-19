@@ -124,6 +124,7 @@ class PrisonPlanReport(BaseModel):
     power_used: int
     power_max: int
     power_free: int
+    power_source: Literal["scan", "exit", "cached"] = "scan"
     dorm_count: int
     production_workshop_count: int
     recommended_dorm_and_workshop_cap: int
@@ -143,6 +144,10 @@ class PrisonPlanReport(BaseModel):
     enabled_modules: list[str] | None = None
     exhausted_warehouses: list[str] = Field(default_factory=list)
     unverified_raw_workshops: list[str] = Field(default_factory=list)
+
+    @property
+    def power_label(self) -> str:
+        return {"scan": "扫描时余电", "exit": "离场前余电", "cached": "上次记录余电（未复测）"}[self.power_source]
 
     @property
     def warehouses_exhausted(self) -> bool:
@@ -612,7 +617,7 @@ def _build_building_recommendations(
                 building_id="power_center",
                 name=_building_name("power_center", building_catalog),
                 priority="high",
-                action=f"优先随整顿等级跟升「电力中心」（当前 LV{power_lvl}，余电 {max(0, prison.power_max - prison.power_used)}）",
+                action=f"优先随整顿等级跟升「电力中心」（当前 LV{power_lvl}）",
                 reason="核心基础设施，防止原料车间与阶梯扩建出现电力瓶颈。",
             )
         )
@@ -985,7 +990,7 @@ def format_prison_plan_markdown(
         "",
         f"- **当前阶段**：{phase_label}",
         f"- **资产与预算**：铁盟币 `{report.coins_total:,}`（保留地板 `{report.reserve_coins:,}` → 可支配 `{report.spendable_coins:,}`）｜桦石 `{report.huashi_total:,}`｜工票 `{report.work_ticket_label}`",
-        f"- **电力与规模**：电力 `{report.power_used}/{report.power_max}`（余电 `{report.power_free}`）｜宿舍 `{report.dorm_count}` / 生产车间 `{report.production_workshop_count}`（当前阶梯上限 `{report.recommended_dorm_and_workshop_cap}`"
+        f"- **电力与规模**：电力 `{report.power_used}/{report.power_max}`（{report.power_label} `{report.power_free}`）｜宿舍 `{report.dorm_count}` / 生产车间 `{report.production_workshop_count}`（当前阶梯上限 `{report.recommended_dorm_and_workshop_cap}`"
         + (f"，下套解锁 LV {report.next_ladder_unlock_level}）" if report.next_ladder_unlock_level else "，已开放最高阶梯）"),
         f"- **原料车间单次预存建议**：`{report.recommended_raw_predeposit:,}` 铁盟币",
     ]

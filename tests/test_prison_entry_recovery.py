@@ -1,5 +1,6 @@
 """Replay high-speed capture during a release report and a workshop overflow."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.offline_agent import offline_agent_import
@@ -26,6 +27,12 @@ OPENING = [box("仓库容量即将达到上限，领取后将丢失部分物品"
 OVERFLOW = [
     box("仓库容量即将达到上限，领取后将丢失部分物品", 403, 347, 473, 25, .998),
     box("取消", 319, 486, 53, 32), box("确认", 957, 486, 53, 32),
+]
+INFIRMARY = [
+    box(">医务室情况报告", 396, 87, 194, 28, .93),
+    box("INFIRMARY REPORT", 414, 113, 144, 20, .98),
+    box("诊断病情", 604, 189, 72, 24), box("治愈情况", 377, 283, 93, 28),
+    box("报告完", 757, 456, 87, 39, .99),
 ]
 
 
@@ -90,6 +97,120 @@ class PrisonEntryRecoveryTest(unittest.TestCase):
                 action, "ocr_roi", return_value=markers
             ):
                 self.assertFalse(action._confirm_overview(None, "f", "Test", header, buttons))
+
+    def test_pc_order_record_is_closed_on_first_verified_exit_hint(self):
+        title = box("已记录订单", 435, 107, 102, 24)
+        dock = [box("触碰空白区域退出", 601, 676, 109, 18)]
+
+        def read(ctx, frame, name, roi, **kwargs):
+            if frame == "order" and name.endswith("Child"):
+                return [box("黑月服装订单", 60, 10, 122, 34), box("交付订单", 799, 590, 150, 60)]
+            if frame == "record":
+                if roi == action.PRISON_BREAKOUT_MODAL_ROI:
+                    return [box("RECORDEDORDERS", 435, 76, 238, 33), title]
+                if roi == action.PRISON_BOTTOM_DOCK_ROI:
+                    return dock
+            return self.read(ctx, frame, name, roi, **kwargs)
+
+        self.capture.side_effect = ["order", "record", "order", "restored"]
+        with patch.object(action, "ocr_roi", side_effect=read):
+            self.assertTrue(action._back_to_prison_overview(None, "Ord"))
+        self.assertEqual([call.args[2] for call in self.tap.call_args_list], [(75, 40), (120, 360), (75, 40)])
+        for rows in ([], [TITLE], [title, *OVERFLOW], [dict(title, score=.5)]):
+            with patch.object(action, "ocr_roi", return_value=rows):
+                self.assertFalse(action._order_record_open(None, "record", "Ord", dock))
+        with patch.object(action, "ocr_roi", return_value=[title]):
+            self.assertFalse(action._order_record_open(None, "record", "Ord", []))
+
+    def test_drawer_retry_only_same_verified_account_fresh_unique_entry_and_no_overlay(self):
+        entry = box("整顿中心", 576, 649, 66, 17)
+        shifted = box("整顿中心", 576, 634, 66, 17)
+        for opened, rows, overlay, uid, succeeds, retries in (
+            (True, [shifted], False, "123456", True, 1),
+            (True, [shifted], False, "123456", False, 1),
+            (True, [shifted], False, "654321", False, 0),
+            (True, [shifted], True, "123456", False, 0),
+            (True, [shifted, *OVERFLOW], False, "123456", False, 0),
+            (True, [entry, shifted], False, "123456", False, 0),
+            (False, [entry], False, "123456", False, 0),
+        ):
+            self.tap.reset_mock()
+            with (
+                self.subTest(opened=opened, rows=rows, uid=uid, overlay=overlay, succeeds=succeeds),
+                patch.object(action, "_return_prison_to_lobby", return_value=True),
+                patch.object(action, "open_drawer", return_value=("first", [entry])),
+                patch.object(action, "read_drawer_uid", side_effect=["123456", uid]),
+                patch.object(action, "is_drawer", return_value=(opened, rows)),
+                patch.object(action, "has_lobby_overlay", return_value=overlay),
+                patch.object(action, "_poll_prison_overview", side_effect=[(False, False), (succeeds, False)]),
+            ):
+                ok, _, _, reason = action._navigate_lobby_to_prison(None, "Enter")
+                self.assertEqual(ok, succeeds)
+                self.assertEqual(reason, "ok_drawer" if succeeds else "prison_enter_timeout")
+                self.assertEqual(self.tap.call_count, 1 + retries)
+                if retries:
+                    self.assertEqual(self.tap.call_args.args[2], (609, 642))
+                    self.assertEqual(self.tap.call_args.kwargs["duration_ms"], 270)
+
+    def test_infirmary_details_waits_through_old_menu_and_animation(self):
+        # MuMu #88 21:12:24–30: the first frame after tapping 详情 still
+        # showed the same two buttons, then a single 福 during the transition.
+        def read(ctx, frame, name, roi, **kw):
+            if frame == "menu" and roi == action.ROOM_BUBBLE_ROI:
+                return [box("详情", 787, 303, 50, 32), box("建设", 787, 366, 50, 31)]
+            if frame == "animation":
+                return [box("福", 718, 219, 184, 189)]
+            if frame == "report":
+                return INFIRMARY
+            if frame == "inside":
+                return [box("保健室", 411, 14, 75, 24)]
+            return self.read(ctx, frame, name, roi, **kw)
+
+        for delay in ([], ["menu", "animation"]):
+            with self.subTest(delay=delay), patch.object(action, "ocr_roi", side_effect=read), patch.object(
+                action, "_pan_and_find_room", return_value=((269, 310), "found")
+            ):
+                self.tap.reset_mock()
+                self.capture.side_effect = ["menu", *delay, "report", "inside", "inside", "restored"]
+                state = action._ExecState(0, 0, 0, 0)
+                snapshot = SimpleNamespace(prison=SimpleNamespace(dorm_count=0, buildings={"infirmary": 10}))
+                action._exec_dorm_and_infirmary_care(None, state, snapshot, "Care")
+                self.assertEqual([c.args[2] for c in self.tap.call_args_list], [
+                    (269, 310), (812, 319), action.INFIRMARY_REPORT_DISMISS_POINT, action.PRISON_BACK_POINT,
+                ])
+                self.assertEqual(len(state.executed), 1)
+
+    def test_late_infirmary_report_requires_medical_context_and_verified_lobby(self):
+        for rows, dismissed, lobby in (
+            (INFIRMARY, True, True), (INFIRMARY[1:], True, False), (INFIRMARY[:2], False, False),
+            ([box("报告完毕", 757, 456, 87, 39)], False, False),
+            (INFIRMARY + [box("确认消耗", 490, 480, 110, 26)], False, False), ([], False, False),
+        ):
+            def navigate(ctx, tag, *, back_from):
+                if tag.endswith("AfterInf"):
+                    return lobby
+                return back_from(ctx, tag, "blocked")
+
+            with self.subTest(rows=rows), patch.object(action, "return_to_lobby", side_effect=navigate) as nav, \
+                    patch.object(action, "wait_for_planning_lobby", return_value=False), \
+                    patch.object(action, "ocr_roi", return_value=rows):
+                self.tap.reset_mock()
+                self.assertEqual(action._return_prison_to_lobby(None, "Finish"), lobby)
+                self.assertEqual(nav.call_count, 1 + int(dismissed))
+                self.assertEqual([c.args[2] for c in self.tap.call_args_list],
+                                 [action.INFIRMARY_REPORT_DISMISS_POINT] if dismissed else [])
+
+    def test_infirmary_does_not_repeat_dismiss_on_unidentified_frame(self):
+        self.capture.side_effect = ["report", *["animation"] * 4, "animation"]
+        with patch.object(action, "_pan_and_find_room", return_value=((269, 310), "found")), patch.object(
+            action, "ocr_roi", side_effect=lambda _, frame, *a, **kw: INFIRMARY if frame == "report" else []
+        ):
+            state = action._ExecState(0, 0, 0, 0)
+            snapshot = SimpleNamespace(prison=SimpleNamespace(dorm_count=0, buildings={"infirmary": 10}))
+            action._exec_dorm_and_infirmary_care(None, state, snapshot, "Care")
+            self.assertEqual([c.args[2] for c in self.tap.call_args_list],
+                             [(269, 310), action.INFIRMARY_REPORT_DISMISS_POINT])
+            self.assertFalse(state.executed)
 
     def test_release_during_first_pan_discards_all_partial_results_and_restarts(self):
         self.capture.side_effect = ["before", "quotations", "cards", "reward", "partial"] + ["restored"] * 6

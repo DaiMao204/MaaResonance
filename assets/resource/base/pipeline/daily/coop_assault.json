@@ -276,8 +276,8 @@
             "strict_match": false
         },
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "CoopAssaultFormationQuickSelect"
         ]
@@ -291,8 +291,8 @@
             "strict_match": true
         },
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "CoopAssaultFormationQuickSelect"
         ]
@@ -333,8 +333,8 @@
             90
         ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_confirm",
+        "post_delay": 0,
         "next": [
             "CoopAssaultFormationStartBattle",
             "CoopAssaultLoop"
@@ -375,10 +375,17 @@
         ],
         "action": "Custom",
         "custom_action": "coop_assault_start_battle",
-        "post_delay": 1200,
+        "post_delay": 350,
         "next": [
-            "CoopAssaultLoop"
+            "CombatEquipmentFullStop", "CoopAssaultLoopAfterCapacity"
         ]
+    },
+    "CoopAssaultLoopAfterCapacity": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 850,
+        "next": ["CombatEquipmentFullStop", "CoopAssaultLoop"]
     },
     "CoopAssaultPrepareModal": {
         "recognition": "Custom",

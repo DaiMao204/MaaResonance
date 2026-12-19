@@ -18,6 +18,7 @@ class IslandPlanOptions(BaseModel):
     reserve_coins: int = 15_000_000
     prefer_fish_farming: bool = False
     trash_collection_blocked: bool = False
+    todo_state: Literal["unchecked", "clear", "unverified"] = "unchecked"
 
 
 class IslandStayDimension(BaseModel):
@@ -109,10 +110,16 @@ class IslandRunReceipt(BaseModel):
 
     def battle_reward_summary(self) -> str:
         labels = {"coins": "铁盟币", "tickets": "资材券", "shells": "贝币", "visitors": "游客"}
-        return " · ".join(
+        totals = " · ".join(
             f"{label} +{sum(row.get(key, 0) for row in self.battle_rewards):,}"
             for key, label in labels.items() if any(key in row for row in self.battle_rewards)
         )
+        battles = self.own_monsters_cleared + self.friend_monsters_helped
+        complete = sum(all(row.get(key, 0) > 0 for key in ("coins", "tickets", "shells"))
+                       for row in self.battle_rewards)
+        if complete < battles:
+            return f"{totals or '无完整记录'}（共 {battles} 场，{battles - complete} 场未完整核实）"
+        return totals
 
 
 def _trash_storage_label(stored: int, capacity: int) -> str:
@@ -380,14 +387,21 @@ def plan_island(
             )
         )
 
-    daily_actions.append(
-        IslandRecommendation(
-            category="daily",
-            priority="high",
-            title="领取「事项一览」已完成任务奖励",
-            reason="推动海岛等级与资材券/贝币回血；脚本严格拒点未完成行的【追踪】。",
-        )
-    )
+    if opts.todo_state == "clear":
+        daily_actions.append(IslandRecommendation(
+            category="daily", priority="optional", title="事项一览本屏未发现可领取奖励",
+            reason="本轮只核对当前可见的事项，未查看的行不计入结果。",
+        ))
+    elif opts.todo_state == "unverified":
+        daily_actions.append(IslandRecommendation(
+            category="daily", priority="optional", title="事项一览领取状态待核实",
+            reason="本轮未能确认列表的最终状态，实际领取次数见执行回执。",
+        ))
+    else:
+        daily_actions.append(IslandRecommendation(
+            category="daily", priority="optional", title="检查事项一览",
+            reason="本轮未查看事项，请按需检查已完成任务的奖励。",
+        ))
 
     daily_actions.append(
         IslandRecommendation(

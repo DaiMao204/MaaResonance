@@ -38,6 +38,31 @@ class NavigationRuntimeTest(unittest.TestCase):
         options.update(kwargs)
         return run_navigation_transition(**options)
 
+    def test_slow_recognition_cannot_age_a_source_into_a_retry(self):
+        pages = iter(["source", "source", "ready"])
+
+        def observe():
+            page = next(pages)
+            if self.clicked:
+                self.clock.advance(2.2)
+            return {"state": page, "point": (822, 406)}
+
+        result = self.run_transition(observe)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["clicks"], 1)
+
+    def test_exchange_retry_rechecks_menu_before_touching_a_possible_shelf(self):
+        for next_page in ("ready", "loading", "unknown", "source"):
+            with self.subTest(next_page=next_page):
+                self.clicked.clear()
+                pages = iter(["source", "source", next_page, "ready"])
+                result = self.run_transition(
+                    lambda: {"state": next(pages), "point": (822, 406)},
+                    poll_interval=2.1, confirm_retry=True,
+                )
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["clicks"], 2 if next_page == "source" else 1)
+
     def test_nine_second_loading_does_not_spend_click_budget(self):
         def observe():
             if self.clock() < 9:

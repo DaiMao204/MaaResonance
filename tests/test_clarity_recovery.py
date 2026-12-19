@@ -206,7 +206,7 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
             with self.subTest(received=received):
                 screens = [screen, dialog]
                 if received:
-                    screens.append([{"text": "已恢复"}])
+                    screens.append([{"text": "已恢复100点澄明度", "box": [540, 346, 215, 27]}])
                 captures = [1] * len(screens) + [NetworkRestartedToLobbyError()]
                 ok, taps, used = self.run_recovery(limits, screens, captures=captures)
                 self.assertTrue(ok)
@@ -230,7 +230,7 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
         ]:
             with self.subTest(missing=missing):
                 screen = [e for e in self._sample_screen_entries() if e["text"] != missing]
-                self.assertEqual(self.run_recovery(limits, [screen]), (False, [], {}))
+                self.assertEqual(self.run_recovery(limits, [screen] * 4), (False, [], {}))
 
     def test_untrusted_dialog_and_unreadable_result_never_count(self) -> None:
         screen = self._sample_screen_entries()
@@ -302,9 +302,9 @@ class ClarityRecoveryLogicTest(unittest.TestCase):
             for score in (0.10, float("nan"), None):
                 with self.subTest(value=value, score=score):
                     stock = {"text": value, "box": [664, 627, 28, 16], "score": score}
-                    self.assertEqual(self.run_recovery(limits, [screen + [stock]]), (False, [], {}))
+                    self.assertEqual(self.run_recovery(limits, [screen + [stock]] * 4), (False, [], {}))
         conflicting = [{"text": str(i), "box": [664, 627, 28, 16]} for i in (1, 0)]
-        self.assertEqual(self.run_recovery(limits, [screen + conflicting]), (False, [], {}))
+        self.assertEqual(self.run_recovery(limits, [screen + conflicting] * 4), (False, [], {}))
 
     def test_finished_task_releases_only_its_own_quota(self) -> None:
         sinks = []

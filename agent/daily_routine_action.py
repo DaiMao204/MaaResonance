@@ -12,9 +12,11 @@ from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen,
 from agent.utils.activity_hub_nav import open_activity_hub
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
 from agent.utils.mall_nav import open_mall_from_lobby, select_mall_tab
+from agent.utils.navigation import navigate
 from agent.utils.network_guard import retry_on_network_restart
 from agent.utils.lobby_nav import (
     dismiss_reward_popup_if_present as _shared_dismiss_reward_popup,
+    has_lobby_overlay,
     is_drawer as _shared_is_drawer,
     is_lobby as _shared_is_lobby,
     is_stopping as _shared_is_stopping,
@@ -38,7 +40,6 @@ from maa_resonance.logic.daily_routine import (
     ACTIVITY_CHEST_XS,
     ACTIVITY_MILESTONE_LABEL_ROI,
     ACTIVITY_SCORE_ROI,
-    ACTIVITY_TAB_FALLBACK,
     ACTIVITY_TOP_TABS_ROI,
     CHECKIN_CARDS_ROI,
     CHECKIN_GENERIC_BTN_ROI,
@@ -133,7 +134,6 @@ from maa_resonance.logic.daily_routine import (
     is_battle_pass_tasks_tab_selected,
     is_battle_pass_title_visited,
     is_battle_pass_weekly_tab_selected,
-    is_daily_activity_panel_entries,
     is_daily_activity_tab_active,
     is_dispatch_report_entries,
     is_dispatch_screen_entries,
@@ -236,7 +236,7 @@ def _dismiss_reward_popup_if_present(
     max_taps: int = 2,
     dismiss_point: tuple[int, int] = REWARD_POPUP_DISMISS_POINT,
 ) -> bool:
-    """Dismiss '获得物品' reward overlay if visible. Returns False only on stop."""
+    """Dismiss '获得物品' reward overlay if visible. Require a frame without the overlay."""
     return _shared_dismiss_reward_popup(
         context,
         prefix,
@@ -337,12 +337,14 @@ class DailyRoutineMailAction(CustomAction):
                 if not is_mail_screen_entries(_ocr_roi(context, frame, f"{tag}Bottom", MAIL_BOTTOM_ROI)):
                     return None
                 state = mail_attachment_state(_ocr_roi(context, frame, f"{tag}Rows", MAIL_STATUS_ROI))
-                return state if state == "claimed" or index == 3 else None
+                if state == "claimed" or (index >= 3 and state == "unknown" and (received or not pending)):
+                    return state
+                return None  # A pending list can remain visible until the receipt arrives.
 
             img, result, aborted = _poll_screen(
-                context, inspect, initial_delay=0.7 if not attempt else 0.15, interval=0.4, max_checks=4,
+                context, inspect, initial_delay=0.7 if not attempt else 0.15, interval=0.4, max_checks=6,
             )
-            if aborted:
+            if aborted or _is_stopping(context):
                 return False
             if result in ("receipt", "overlay"):
                 if attempt == 2 or not _close_reward(context, img, f"{prefix}Close{attempt}", result):
@@ -376,54 +378,60 @@ class DailyRoutineMailAction(CustomAction):
         # independent evidence from the drawer and all four visible rows to skip.
         badge = drawer_mail_badge(img)
         pending = badge is True
+        mail_seen = False
+        stable_controls = 0
 
-        def inspect_mail(frame: Any, index: int) -> tuple[str, tuple[int, int] | None] | None:
-            nonlocal pending
+        def inspect_mail(frame: Any, attempt: int, index: int) -> tuple[str, tuple[int, int] | None] | None:
+            nonlocal pending, mail_seen, stable_controls
             tag = f"{attempt}_{index}"
             bottom = _ocr_roi(context, frame, f"{prefix}Bottom{tag}", MAIL_BOTTOM_ROI)
             if not is_mail_screen_entries(bottom):
+                stable_controls = 0
                 return None
-            state = mail_attachment_state(_ocr_roi(context, frame, f"{prefix}Rows{tag}", MAIL_STATUS_ROI))
+            mail_seen = True
+            rows = _ocr_roi(context, frame, f"{prefix}Rows{tag}", MAIL_STATUS_ROI)
+            state = mail_attachment_state(rows)
             pending = pending or state == "pending"
             if state == "claimed" and badge is False and not pending:
                 return "skip", None
             claim_pt = find_mail_claim_all_point(bottom) or find_mail_claim_all_point(
                 _ocr_roi(context, frame, f"{prefix}ClaimBtn{tag}", MAIL_CLAIM_ALL_ROI)
             )
-            if claim_pt and (pending or state == "claimed" or index >= 2):
-                return "claim", claim_pt
-            return ("missing", None) if index == 3 else None
-
-        for attempt in range(2):
-            if not _tap_point(context, f"{prefix}RailMail{attempt}", DRAWER_MAIL_ICON_POINT):
-                return CustomAction.RunResult(success=False)
-
-            img, result, aborted = _poll_screen(
-                context,
-                inspect_mail,
-                initial_delay=1.0,
-                interval=0.5,
-                max_checks=4,
+            # Loading frames must not count towards the partial-list fallback.
+            # A generic claim button alone does not identify the mailbox.
+            mail_evidence = state != "unknown" or any(
+                isinstance(e, dict) and trusted_entry(e) and str(e.get("text", "")).strip() == label
+                for entries, label in ((bottom, "删除已读"), (rows, "已领取")) for e in entries
             )
-            if aborted:
-                return CustomAction.RunResult(success=False)
-            if result or not _is_drawer(context, f"{prefix}RetryDrawer{attempt}", img)[0]:
-                break
+            stable_controls = stable_controls + 1 if claim_pt and mail_evidence else 0
+            if stable_controls and (pending or state == "claimed" or stable_controls >= 3):
+                return "claim", claim_pt
+            return None
 
-        if not result:
-            print("[DailyRoutine] 未识别到邮箱底部操作栏，跳过邮箱领取。", flush=True)
+        def retry_mail(frame: Any) -> tuple[int, int] | None:
+            if not mail_seen and _is_drawer(context, f"{prefix}RetryDrawer0", frame)[0]:
+                return DRAWER_MAIL_ICON_POINT
+            return None
+
+        transition = navigate(
+            context, prefix, DRAWER_MAIL_ICON_POINT,
+            send=lambda point, attempt: _tap_point(context, f"{prefix}RailMail{attempt}", point),
+            detect=inspect_mail, retry_point=retry_mail,
+            initial_delay=1.0, interval=0.5, max_checks=6,
+            screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+        )
+        if transition.state == "aborted" or _is_stopping(context):
+            return CustomAction.RunResult(success=False)
+        if not transition.confirmed:
+            print("[DailyRoutine] 未能确认邮箱页面或「一键领取」按钮，未点击领取。", flush=True)
             _return_to_lobby(context, f"{prefix}Back")
             return CustomAction.RunResult(success=False)
 
-        decision, claim_pt = result
+        decision, claim_pt = transition.value
         if decision == "skip":
             print("[DailyRoutine] 邮箱无红点，四封可见邮件均已领取，跳过一键领取。", flush=True)
             returned = _return_to_lobby(context, f"{prefix}Done")
             return CustomAction.RunResult(success=returned and not _is_stopping(context))
-        if claim_pt is None:
-            print("[DailyRoutine] 未能确认邮箱「一键领取」按钮，未点击。", flush=True)
-            _return_to_lobby(context, f"{prefix}Back")
-            return CustomAction.RunResult(success=False)
         if not _tap_point(context, f"{prefix}ClaimAll", claim_pt):
             return CustomAction.RunResult(success=False)
         print("[DailyRoutine] 已点击邮箱「一键领取」，正在核对结果。", flush=True)
@@ -796,60 +804,65 @@ class DailyRoutineActivityAction(CustomAction):
     @retry_on_network_restart(failure_value=CustomAction.RunResult(success=False))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         prefix = f"{argv.node_name}_Act"
-        top_tabs: list[dict[str, Any]] = []
-        milestones: list[dict[str, Any]] = []
-        card_bottom: list[dict[str, Any]] = []
-        tab_active = False
-        panel_visible = False
-        for open_attempt in range(2):
-            img, drawer_entries = _open_drawer(context, f"{prefix}{open_attempt}" if open_attempt else prefix)
-            if img is None:
-                if _is_stopping(context):
-                    return CustomAction.RunResult(success=False)
-                print("[DailyRoutine] 未能打开个人抽屉，跳过每日活跃领奖。", flush=True)
-                _return_to_lobby(context, f"{prefix}Abort")
-                return CustomAction.RunResult(success=False)
-
-            manual_pt = find_drawer_entry_point(drawer_entries, ("导航手册",)) or (496, 432)
-            tap_tag = f"{prefix}OpenManual{open_attempt}" if open_attempt else f"{prefix}OpenManual"
-            if not _tap_point(context, tap_tag, manual_pt):
-                return CustomAction.RunResult(success=False)
-
-            def _check_activity_open(frame: Any, idx: int) -> tuple[list[dict[str, Any]], bool, bool] | None:
-                tt = _ocr_roi(context, frame, f"{prefix}TopTabs{idx}", ACTIVITY_TOP_TABS_ROI)
-                ms = _ocr_roi(context, frame, f"{prefix}Milestones{idx}", ACTIVITY_MILESTONE_LABEL_ROI)
-                cb = _ocr_roi(context, frame, f"{prefix}InitCards{idx}", ACTIVITY_CARD_BOTTOM_ROI)
-                ta = is_daily_activity_tab_active(ms, cb)
-                pv = is_daily_activity_panel_entries(tt)
-                return (tt, ta, pv) if (ta or pv) else None
-
-            polled_img, matched_act, aborted = _poll_screen(
-                context,
-                _check_activity_open,
-                initial_delay=1.1,
-                interval=0.5,
-                max_checks=5,
-            )
-            if aborted:
-                return CustomAction.RunResult(success=False)
-            if matched_act is not None:
-                img = polled_img
-                top_tabs, tab_active, panel_visible = matched_act
-                break
-            if open_attempt == 0:
-                print("[DailyRoutine] 误入非导航手册页面，返回大厅重试一次。", flush=True)
-                _return_to_lobby(context, f"{prefix}RetryLobby")
-
-        if not (tab_active or panel_visible):
-            print("[DailyRoutine] 未识别到导航手册/每日活跃界面，跳过每日活跃领奖。", flush=True)
-            _return_to_lobby(context, f"{prefix}NotPanel")
+        img, drawer_entries = _open_drawer(context, prefix)
+        if img is None:
             return CustomAction.RunResult(success=False)
 
+        def locate_manual(frame: Any) -> tuple[int, int] | None:
+            opened, entries = _is_drawer(context, f"{prefix}ManualSource", frame)
+            if not opened or has_lobby_overlay(context, f"{prefix}ManualSource", frame):
+                return None
+            return find_drawer_entry_point(entries, ("导航手册",))
+
+        manual_pt = find_drawer_entry_point(drawer_entries, ("导航手册",))
+        if manual_pt is None:
+            _, manual_pt, aborted = _poll_screen(
+                context, lambda frame, idx: locate_manual(frame),
+                initial_delay=0.3, interval=0.4, max_checks=3,
+            )
+            if aborted or manual_pt is None:
+                return CustomAction.RunResult(success=False)
+
+        def active(frame: Any, idx: int) -> bool:
+            # Generic card captions such as 前往 and 可领取 occur on other pages.
+            labels = _ocr_roi(context, frame, f"{prefix}Milestones{idx}", ACTIVITY_MILESTONE_LABEL_ROI)
+            return is_daily_activity_tab_active(labels)
+
+        def check_manual(frame: Any, attempt: int, idx: int) -> tuple[bool, tuple[int, int] | None] | None:
+            if active(frame, idx):
+                return True, None
+            tabs = _ocr_roi(context, frame, f"{prefix}TopTabs{idx}", ACTIVITY_TOP_TABS_ROI)
+            points = {find_daily_activity_tab_point([e]) for e in tabs
+                      if isinstance(e, dict) and "".join(str(e.get("text")).split()) == "每日活跃"}
+            if len(points) != 1:
+                return None
+            point = points.pop()
+            x, y, w, h = ACTIVITY_TOP_TABS_ROI
+            if point is None or not (x <= point[0] < x + w and y <= point[1] < y + h):
+                return None
+            return False, point
+
+        # The cold MuMu manual can take over 15 seconds. Cover that even
+        # when OCR is fast, but leave on the first confirmed destination.
+        # A blank frame never authorizes a second entry tap.
+        result = navigate(
+            context, f"{prefix}Manual", manual_pt,
+            send=lambda point, attempt: _tap_point(context, f"{prefix}OpenManual{attempt or ''}", point),
+            detect=check_manual, retry_point=locate_manual,
+            initial_delay=1.1, interval=0.65, max_checks=24,
+            screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+        )
+        if not result.confirmed:
+            if result.state != "aborted":
+                print("[DailyRoutine] 等待导航手册超时，未确认每日活跃页面。", flush=True)
+            return CustomAction.RunResult(success=False)
+
+        tab_active, tab_pt = result.value
         if not tab_active:
-            tab_pt = find_daily_activity_tab_point(top_tabs) or ACTIVITY_TAB_FALLBACK
             if not _tap_point(context, f"{prefix}SelectTab", tab_pt):
                 return CustomAction.RunResult(success=False)
-            if not sleep_with_stop(context, 0.95):
+            _, ready, aborted = _poll_screen(context, active, initial_delay=0.95, interval=0.5, max_checks=5)
+            if aborted or not ready:
                 return CustomAction.RunResult(success=False)
 
         # Sub-step A: claim completed task points (clicking one '可领取' claims all completed tasks).
@@ -952,23 +965,57 @@ class DailyRoutineBattlePassAction(CustomAction):
                 return image, title
         return image, ""
 
-    def _claim_claim_all_loop(self, context: Context, prefix: str, *, max_rounds: int = 2) -> bool:
-        """Click bottom-right '一键领取' up to max_rounds. Returns (False only on stop)."""
-        for step in range(max_rounds):
-            img = safe_screencap(context)
-            if img is None:
+    def _claim_pass_reward(self, context: Context, prefix: str) -> bool:
+        """Submit this tab once and wait for the result before switching tabs."""
+        frame = safe_screencap(context)
+        if frame is None or _is_stopping(context):
+            return False
+        entries = _ocr_roi(context, frame, f"{prefix}ClaimAll0", PASS_CLAIM_ALL_ROI)
+        point = find_battle_pass_claim_all_point(entries)
+        if point is None:
+            return True
+        if _reward_overlay(context, frame, f"{prefix}BeforeClaim"):
+            return False
+        if not _tap_point(context, f"{prefix}ClaimAllTap0", point):
+            return False
+
+        # MuMu can keep showing the same claim button or even the whole
+        # tasks page for over two seconds before the reward appears.
+        dismissed = False
+        clear_reads = 0
+        for idx in range(10):
+            if not sleep_with_stop(context, 1.0 if idx == 0 else .4):
                 return False
-            claim_entries = _ocr_roi(context, img, f"{prefix}ClaimAll{step}", PASS_CLAIM_ALL_ROI)
-            claim_pt = find_battle_pass_claim_all_point(claim_entries)
-            if claim_pt is None:
+            frame = safe_screencap(context)
+            if frame is None or _is_stopping(context):
+                return False
+            tag = f"{prefix}ClaimAllWait{idx}"
+            title = _ocr_roi(context, frame, f"{tag}RewardTitle", REWARD_POPUP_TITLE_ROI)
+            hints = _ocr_roi(context, frame, f"{tag}RewardHint", REWARD_POPUP_HINT_ROI)
+            if reward_overlay_state(title, hints):
+                clear_reads = 0
+                # A clipped title blocks tab navigation, but only a full
+                # reward title or explicit exit hint authorizes dismissal.
+                if not dismissed and has_reward_popup_entries(
+                    [e for e in title if trusted_entry(e)], [e for e in hints if trusted_entry(e)],
+                ):
+                    if not _tap_point(context, f"{tag}RewardDismiss", REWARD_POPUP_DISMISS_POINT):
+                        return False
+                    dismissed = True
+                continue
+            # A disappearing button alone is not a receipt. If the overlay
+            # was missed, only continue from a stable, empty pass tab.
+            if not dismissed and idx < 6:
+                continue
+            if not self._is_on_pass_screen(context, tag, frame):
+                clear_reads = 0
+                continue
+            current = _ocr_roi(context, frame, f"{tag}Button", PASS_CLAIM_ALL_ROI)
+            clear_reads = clear_reads + 1 if find_battle_pass_claim_all_point(current) is None else 0
+            if clear_reads >= 2:
                 return True
-            if not _tap_point(context, f"{prefix}ClaimAllTap{step}", claim_pt):
-                return False
-            if not sleep_with_stop(context, 1.0):
-                return False
-            if not _dismiss_reward_popup_if_present(context, f"{prefix}ClaimAllDismiss{step}", max_taps=3):
-                return False
-        return True
+        print("[DailyRoutine] 通行证领取后未确认返回手册，未重复领取。", flush=True)
+        return False
 
     def _claim_task_subtab(self, context: Context, prefix: str, *, tab: str) -> bool:
         """Switch to 'daily' or 'weekly' sub-tab under 任务列表 and click bottom-right 一键领取."""
@@ -988,7 +1035,7 @@ class DailyRoutineBattlePassAction(CustomAction):
             if not sleep_with_stop(context, 0.9):
                 return False
 
-        return self._claim_claim_all_loop(context, f"{prefix}All", max_rounds=2)
+        return self._claim_pass_reward(context, f"{prefix}All")
 
     def _claim_current_pass(self, context: Context, prefix: str, pass_label: str) -> bool:
         """For the currently selected pass: claim 每日任务, 每周任务, and 环游手册 tier rewards."""
@@ -1020,7 +1067,7 @@ class DailyRoutineBattlePassAction(CustomAction):
             if not sleep_with_stop(context, 0.95):
                 return False
 
-        if not self._claim_claim_all_loop(context, f"{prefix}_Rewards", max_rounds=2):
+        if not self._claim_pass_reward(context, f"{prefix}_Rewards"):
             return False
 
         print(f"[DailyRoutine] 通行证「{pass_label}」每日/每周任务与等级奖励检查完毕。", flush=True)
@@ -1218,30 +1265,42 @@ class DailyRoutineFriendSupportAction(CustomAction):
             _return_to_lobby(context, f"{prefix}Abort")
             return CustomAction.RunResult(success=False)
 
-        entered = False
-        for attempt in range(2):
-            if not _tap_point(context, f"{prefix}RailFriend{attempt}", DRAWER_FRIEND_ICON_POINT):
-                return CustomAction.RunResult(success=False)
-            img, matched, aborted = _poll_screen(
-                context,
-                lambda frame, idx, _att=attempt: is_friend_card_screen_entries(
-                    _ocr_roi(context, frame, f"{prefix}Nav{_att}_{idx}", FRIEND_NAV_ROI)
-                ),
-                initial_delay=1.0,
-                interval=0.5,
-                max_checks=4,
-            )
-            if aborted:
-                return CustomAction.RunResult(success=False)
-            if matched:
-                entered = True
-                break
+        card_seen = False
 
-        if not entered:
+        def inspect_card(frame: Any, attempt: int, idx: int) -> bool:
+            nonlocal card_seen
+            tag = f"{prefix}Nav{attempt}_{idx}"
+            entries = ocr_roi(context, frame, tag, FRIEND_NAV_ROI, include_score=True)
+            # A partial or fading menu vetoes a second tap, never authorizes a claim.
+            if any(word in "".join(str(e.get("text") or "").split()) for e in entries
+                   for word in ("名片", "好友", "邀请玩家")):
+                card_seen = True
+            if not is_friend_card_screen_entries([e for e in entries if trusted_entry(e, min_score=0.65)]):
+                return False
+            return not _is_drawer(context, tag, frame)[0] and not has_lobby_overlay(context, tag, frame)
+
+        def retry_friend(frame: Any) -> tuple[int, int] | None:
+            tag = f"{prefix}Retry"
+            if card_seen or not _is_drawer(context, tag, frame)[0] or has_lobby_overlay(context, tag, frame):
+                return None
+            return DRAWER_FRIEND_ICON_POINT
+
+        # Cold MuMu cards can take over 8 s while the old drawer remains visible.
+        transition = navigate(
+            context, prefix, DRAWER_FRIEND_ICON_POINT,
+            send=lambda point, attempt: _tap_point(context, f"{prefix}RailFriend{attempt}", point),
+            detect=inspect_card, retry_point=retry_friend,
+            initial_delay=1.0, interval=0.5, max_checks=24,
+            screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+        )
+        if transition.state == "aborted" or _is_stopping(context):
+            return CustomAction.RunResult(success=False)
+        if not transition.confirmed:
             print("[DailyRoutine] 未识别到好友/名片界面，跳过支援奖励。", flush=True)
             _return_to_lobby(context, f"{prefix}Back")
             return CustomAction.RunResult(success=False)
 
+        img = transition.frame
         coin_entries = _ocr_roi(context, img, f"{prefix}CoinRoi", FRIEND_SUPPORT_COIN_ROI)
         if has_friend_support_coin_bubble(img, coin_entries):
             tap_pt = find_friend_support_coin_point(coin_entries)
@@ -1627,26 +1686,37 @@ class DailyRoutineEternalSupplyAction(CustomAction):
 
         expected_day = None
         claimed: set[int] = set()
-        saw_header = False
+        checks = 4
 
-        def inspect(frame: Any, index: int) -> tuple[str, tuple[int, int] | None] | None:
-            nonlocal saw_header
+        def on_supply_page(frame: Any, index: int) -> bool:
+            name = f"{prefix}{step}_{attempt}_{index}Hdr"
+            return is_eternal_supply_page_entries(_ocr_roi(context, frame, name, ETERNAL_SUPPLY_HEADER_ROI))
+
+        def inspect(frame: Any, index: int, *, title_verified: bool = False) -> tuple[str, tuple[int, int] | None] | None:
+            nonlocal saw_header, late_grid
             tag = f"{prefix}{step}_{attempt}_{index}"
             if expected_day is not None:
                 overlay = _reward_overlay(context, frame, tag)
                 if overlay:
                     return overlay, None
-            if not is_eternal_supply_page_entries(_ocr_roi(context, frame, f"{tag}Hdr", ETERNAL_SUPPLY_HEADER_ROI)):
+            if not title_verified and not on_supply_page(frame, index):
                 return None
-            saw_header = True
             grid = _ocr_roi(context, frame, f"{tag}Grid", ETERNAL_SUPPLY_GRID_ROI)
             statuses = supply_statuses(grid)
             if len(statuses) < 7:
-                grid += _ocr_roi(context, frame, f"{tag}Status", ETERNAL_SUPPLY_STATUS_ROI)
+                grid = grid + _ocr_roi(context, frame, f"{tag}Status", ETERNAL_SUPPLY_STATUS_ROI)
                 statuses = supply_statuses(grid)
+            late_grid = expected_day is not None and not saw_header and index == checks - 1 and len(statuses) < 7
+            saw_header = True
+            # During the page transition even a single orange button can be
+            # visible before the remaining day labels or a conflict appear.
+            if len(statuses) != 7 or "冲突" in statuses.values():
+                return None
             if expected_day is not None and statuses.get(expected_day) != "已领取":
                 return None
-            if len(statuses) == 7 and set(statuses.values()) <= {"未解锁", "已领取"}:
+            if any(statuses.get(day) != "已领取" for day in claimed):
+                return None
+            if set(statuses.values()) <= {"未解锁", "已领取"}:
                 return ("claimed" if "已领取" in statuses.values() else "locked"), None
             point = find_eternal_supply_claim_point(frame, grid)
             return ("claim", point) if point else None
@@ -1655,24 +1725,49 @@ class DailyRoutineEternalSupplyAction(CustomAction):
         # after closing a receipt, even if another day is ready in the meantime.
         for step in range(8):
             for attempt in range(3):
-                img, result, aborted = _poll_screen(
-                    context, inspect, initial_delay=0.85 if step and attempt == 0 else 0.0,
-                    interval=0.45, max_checks=4,
-                )
-                if aborted:
+                saw_header = late_grid = False
+                if step == 0:
+                    # MuMu can show the previous page for the first eight
+                    # captures. Give the title and grid separate bounded waits.
+                    img, title_reads, aborted = _poll_screen(
+                        context, lambda frame, i: i + 1 if on_supply_page(frame, i) else None,
+                        initial_delay=0, interval=0.45, max_checks=16,
+                    )
+                    if aborted or _is_stopping(context):
+                        return CustomAction.RunResult(success=False)
+                    if not title_reads:
+                        if attempt == 0:
+                            # Re-locate the visible tab once. Never swipe or
+                            # repeat a claim while waiting for the destination.
+                            retried, _, _ = select_mall_tab(
+                                context, f"{prefix}Reopen", ("无垠补给",), drag_left_if_missing=False,
+                            )
+                            if retried:
+                                continue
+                        return finish(False, "未确认已打开补给页面。")
+                    result = inspect(img, title_reads - 1, title_verified=True)
+                    if not result:
+                        img, result, aborted = _poll_screen(
+                            context, lambda frame, i: inspect(frame, title_reads + i),
+                            initial_delay=0.45, interval=0.45, max_checks=checks - 1,
+                        )
+                else:
+                    img, result, aborted = _poll_screen(
+                        context, inspect, initial_delay=0.85 if attempt == 0 else 0.0,
+                        interval=0.45, max_checks=checks,
+                    )
+                # MuMu can reveal the title on the final poll before all seven
+                # labels settle. Recheck the whole page once, without another tap.
+                if not aborted and not result and late_grid:
+                    img, result, aborted = _poll_screen(
+                        context, lambda frame, _: inspect(frame, checks), initial_delay=0.15, max_checks=1,
+                    )
+                if aborted or _is_stopping(context):
                     return CustomAction.RunResult(success=False)
                 if not result:
                     if expected_day is not None:
                         return finish(False, f"第 {expected_day} 日领取后未能核实结果，未重复点击。")
-                    if not saw_header and step == 0 and attempt == 0:
-                        # A tap during the initial mall animation can leave the
-                        # recommendation page selected. Re-locate the tab once,
-                        # without swiping or touching the purchase/claim area.
-                        opened, _, _ = select_mall_tab(context, f"{prefix}Reopen", ("无垠补给",),
-                                                       drag_left_if_missing=False)
-                        if opened:
-                            continue
-                    return finish(False, "奖励状态未读清，未执行领取。" if saw_header else "未确认已打开补给页面。")
+                    return finish(False, "奖励状态未读清，未执行领取。")
                 kind, point = result
                 if kind not in ("receipt", "overlay"):
                     break

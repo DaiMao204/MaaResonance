@@ -30,6 +30,19 @@ class ProfileScanPipelineTest(unittest.TestCase):
         self.tasks = [read(TASKS / f"{name}TwoCityBusiness.json") for name in ("Manual", "Auto")]
         self.modes = {c["name"]: c["pipeline_override"] for c in self.tasks[0]["option"][MODE]["cases"]}
 
+    def test_each_city_including_last_checks_detail_closed_before_continuing(self):
+        for i in range(1, len(cities.CITY_ORDER) + 1):
+            node = self.city[f"{CITY}Probe{i:03d}CloseDetail"]
+            self.assertEqual(node["action"]["param"]["custom_action"], "profile_city_unlock_close_detail")
+            self.assertNotIn("on_error", node)
+        for closed in (True, False):
+            with patch.object(trade, "ensure_city_unlock_map_ready", return_value=closed) as check, \
+                    patch.object(trade, "_append_user_log") as log:
+                context = object()
+                self.assertIs(trade.ProfileCityUnlockCloseDetailAction().run(context, None), closed)
+                check.assert_called_once_with(context)
+                self.assertEqual(log.called, not closed)
+
     def test_generated_profiles_keep_recovery_and_scanning_limits(self):
         self.assertEqual(self.city, cities.generate_pipeline())
         self.assertEqual(self.roles, crew.generate_pipeline())
@@ -60,7 +73,7 @@ class ProfileScanPipelineTest(unittest.TestCase):
                     self.assertEqual((params["panel_settle_delay"], params["drag_delay"]), (400, 200))
                 elif action == "Swipe":
                     self.assertEqual((node["duration"], node["post_delay"]), (520, 500))
-                elif action == "Click":
+                elif action in ("Click", "profile_city_unlock_select"):
                     self.assertGreaterEqual(node["post_delay"], 200)
                 elif action == "profile_crew_sort_ready":
                     self.assertEqual(node["post_delay"], 500)

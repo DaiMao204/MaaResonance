@@ -13,10 +13,91 @@ from tests.offline_agent import offline_agent_import
 with offline_agent_import():
     from agent import auto_shop_action as shop, clarity_recovery_action as clarity
     from agent import coop_assault_action as coop, event_stage_farm_action as stage
+    from agent import daily_routine_action as daily
     from agent import event_story_daily_action as story, security_agency_action as security
 
 
 PIPE = Path(__file__).resolve().parents[1] / "assets/resource/base/pipeline"
+
+
+class MailTransitionEvidenceTest(unittest.TestCase):
+    # MuMu #67 09:05:56–59. The old fourth-frame timeout sent the next
+    # screenshot (claim button + two visible claimed labels) to lobby recovery.
+    loading = ["克士行为"] * 3 + ["blank"]
+    rail = daily.DRAWER_MAIL_ICON_POINT
+    claim = (1066, 668)
+
+    def replay(self, frames, *, badge=False):
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        captures = iter(frames)
+        observed = []
+
+        def capture(_ctx):
+            frame = next(captures)
+            observed.append(frame)
+            if frame == "stop":
+                ctx.tasker.stopping = True
+            return frame
+
+        def label(text, x, y):
+            return dict(text=text, center_x=x, center_y=y, score=.99)
+
+        def ocr(_ctx, frame, tag, roi):
+            if roi == daily.MAIL_BOTTOM_ROI:
+                if frame == "克士行为":
+                    return [label(frame, 816, 675)]
+                if frame in ("button", "partial", "claimed", "pending"):
+                    return [label("一键领取", *self.claim)]
+            if roi == daily.MAIL_STATUS_ROI:
+                if frame in ("partial", "claimed"):
+                    ys = (140, 280) if frame == "partial" else (140, 280, 420, 560)
+                    return [label("已领取", 1129, y) for y in ys]
+                if frame == "pending":
+                    return [label("未领取", 1129, 140)]
+            if roi == daily.REWARD_POPUP_TITLE_ROI and frame == "receipt":
+                return [label("获得物品", 640, 106)]
+            return []
+
+        with (
+            patch.object(daily, "_open_drawer", return_value=(object(), [])),
+            patch.object(daily, "drawer_mail_badge", return_value=badge),
+            patch.object(daily, "safe_screencap", side_effect=capture),
+            patch.object(daily, "sleep_with_stop", side_effect=lambda c, delay: not c.tasker.stopping),
+            patch.object(daily, "_ocr_roi", side_effect=ocr),
+            patch.object(daily, "_is_drawer", side_effect=lambda c, n, f: (f == "drawer", [])),
+            patch.object(daily, "_tap_point", return_value=True) as tap,
+            patch.object(daily, "_dismiss_reward_popup_if_present", return_value=True) as dismiss,
+            patch.object(daily, "_return_to_lobby", return_value=True) as home,
+        ):
+            result = daily.DailyRoutineMailAction().run(ctx, SimpleNamespace(node_name="DailyRoutineMailStep"))
+        self.assertEqual(observed, frames)
+        self.assertEqual(dismiss.call_count, frames.count("receipt"))
+        return result.success, [call.args[2] for call in tap.call_args_list], home.call_count
+
+    def test_fast_pc_and_late_mumu_skip_without_reopening_or_claiming(self):
+        for frames in (["claimed"], self.loading + ["partial", "claimed"], ["blank"] * 6 + ["claimed"]):
+            with self.subTest(frames=frames):
+                self.assertEqual(self.replay(frames), (True, [self.rail], 1))
+
+    def test_claim_once_even_if_receipt_or_uncovered_rows_are_late(self):
+        for stale in (self.loading, ["pending"] * 4):
+            with self.subTest(stale=stale):
+                frames = self.loading + ["pending"] + stale + ["receipt"] + self.loading + ["claimed"]
+                self.assertEqual(self.replay(frames, badge=True), (True, [self.rail, self.claim], 1))
+
+    def test_only_fresh_drawer_can_authorize_a_single_retry(self):
+        self.assertEqual(self.replay(["blank"] * 6 + ["drawer", "claimed"]), (True, [self.rail] * 2, 1))
+        self.assertEqual(self.replay(["drawer"] * 13), (False, [self.rail] * 2, 1))
+        for frames in (["drawer"] * 6 + ["blank"], self.loading + ["blank"] * 3,
+                       self.loading + ["button"] * 3, self.loading + ["partial", "blank", "drawer"]):
+            with self.subTest(frames=frames):
+                self.assertEqual(self.replay(frames, badge="button" in frames), (False, [self.rail], 1))
+
+    def test_capture_failure_and_stop_do_not_trigger_recovery_taps(self):
+        for frames in (self.loading + [None], self.loading + ["stop"], ["blank"] * 6 + ["stop"]):
+            with self.subTest(frames=frames):
+                self.assertEqual(self.replay(frames), (False, [self.rail], 0))
+        self.assertEqual(self.replay(["pending"] + self.loading + ["stop"]), (False, [self.rail, self.claim], 0))
 
 
 class DailyCompletionEvidenceTest(unittest.TestCase):
@@ -70,8 +151,10 @@ class DailyCompletionEvidenceTest(unittest.TestCase):
 
     def test_missing_shop_modal_remains_due_until_a_purchase_is_confirmed(self):
         row = dict(name="本源之弦", period="monthly", sold_out=False, remaining=4, limit_total=4,
-                   unit_cost=5000000, currency="gold", tap_point=(780, 265), exchange_point=(1177, 260))
+                   unit_cost=5000000, currency="gold", tap_point=(780, 265), exchange_point=(1177, 260),
+                   button_visible=True)
         popup = dict(item_name=row["name"], currency="gold", cur_qty=1, max_qty=4, price=5000000,
+                     exchange_quote=((50,), 1), exchange_medal="purple_medal",
                      cancel_pt=(350, 540), confirm_pt=(980, 540))
         stubs = self.stub(shop, open_drawer=(object(), []), read_drawer_uid="123456789",
                           enter_mall_from_open_drawer=True, select_mall_tab=(True, object(), []),
@@ -373,8 +456,8 @@ class DailyCompletionEvidenceTest(unittest.TestCase):
                  {"text": "确认", "box": [760, 460, 100, 24]}]
         for mode, frames, expected, taps in (
             ("daily_bounty", [empty], True, 0),
-            ("daily_bounty", [picker + [dict(empty[-1], score=0.10)]], False, 0),
-            ("daily_bounty", [picker], False, 0),
+            ("daily_bounty", [picker + [dict(empty[-1], score=0.10)]] * 4, False, 0),
+            ("daily_bounty", [picker] * 4, False, 0),
             ("daily_bounty", [available, popup, []], False, 2),
             ("remote_expulsion", [empty], False, 0),
         ):

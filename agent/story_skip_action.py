@@ -69,7 +69,7 @@ class StorySkipLoopAction(CustomAction):
                 miss_streak = 0
             if reason in ("partial_choices", "unverified_choice_hud"):
                 partial += 1
-                if partial >= 4:
+                if partial >= (8 if previous_choice is not None else 4):
                     print("[StorySkip] 未能完整确认剧情界面和对白选项，已暂停，未代选。", flush=True)
                     return False
             else:
@@ -78,7 +78,7 @@ class StorySkipLoopAction(CustomAction):
             if action == "stop":
                 print("[StorySkip] 无法确认当前弹窗是跳过剧情，已停止。", flush=True)
                 return False
-            if reason in ("confirm_skip", "select_choice"):
+            if reason in ("confirm_skip", "select_choice", "dialogue_skip"):
                 # The dialog/choice rows slide in. Validate count and position on a second frame.
                 px, py = step["point"]
                 previous, pending = pending, (reason, step.get("choice_count"), px, py)

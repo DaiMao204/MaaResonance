@@ -6,6 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import numpy as np
+
 from tests.offline_agent import offline_agent_import
 from maa_resonance.logic.planning import AccountSnapshot, plan_island
 from maa_resonance.logic.planning.island_planner import IslandRunReceipt, format_island_mxu_summary
@@ -39,9 +41,12 @@ class IslandLiveRegressionTests(unittest.TestCase):
             ("PC-late", ["OpenDrawer0", "SelectTab", "VisitFirst"]),
             ("MuMu", ["OpenDrawer0", "SelectTab"]),
             ("retry", ["OpenDrawer0", "OpenDrawer1", "SelectTab", "VisitFirst"]),
+            ("PC-unchanged", ["OpenDrawer0", "OpenDrawer1"]),
             ("other-page", ["OpenDrawer0"]), ("lost-after-tab", ["OpenDrawer0", "SelectTab"]),
         ):
             def read(_, frame, name, roi, **kwargs):
+                if case == "PC-unchanged" and name.startswith("FHdr"):
+                    return [row("SUPERMAN TACI")]
                 if name.startswith("FHdr0_"):
                     if case == "PC" and name in ("FHdr0_0", "FHdr0_1"):
                         return [row("SUPERMAN TACH")]
@@ -55,7 +60,7 @@ class IslandLiveRegressionTests(unittest.TestCase):
                     return header
                 if name == "List":
                     return [row("2", 155, 670), row("/", 161, 461)] if case == "MuMu" else [row("访问", 515, 237)]
-                if case == "retry":
+                if case in ("retry", "PC-unchanged"):
                     return {"RetryMainTop": [row("管理中心"), row("装修商店")],
                             "RetryMainDock": [row("巡逻"), row("导航")]}.get(name, [])
                 return []
@@ -72,7 +77,9 @@ class IslandLiveRegressionTests(unittest.TestCase):
                 )
                 self.assertEqual(ok, "VisitFirst" in expected)
                 self.assertEqual([c.args[1] for c in tap.call_args_list], expected)
-                self.assertEqual(state.failed("friends_social"), case in ("other-page", "lost-after-tab"))
+                self.assertEqual(state.failed("friends_social"), case in ("other-page", "lost-after-tab", "PC-unchanged"))
+                if "OpenDrawer1" in expected:
+                    self.assertEqual(tap.call_args_list[1].kwargs["duration_ms"], 270)
                 self.assertEqual(any(s.status == "skipped" for s in state.skipped), case == "MuMu")
 
     def test_pc_full_trash_station_late_capacity_notice_vetoes_apparent_decrease(self):
@@ -277,6 +284,99 @@ class IslandLiveRegressionTests(unittest.TestCase):
             stack.enter_context(patch.object(action, "ocr_roi", side_effect=read))
             result = action._scan_report_modal(None, "")
         self.assertEqual(result["scores"], {"宠物": 0, "舒适": 8869, "娱乐": 919})
+
+    def test_dual_hud_zero_noisy_footer_and_unverified_amounts(self):
+        # PC and MuMu #92. Keep daily income distinct from the independent amount underneath.
+        pc = [row("今日收益396k", 183, 640), dict(row("®", 153, 667), score=.131),
+              dict(row("0", 172, 668), score=.941)]
+        adb = [row("今日收益17k", 182, 639), dict(row("国", 148, 667), score=.155),
+               dict(row("0", 173, 667), score=.970)]
+        footer = [row("当前收益", 724, 644), row("（税后分成）", 1033, 660), row("收钱", 1169, 646),
+                  dict(text="1", box=[1034, 633, 9, 7], score=.112),
+                  dict(text="-", box=[1057, 634, 8, 10], score=.241)]
+        cases = (
+            (pc, [pc[0], dict(row("0", 158, 668), score=.868)], footer, {}, 0),
+            (adb, adb, footer[:3], {}, 0),
+            (adb, adb, footer, {"pending_revenue_coins": 23000}, 23000),
+            (pc, pc, footer, {"pending_revenue_coins": None}, None),
+            (pc, pc, footer + [dict(row("1", 1060, 640), score=.12)], {}, None),
+            (pc, pc, footer[1:], {}, None),
+            (adb, adb + [dict(row("3", 158, 669), score=.14)], footer, {}, None),
+            (adb, adb[:-1], footer, {}, None),
+            (pc[:-1], pc, footer, {}, None),
+            (pc, [pc[0], dict(pc[-1], score=.2)], footer, {}, None),
+        )
+        for mode, (first, last, rows, pending, expected) in (
+            (mode, case) for mode in ("plan_only", "execute_safe_auto") for case in cases
+        ):
+            with self.subTest(mode=mode, expected=expected, last=last), TemporaryDirectory() as tmp, ExitStack() as stack:
+                fake = self._mock_daily_run(stack, tmp)
+                stack.enter_context(patch.object(action, "_is_on_island_main", side_effect=[False, True, True]))
+                fake["_resolve_plan_params"].return_value["exec_mode"] = mode
+                fake["_resolve_plan_params"].return_value["enabled_modules"] = ["claim_revenue"]
+                def read(_, frame, name, roi, **kwargs):
+                    if name.endswith("HudLeft"):
+                        return last if "Post" in name else first
+                    return []
+                fake["ocr_roi"].side_effect = read
+                def ops(*args, state, **kwargs):
+                    state.zero_footer_candidate = action.island_footer_zero_candidate(rows)
+                    return pending, {}
+                fake["_scan_and_maybe_claim_ops"].side_effect = ops
+                self._daily_result(tmp, True)
+                path = action._island_state_path_for_uid("123456789")
+                stored = action.load_merged_module_snapshot(path).island
+                self.assertEqual(stored.pending_revenue_coins, expected)
+                if expected == 0:
+                    text = (path.parent / "latest_island_report_123456789.md").read_text("utf8")
+                    self.assertIn("待领 0 币", text)
+                self.assertFalse(any("ClaimRev" in c.args[1] for c in fake["tap_point"].call_args_list))
+
+    def test_visible_todo_advice_tracks_results_and_ignores_mixed_labels(self):
+        for labels, expected in (
+            ([row("已领取", 1211, y) for y in (134, 278, 421, 564, 701)], "clear"),
+            ([row("追踪", 1211, 134), row("已领取", 1211, 278)], "clear"),
+            ([row("追踪", 1211, 134), row("领取", 1211, 135)], "unverified"),
+            ([row("已", 1180, 134), row("领取", 1211, 134)], "unverified"),
+            ([row("已领取", 1211, 278), dict(row("领取", 1211, 134), score=.1)], "unverified"),
+            ([], "unverified"),
+        ):
+            with self.subTest(labels=labels), ExitStack() as stack:
+                tap = self._simulate(stack, lambda *a, **k: labels)
+                stack.enter_context(patch.object(action, "poll_screen", return_value=(object(), True, False)))
+                state = action._IslandExecState()
+                self.assertEqual(action._exec_claim_todo_rewards(None, "", state), 0)
+                self.assertEqual(state.todo_state, expected)
+                self.assertEqual([c.args[1] for c in tap.call_args_list], ["OpenTodo"])
+                report = plan_island(AccountSnapshot(), action.IslandPlanOptions(todo_state=state.todo_state))
+                todo = [d for d in report.daily_actions if "事项一览" in d.title]
+                self.assertEqual(len(todo), 1)
+                self.assertEqual(todo[0].priority, "optional")
+                self.assertIn("本屏" if expected == "clear" else "待核实", todo[0].title)
+
+    def test_post_todo_claim_needs_unambiguous_same_row_or_reward(self):
+        for y in (134, 278):
+            for label in ("追踪", "已领取"):
+                for pending, popup, expected in (
+                    ([], False, 1),
+                    ([row("领取", 1211, y + 1)], False, 0),
+                    ([dict(row("领 取", 1139, y + 12), score=.13)], False, 0),
+                    ([row("可领取", 1211, y - 22)], True, 1),
+                    ([row("领奖", 1211, y - 22)], False, 0),
+                ):
+                    def read(_, frame, name, roi, **kwargs):
+                        if name == "TodoBtns0":
+                            return [row("领取", 1211, y)]
+                        if name.startswith("TodoBtns"):
+                            return [row(label, 1211, y), row("追踪", 1211, y + 144), *pending]
+                        return [row("海岛等级")] if "TodoLvl" in name else []
+                    with self.subTest(y=y, label=label, pending=pending, popup=popup), ExitStack() as stack:
+                        tap = self._simulate(stack, read)
+                        stack.enter_context(patch.object(action, "has_reward_popup_entries", return_value=popup))
+                        state = action._IslandExecState()
+                        self.assertEqual(action._exec_claim_todo_rewards(None, "", state), expected)
+                        self.assertEqual(state.todo_state, "unverified" if pending else "clear")
+                        self.assertEqual([c.args[1] for c in tap.call_args_list], ["OpenTodo", "TodoClaim0"])
 
     def test_management_no_current_hud_does_not_reuse_cached_revenue_or_monsters(self):
         with TemporaryDirectory() as tmp, ExitStack() as stack:
@@ -566,6 +666,31 @@ class IslandLiveRegressionTests(unittest.TestCase):
             self.assertEqual(taps.call_count, 1)
             self.assertFalse(opened)
 
+    def test_exchange_header_after_four_stale_frames_and_dropped_capture(self):
+        for label, delay in (("海岛兑换", 0), ("海岛兌换", 4), ("海島兌換", 8), (None, 4), ("", 12)):
+            with self.subTest(label=label), ExitStack() as stack:
+                def read(_, frame, name, roi):
+                    if frame == "island":
+                        return [row("管理中心"), row("装修商店")]
+                    if "Hdr" in name:
+                        return [row(label)]
+                    if "Cur" in name:
+                        return [row("10", 1034, 35), row("1590", 1234, 34)]
+                    return [row("EXCHANGE")]
+                captures = ["island"] * delay + [None if label is None else "shop"]
+                stack.enter_context(patch.object(action, "safe_screencap", side_effect=captures))
+                stack.enter_context(patch.object(action, "ocr_roi", side_effect=read))
+                stack.enter_context(patch.object(action, "sleep_with_stop", return_value=True))
+                back = stack.enter_context(patch.object(action, "_ensure_on_island_main", return_value=True))
+                taps = stack.enter_context(patch.object(action, "tap_point", return_value=True))
+                result = action._scan_exchange_shop_readonly(None, "Island")
+                taps.assert_called_once_with(None, "IslandOpenExch", action.ISLAND_EXCHANGE_BTN_POINT)
+                self.assertEqual(back.call_count, int(label is not None))
+                if label:
+                    self.assertEqual(result["shell_coins"], 1590)
+                else:
+                    self.assertEqual(result, {})
+
     def test_exchange_delayed_balance_and_card_button_noise(self):
         def read(_, frame, name, roi, **kwargs):
             if "RetryHdr" in name:
@@ -824,6 +949,57 @@ class IslandLiveRegressionTests(unittest.TestCase):
             self.assertEqual(drawer.call_count, int(frames[-1]))
             tap.assert_not_called()
 
+    def test_slow_island_exit_waits_for_a_clear_lobby_without_new_inputs(self):
+        # #98 MuMu was still at 89% after all five checks and reached 94%
+        # after the task reported failure. PC #95 also passed through 89%.
+        loading = np.zeros((720, 1280, 3), dtype=np.uint8)
+        loading[666:670, 40:1180] = 255
+        blank, lobby = object(), object()
+        self.assertFalse(action._island_loading_bar(np.full_like(loading, 255)))
+        self.assertFalse(action._island_loading_bar(np.roll(loading, -40, axis=0)))
+        self.assertFalse(action._can_return_from_island(None, "Load", loading))
+        for frames, ready, count in (
+            ([loading, loading, blank, lobby], True, 2),
+            ([loading] * 81, False, 0),
+            ([loading, None], False, 0),
+            ([loading] + [blank] * 4, False, 4),
+            ([blank], False, 1),
+            ([lobby], True, 1),
+        ):
+            with (
+                self.subTest(frames=len(frames), ready=ready),
+                patch.object(action, "return_to_lobby", return_value=False) as navigate,
+                patch.object(planning_lobby, "sleep_with_stop", return_value=True),
+                patch.object(planning_lobby, "can_tap_lobby", return_value=False) as fast,
+                patch.object(action, "safe_screencap", side_effect=frames) as cap,
+                patch.object(action, "sleep_with_stop", return_value=True),
+                patch.object(action, "unobstructed_lobby", side_effect=lambda c, p, f: f is lobby) as check,
+                patch.object(action, "tap_point") as tap,
+            ):
+                self.assertEqual(action._return_to_lobby_from_island(None, "Finish"), ready)
+                navigate.assert_called_once()
+                self.assertEqual(fast.call_count, 5)
+                self.assertEqual(cap.call_count, len(frames))
+                self.assertEqual(check.call_count, count)
+                tap.assert_not_called()
+
+    def test_slow_island_exit_honours_stop_and_deadline(self):
+        loading = np.zeros((720, 1280, 3), dtype=np.uint8)
+        loading[666:670, 40:1180] = 255
+        for stopped, slept, calls in ((True, True, 0), (False, False, 1), (False, True, 1)):
+            with (
+                patch.object(action, "return_to_lobby", return_value=False),
+                patch.object(action, "wait_for_planning_lobby", return_value=False),
+                patch.object(action, "is_stopping", return_value=stopped),
+                patch.object(action, "safe_screencap", return_value=loading) as cap,
+                patch.object(action, "sleep_with_stop", return_value=slept),
+                patch.object(action.time, "monotonic", side_effect=[1, 1, 122]),
+                patch.object(action, "unobstructed_lobby") as check,
+            ):
+                self.assertFalse(action._return_to_lobby_from_island(None, "Return"))
+                self.assertEqual(cap.call_count, calls)
+                check.assert_not_called()
+
     def test_exchange_variants_and_list_prove_return_button(self):
         for header in ("海岛兌换", "海島兌換", "海岛兑换"):
             self.assertTrue(is_island_exchange_shop_entries([row(header)]))
@@ -850,10 +1026,10 @@ class IslandLiveRegressionTests(unittest.TestCase):
         self.assertIsNone(parse_island_invest_cards(entries + [row("投资", 1150, 609)])[0]["tap_point"])
         self.assertIsNone(parse_island_invest_cards(entries + [row("400000", 1161, 649)])[0]["tap_point"])
 
-    def _simulate(self, stack, read):
+    def _simulate(self, stack, read, *, cleared=True):
         for name, value in {
             "safe_screencap": object(), "poll_screen": (object(), True, False),
-            "_ensure_on_island_main": True, "dismiss_reward_popup_if_present": False,
+            "_ensure_on_island_main": True, "dismiss_reward_popup_if_present": cleared,
             "sleep_with_stop": True, "is_stopping": False,
         }.items():
             stack.enter_context(patch.object(action, name, return_value=value))
@@ -893,6 +1069,22 @@ class IslandLiveRegressionTests(unittest.TestCase):
                 if final:
                     self.assertFalse(state.executed)
                     self.assertIn("压缩区", state.skipped[0].detail)
+
+    def test_uncleared_popup_cannot_supply_trash_receipt_or_duplicate_tap(self):
+        def read(_, frame, name, roi, **kwargs):
+            self.assertNotIn("TrashStoAfter", name)
+            if name == "TrashBtns":
+                return [row("一键收取", 1168, 644)]
+            return [row("1000/500")] if name == "TrashSto" else []
+
+        with ExitStack() as stack:
+            tap = self._simulate(stack, read, cleared=False)
+            state = action._IslandExecState()
+            action._scan_and_maybe_collect_trash(None, "", collect_trash=True, state=state)
+            self.assertEqual([c.args[-1] for c in tap.call_args_list], [action.ISLAND_BROOM_BTN_POINT, (1168, 644)])
+            self.assertEqual(state.trash_blocks_collected, 0)
+            self.assertFalse(state.executed)
+            self.assertIn("未读到可靠暂存量", state.skipped[0].detail)
 
     def test_trash_full_island_and_train_message_are_separate_and_no_second_tap(self):
         for message in ("停止压缩，暂存区存储达到上限", "列车压缩区已满"):

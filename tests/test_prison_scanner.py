@@ -183,6 +183,23 @@ class PrisonScannerLogicTests(unittest.TestCase):
         self.assertEqual(icon_only["work_tickets"], 7500)
         self.assertEqual(icon_only["raw_warehouse_used"], 5)
 
+    def test_warehouse_first_scan_never_swaps_currencies_on_pc_and_mumu(self) -> None:
+        # #53 PrisonPlanWhTop, PC windowExtra / MuMu wakeother.
+        for balance, box, premium, gem_box in (
+            ("622371466", [947, 26, 104, 18], "6950+", [1191, 25, 70, 21]),
+            ("15199446443", [930, 25, 122, 20], "691483 +", [1170, 25, 91, 21]),
+        ):
+            coin = dict(text=balance, box=box, score=.99978)
+            gems = dict(text=premium, box=gem_box, score=.962819)
+            amount = int(premium[:-1])
+            self.assertEqual(parse_warehouse_screen([coin, gems], []), dict(coins=int(balance), huashi=amount))
+            for text in ("0", "345", str(amount)):
+                self.assertEqual(parse_warehouse_screen([dict(coin, text=text), dict(gems, text=str(amount))], []),
+                                 dict(coins=int(text), huashi=amount))
+            for extras in ([], [dict(coin, score=.79)], [dict(coin, text="15.2B")],
+                           [coin, dict(coin, text="345")], [coin, dict(coin, score=None)]):
+                self.assertEqual(parse_warehouse_screen([gems, *extras], []), dict(huashi=amount))
+
     def test_parse_warehouse_screen_live_1518_ignores_icon_noise(self) -> None:
         live_1518 = parse_warehouse_screen(
             [

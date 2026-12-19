@@ -226,7 +226,11 @@ class Replay(TestCase):
         self.assertEqual(self.replay_battle(["on", "defeat"]), (False, False, []))
 
     def test_missing_hud_or_unresolved_tactical_modal_never_means_success(self):
-        for missing, clicks in (("blank", []), ("wrong", []), ("choice", [(640, 642)])):
+        # Native auto polls every 450 ms. Exhaust the full post-combat wait
+        # without a result, and check that an earlier delayed victory is accepted.
+        self.assertEqual(self.replay_battle(["on"] + ["blank"] * 40 + ["win"]), (False, False, []))
+        self.assertEqual(self.replay_battle(["on"] + ["blank"] * 16 + ["win"]), (True, True, []))
+        for missing, clicks in (("wrong", []), ("choice", [(640, 642)])):
             self.assertEqual(self.replay_battle(["on"] + [missing] * 16), (False, False, clicks))
 
     def test_training_records_resume_settlement_after_combat_only(self):

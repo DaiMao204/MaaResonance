@@ -6,9 +6,11 @@ from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 
-from maa_resonance.logic.numeric_ocr import accepted_entries, normalize_number, parse_fraction, parse_integer, unique_value
+from maa_resonance.logic.numeric_ocr import (
+    accepted_entries, normalize_number, parse_compact_amount, parse_fraction, parse_integer, read_fraction, unique_value,
+)
 from maa_resonance.logic.planning.catalogs import load_prison_strategy_catalog
-from maa_resonance.logic.planning.ocr_amounts import entry_score, parse_quoted_pair
+from maa_resonance.logic.planning.ocr_amounts import amount_fragment, amount_text, entry_score, parse_quoted_pair
 from maa_resonance.logic.planning.prison_scanner import (
     LOCKED_HINTS,
     ORDER_UI_STOPWORDS,
@@ -20,6 +22,7 @@ from maa_resonance.logic.planning.prison_scanner import (
     _merge_horizontal_adjacent,
     _parse_fraction,
     parse_cn_number,
+    warehouse_receipt_coins as warehouse_receipt_coins,
 )
 
 # ---------------- 1280x720 实机标定坐标与 ROI ----------------
@@ -142,6 +145,7 @@ PRISON_LEVEL_MODAL_CLAIM_POINT: tuple[int, int] = (871, 657)
 PRISON_TOP_PRISONER_BAR_POINT: tuple[int, int] = (910, 38)
 PRISON_ROSTER_CHECKIN_BTN_ROI: tuple[int, int, int, int] = (1010, 645, 255, 70)
 PRISON_ROSTER_CHECKIN_BTN_POINT: tuple[int, int] = (1152, 686)
+PRISON_CHECKIN_RECEIPT_DISMISS_POINT: tuple[int, int] = (1176, 570)
 PRISON_CHECKIN_STATUS_ROI: tuple[int, int, int, int] = (15, 650, 720, 65)
 PRISON_CHECKIN_SELECT_ALL_POINT: tuple[int, int] = (935, 686)
 PRISON_CHECKIN_CONFIRM_POINT: tuple[int, int] = (1152, 686)
@@ -230,6 +234,8 @@ def _safe_merge(
     for entry in entries:
         if not isinstance(entry, Mapping):
             continue
+        if separate_prices:
+            entry = dict(entry, text=amount_text(entry.get("text")))
         if _entry_box(entry) is not None:
             boxed.append(entry)
         else:
@@ -298,14 +304,15 @@ def warehouse_coin_unit_price(tab_entries: Sequence[Mapping[str, Any]]) -> int |
         center = _entry_center(entry)
         if center is None or not (center[0] < 640 and 410 <= center[1] <= 485):
             continue
-        text = _clean_text(entry.get("text")).replace(",", "").replace("，", "")
-        text = re.sub(r"剩余\s*\d+\s*次?", "", text)
-        if "/" in text or "桦石" in text:
+        text = re.sub(r"剩余\s*\d+\s*次?", "", amount_text(entry.get("text"))).strip()
+        if not re.search(r"\d", text):
+            if amount_fragment(text):
+                return None
             continue
-        for token in re.findall(r"\d+(?:\.\d+)?[kKwW万]?", text):
-            value = parse_cn_number(token)
-            if value is not None and value >= 1000:
-                prices.add(value)
+        price = parse_compact_amount(text.removeprefix("铁盟币").lstrip(":： "), allow_yi=False)
+        if entry_score(entry) < 0.8 or price is None or price < 1000:
+            return None
+        prices.add(price)
     return prices.pop() if len(prices) == 1 else None
 
 
@@ -423,6 +430,50 @@ def confirm_zero_order_stock(frame: Any, probes: Sequence[tuple[int | None, floa
     )
 
 
+def planning_zero_score(
+    frame: Any, probes: Sequence[tuple[int | None, float]], entries: Sequence[Mapping[str, Any]],
+) -> float:
+    """四裁、独立文字框及字形均支持 0 时保留独立框的分数，单帧不作结论。"""
+    if (len(probes) != 4 or not all(v == 0 and .6 <= s <= 1 for v, s in probes)
+            or sum(s >= .7 for _, s in probes) < 2):
+        return 0.0
+    score = 0.0
+    for entry in entries:
+        pt = _entry_center(entry)
+        if not pt or not (810 <= pt[0] <= 878 and 638 <= pt[1] <= 656):
+            continue
+        text = normalize_number(entry.get("text"))
+        if re.search(r"\d", text) and text != "0":
+            return 0.0
+        box = _entry_box(entry)
+        if (text == "0" and "score" in entry and abs(pt[0] - 844) <= 4 and box
+                and 4 <= box[2] <= 12 and 7 <= box[3] <= 16):
+            score = max(score, entry_score(entry))
+    if (not score or not isinstance(frame, np.ndarray) or frame.ndim != 3
+            or frame.shape[:2] != (720, 1280) or frame.shape[2] < 3):
+        return 0.0
+    # 先在宽框排除多位白字，不能只裁末位。缩放后的 0 两侧可能有少量断笔，
+    # 但中间仍应留白，上下有封口，区别于 1、5、8 和空白。
+    mask = frame[640:656, 814:874, :3].min(axis=2) > 135
+    cols = np.flatnonzero(mask.sum(axis=0) >= 2)
+    if (not len(cols) or not 5 <= cols[-1] - cols[0] + 1 <= 11
+            or abs(int(cols[0] + cols[-1]) - 59) > 7):
+        return 0.0
+    strip = mask[:, cols[0]:cols[-1] + 1]
+    rows = np.flatnonzero(strip.any(axis=1))
+    glyph = strip[rows[0]:rows[-1] + 1]
+    h, w = glyph.shape
+    if not 8 <= h <= 15:
+        return 0.0
+    for x in {w // 2, (w - 1) // 2}:
+        middle = glyph[2:-2]
+        if (not middle[:, x].any() and glyph[:2, x].any() and glyph[-2:, x].any()
+                and middle[:, :x].any(axis=1).sum() >= len(middle) - 1
+                and middle[:, x + 1:].any(axis=1).sum() >= len(middle) - 1):
+            return score
+    return 0.0
+
+
 def parse_single_order_card(
     body_entries: Sequence[Mapping[str, Any]],
     btn_entries: Sequence[Mapping[str, Any]],
@@ -536,6 +587,8 @@ def _extract_pill_numeric(
             continue
         text = normalize_number(str(entry.get("text") or ""))
         if not re.search(r"[0-9]", text):
+            if text != "+" and amount_fragment(text):
+                return None
             continue
         if (not 14 <= height <= 32 or not 25 <= y + height / 2 <= 46
                 or width <= 0 or entry_score(entry) < 0.95):
@@ -739,29 +792,30 @@ def parse_warehouse_modal_remaining(
     tab_entries: Sequence[Mapping[str, Any]],
 ) -> Optional[int]:
     """仅解析仓库购买弹窗左侧「铁盟币」页签下方的剩余购买次数（x < 645）。"""
-    merged = _safe_merge(tab_entries, max_gap_x=10, max_row_diff=12.0)
+    merged = _safe_merge(tab_entries, max_gap_x=10, max_row_diff=12.0, separate_prices=True)
+    remaining = set()
     for entry in merged:
         center = _entry_center(entry)
         if center is None or center[0] >= 645:
             continue
         text = _clean_text(entry.get("text"))
         match = re.search(r"剩余\s*(\d+)\s*次", text)
-        if match:
-            return int(match.group(1))
-    return None
+        if match and entry_score(entry) >= 0.8:
+            remaining.add(int(match.group(1)))
+    return unique_value(remaining)
 
 
 def parse_warehouse_modal_qty(
     qty_entries: Sequence[Mapping[str, Any]],
 ) -> Optional[tuple[int, int]]:
     """解析仓库容量购买弹窗滑条上方的「当前选中 / 上限」分数（如 1/0、100/100）。"""
-    merged = _safe_merge(qty_entries, max_gap_x=12, max_row_diff=12.0)
-    for entry in merged:
-        text = _clean_text(entry.get("text"))
-        frac = _parse_fraction(text)
-        if frac is not None:
-            return frac
-    return None
+    # A zero denominator is only the game's explicit sold-out indicator.
+    # Runtime callers populate score even if the recognizer omitted it.
+    pair = read_fraction(qty_entries, min_score=0.8, max_digits=5, allow_split=True,
+                         require_score=False, allow_zero_total=True).value
+    if pair == (1, 0):
+        return pair
+    return pair if pair and pair[1] and pair[0] <= pair[1] else None
 
 
 def compute_warehouse_slider_x(target_qty: int, max_qty: int) -> int:
@@ -788,10 +842,7 @@ def parse_predeposit_modal_qty(
     qty_entries: Sequence[Mapping[str, Any]],
 ) -> Optional[tuple[int, int]]:
     """解析原料预存弹窗中的「当前选中 / 上限」分数（如 1 / 2500000）。"""
-    merged = _safe_merge(qty_entries, max_gap_x=14, max_row_diff=12.0, separate_prices=True)
-    pair = unique_value(
-        parse_fraction(_clean_text(entry.get("text"))) for entry in merged if entry_score(entry) >= 0.8
-    )
+    pair = read_fraction(qty_entries, min_score=0.8, allow_split=True, require_score=False).value
     return pair if pair and 0 < pair[0] <= pair[1] else None
 
 
@@ -1130,6 +1181,45 @@ def parse_prisoner_checkin_counts(
         active_cap = int(m_active.group(2))
 
     return waiting, active_cur, active_cap
+
+
+def parse_prisoner_checkin_receipt(entries: Sequence[Mapping[str, Any]]) -> int | None:
+    """成功文书与刑满日报都有编号和英文页脚。只认标题人数，不能按可见卡片数推算。"""
+    counts: set[int] = set()
+    body = False
+    for row in entries:
+        text = _clean_text(row.get("text"))
+        if any(word in text for word in ("确认", "取消", "是否", "消耗", "购买", "刑满", "越狱", "未整顿")):
+            return None
+        point = _entry_center(row)
+        if not point or entry_score(row) < .8:
+            continue
+        x, y = point
+        if 360 <= x <= 800 and 40 <= y <= 105:
+            title = re.fullmatch(r"成功办理([1-9][0-9]{0,2})名囚犯入?狱[!！]?", text)
+            if title:
+                counts.add(int(title[1]))
+        if 810 <= x <= 1020 and 120 <= y <= 605:
+            body |= bool(re.fullmatch(r"(?:编号[：:]?[0-9]{4,8}|刑期[0-9]+天)", text))
+    return counts.pop() if body and len(counts) == 1 else None
+
+
+def confirmed_recorded_orders(entries: Sequence[Mapping[str, Any]]) -> bool:
+    """订单记录窗口必须同时有专属标题和底部退出提示。"""
+    title = tip = False
+    for row in entries:
+        text = _clean_text(row.get("text"))
+        if any(word in text for word in ("确认", "取消", "是否", "消耗", "删除", "丢失")):
+            return False
+        point = _entry_center(row)
+        if not point or entry_score(row) < .8:
+            continue
+        x, y = point
+        if 405 <= x <= 705 and 65 <= y <= 145:
+            title |= text == "已记录订单"
+        if 520 <= x <= 780 and 660 <= y <= 710:
+            tip |= text in ("触碰空白区域退出", "触碰空自区域退出")
+    return title and tip
 
 
 def detect_finance_auto_refill_state(image: Any) -> Optional[bool]:
@@ -1591,7 +1681,7 @@ def confirmed_prison_reward(entries: Sequence[Mapping[str, Any]]) -> bool:
         if not pt or entry_score(entry) < .8:
             continue
         if 450 <= pt[0] <= 830 and 110 <= pt[1] <= 310:
-            title |= text in ("获得物品", "获得奖励", "制作完成", "生产完成", "领取成功")
+            title |= text.replace("製作", "制作") in ("获得物品", "获得奖励", "制作完成", "生产完成", "领取成功")
         if 450 <= pt[0] <= 830 and 650 <= pt[1] <= 715:
             tip |= bool(re.fullmatch(r"(?:触碰|点击|轻触)(?:空白区域|空白处|空白|任意位置|任意区域)(?:退出|关闭|继续)", text))
     return title and tip
@@ -1619,6 +1709,7 @@ def confirmed_prison_release_cards(entries: Sequence[Mapping[str, Any]]) -> bool
 def is_prison_reward_popup_entries(entries: Sequence[Mapping[str, Any]]) -> bool:
     """判定是否出现领取产物/奖励后的「获得物品 / 制作完成 / 触碰空白区域退出」弹层。"""
     joined = "".join(_clean_text(e.get("text")) for e in _safe_merge(entries, max_gap_x=12, max_row_diff=12.0))
+    joined = joined.replace("製作", "制作")
     return any(
         kw in joined
         for kw in ("获得物品", "获得奖励", "点击空白", "点击任意", "触碰空白", "制作完成", "生产完成", "领取成功")
@@ -1670,6 +1761,43 @@ def parse_picker_quick_select_mode(entries: Sequence[Mapping[str, Any]]) -> str:
     if "选中" in joined or "全选" in joined:
         return "select"
     return "unknown"
+
+
+def confirmed_empty_picker(
+    buttons: Sequence[Mapping[str, Any]], counts: Sequence[Mapping[str, Any]], capacity: int,
+) -> bool:
+    """只说明当前筛选下没有可选人员，不能由缺失的计数默认值 0/6 推断。"""
+    if capacity <= 0 or not any("一键取消" in _clean_text(row.get("text")) for row in buttons):
+        return False
+    if any("选中" in _clean_text(row.get("text")) for row in buttons):
+        return False
+    text = "".join(_clean_text(row.get("text")) for row in _safe_merge(counts, max_gap_x=12, max_row_diff=12.0))
+    return text == f"车间囚犯数量0/{capacity}"
+
+
+def confirmed_unstaffed_workshop(entries: Sequence[Mapping[str, Any]], total_prisoners: int) -> bool:
+    """有在监人员时，须核实车间选中数为零且每个工位都提示上阵。"""
+    title = selected = False
+    slots: set[tuple[int, int]] = set()
+    counts: set[str] = set()
+    for row in entries:
+        point = _entry_center(row)
+        if not point or row.get("score") is None or entry_score(row) < .8:
+            continue
+        x, y = point
+        text = _clean_text(row.get("text"))
+        if "选择生产人员和配方" in text and 900 <= x <= 1140 and 585 <= y <= 700:
+            title = True
+        if text == "请先上阵囚犯" and 120 <= y <= 450 and 0 <= x < 1200 and 40 <= x % 200 <= 150:
+            slots.add((x // 200, (y - 120) // 120))
+        if 465 <= y <= 525:
+            if 760 <= x <= 980 and text == "已选中人数":
+                selected = True
+            if 980 <= x <= 1120 and "/" in text:
+                counts.add(text)
+    if total_prisoners == 0:
+        return title and len({x for x, _ in slots}) >= 2 and (not counts or counts == {"0/18"})
+    return title and selected and counts == {"0/18"} and len(slots) == 18
 
 
 def is_prisoner_filter_modal_entries(entries: Sequence[Mapping[str, Any]]) -> bool:

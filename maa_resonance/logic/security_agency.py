@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
+
+from .numeric_ocr import parse_integer, read_fraction, trusted_entry
 
 try:
     import numpy as np
@@ -362,7 +365,8 @@ SECURITY_EXPULSION_TAB_POINT: tuple[int, int] = (154, 670)
 SECURITY_BOUNTY_TAB_POINT: tuple[int, int] = (340, 670)
 
 SECURITY_BOUNTY_COUNT_ROI: tuple[int, int, int, int] = (860, 12, 230, 52)
-SECURITY_BOUNTY_CLARITY_ROI: tuple[int, int, int, int] = (1115, 12, 160, 52)
+# Keep the full numeric line, excluding the moving background below it.
+SECURITY_BOUNTY_CLARITY_ROI: tuple[int, int, int, int] = (1115, 14, 160, 33)
 SECURITY_BOUNTY_HEADER_ROI: tuple[int, int, int, int] = (485, 88, 590, 58)
 SECURITY_BOUNTY_HEADER_COLOR_ROI: tuple[int, int, int, int] = (680, 100, 160, 35)
 SECURITY_BOUNTY_STARS_ROI: tuple[int, int, int, int] = (912, 102, 146, 34)
@@ -377,6 +381,7 @@ SECURITY_SETTLE_VICTORY_ROI: tuple[int, int, int, int] = (40, 400, 360, 120)
 SECURITY_SETTLE_NEXT_ROI: tuple[int, int, int, int] = (1040, 500, 240, 220)
 SECURITY_ARREST_MODAL_TEXT_ROI: tuple[int, int, int, int] = (420, 420, 460, 55)
 SECURITY_ARREST_MODAL_OWNED_ROI: tuple[int, int, int, int] = (575, 200, 130, 130)
+SECURITY_ARREST_PANEL_ROI: tuple[int, int, int, int] = (160, 140, 960, 320)
 SECURITY_ARREST_MAX_POINT: tuple[int, int] = (898, 378)
 SECURITY_ARREST_CANCEL_POINT: tuple[int, int] = (320, 535)
 SECURITY_ARREST_CONFIRM_POINT: tuple[int, int] = (960, 535)
@@ -488,7 +493,9 @@ def parse_bounty_enemy_level(entries: list[dict[str, Any]]) -> int | None:
 def parse_bounty_slots(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Extract clickable right-side bounty slots above ``+ 追加悬赏``."""
     slots: list[dict[str, Any]] = []
-    sorted_items = _sorted_entries(entries)
+    # The selected border can be recognized as a weak dash before the
+    # title. Reject it before deduplicating OCR boxes on the same row.
+    sorted_items = _sorted_entries([e for e in entries if isinstance(e, dict) and trusted_entry(e)])
     add_btn_y: int | None = None
     for entry in sorted_items:
         text = str(entry.get("text") or "").replace(" ", "")
@@ -505,7 +512,7 @@ def parse_bounty_slots(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not text or box is None:
             continue
         compact = text.replace(" ", "")
-        if "追加悬赏" in compact or compact in {"+", "十"}:
+        if "追加悬赏" in compact or compact == "十" or not any(ch.isalnum() for ch in compact):
             continue
         cy = int(round(box[1] + box[3] / 2.0))
         if add_btn_y is not None and cy >= add_btn_y - 18:
@@ -714,6 +721,56 @@ def bounty_priority_key(item: dict[str, Any]) -> tuple[int, int, int, int]:
     city_idx = int(item.get("city_index", 99))
     slot_idx = int(item.get("slot_index", 99))
     return (has_medal, -stars, city_idx, slot_idx)
+
+
+@dataclass(frozen=True)
+class ArrestPanel:
+    visible: bool
+    identified: bool
+    owned: int | None
+    quantity: tuple[int, int] | None
+    has_max: bool
+    unavailable: bool
+    capacity_notice: bool = False
+
+
+def parse_arrest_panel(entries: list[dict[str, Any]]) -> ArrestPanel:
+    """Identify the warrant selector and all spending evidence on one frame."""
+    def inside(row: dict[str, Any], left: int, top: int, right: int, bottom: int) -> bool:
+        x, y, w, h = _entry_box(row) or (0, 0, 0, 0)
+        return w > 0 and h > 0 and left <= x + w / 2 < right and top <= y + h / 2 < bottom
+
+    def trusted(row: dict[str, Any]) -> bool:
+        return "score" in row and trusted_entry(row, min_score=.8)
+
+    rows = [r for r in _sorted_entries(entries) if str(r.get("text") or "").strip()]
+    labels = [(r, "".join(str(r["text"]).split())) for r in rows]
+    description = "".join(t for r, t in labels if inside(r, 420, 420, 880, 475) and trusted(r))
+    minimum = any(t == "最少" and inside(r, 340, 335, 428, 410) and trusted(r) for r, t in labels)
+    maximum = any(t == "最多" and inside(r, 850, 335, 942, 410) and trusted(r) for r, t in labels)
+    amount = [r for r in rows if inside(r, 570, 335, 710, 400)]
+    quantity = read_fraction(amount, min_score=.85, max_digits=2, allow_split=True).value
+    if quantity and not 1 <= quantity[0] <= quantity[1]:
+        quantity = None
+    badge = [r for r in rows if inside(r, 582, 278, 709, 328)]
+    owned = None
+    if len(badge) == 1 and "score" in badge[0] and trusted_entry(badge[0], min_score=.85):
+        owned = parse_integer(badge[0]["text"], max_digits=5)
+    identified = "逮捕令" in description and "捕捉" in description and (minimum or maximum)
+    # A partial or weak frame may veto a click but cannot authorize spending.
+    visible = any(("逮捕令" in t or "捕捉" in t) and inside(r, 420, 420, 880, 475)
+                  or t in ("最少", "最多") and inside(r, 340, 335, 942, 410) for r, t in labels)
+    visible = visible or quantity is not None or any(re.search(r"[/／]", str(r["text"])) for r in amount)
+    text = "".join(t for r, t in labels if trusted(r))
+    unavailable = any(k in text for k in ("逮捕令不足", "没有逮捕令", "监狱已满", "囚犯已满", "囚犯数量已达上限"))
+    # The full-prison toast appears instead of the selector. One centered
+    # line is a candidate only. The action checks it again before skipping.
+    capacity_notice = any(
+        re.fullmatch(r"囚犯已达上限[，,]无法逮捕", t) and inside(r, 585, 335, 695, 385)
+        and "score" in r and trusted_entry(r, min_score=.9)
+        for r, t in labels
+    )
+    return ArrestPanel(visible, identified, owned, quantity, maximum, unavailable, capacity_notice)
 
 
 def parse_arrest_owned_count(entries: list[dict[str, Any]]) -> int | None:

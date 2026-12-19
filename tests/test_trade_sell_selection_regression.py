@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from agent.utils.input_guard import _raw_screencap, get_effective_controller_info, is_win32_bg_controller_info, run_guarded_click
-from maa_resonance.logic.numeric_ocr import normalize_ratio, trusted_entry
+from maa_resonance.logic.numeric_ocr import entry_score, normalize_ratio, trusted_entry
+from maa_resonance.logic.trade_parser import in_exchange_cargo_row, verified_exchange_entries
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "agent" / "profile_prestige_action.py"
@@ -45,6 +46,9 @@ def _load_sell_actions(state: dict) -> dict:
         "re": re,
         "normalize_ratio": normalize_ratio,
         "trusted_entry": trusted_entry,
+        "entry_score": entry_score,
+        "in_exchange_cargo_row": in_exchange_cargo_row,
+        "verified_exchange_entries": verified_exchange_entries,
         "clean_text": lambda text: str(text or "").strip(),
         "time": SimpleNamespace(sleep=Mock()),
         "_manual_two_city_state": lambda: state,

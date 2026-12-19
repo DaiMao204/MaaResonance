@@ -67,6 +67,21 @@ class PcLaunchRecoveryTest(unittest.TestCase):
                     self.assertEqual(events, (["pc_launch_game_clicked_title"] if expected_points else [])
                                      + ["pc_launch_game_manual_login"])
 
+    def test_exchange_toolbar_is_not_a_password_prompt(self):
+        # #73 PC stopcheck opening buy page and #72 MuMu sell page, normalized to 720p.
+        for title, point, toolbar in (("预计买入", (921, 103), (339, 36)), ("预计卖出", (921, 104), (326, 36))):
+            page = [label("我要买", 118, 668), label("交易所", 225, 564), label("我要卖", 336, 669),
+                    label(title, *point), label("载货量", 923, 395), label("财富密码", *toolbar)]
+            for entries in (page, page[:-1]):
+                self.assertEqual(self.replay([Frame(entries)]), (True, [], [], 1, 1))
+            for text in ("密码", "请输入密码", "账号登录", "请输入验证码", "安全验证", "身份验证", "财富密码"):
+                with self.subTest(title=title, overlay=text):
+                    self.assertEqual(self.replay([Frame([*page, label(text)])])[:3],
+                                     (False, [], ["pc_launch_game_manual_login"]))
+            for entries in (page[1:], [*page[:-1], label("账户密码", *toolbar)], [page[-1]]):
+                self.assertEqual(self.replay([Frame(entries)])[:3], (False, [], ["pc_launch_game_manual_login"]))
+            self.assertEqual(self.replay([Frame([*page, label("确认"), label("取消")])])[:2], (False, []))
+
     def test_only_matching_title_and_download_buttons_get_guarded_clicks(self):
         dialog = Frame([label("需要下载资源包", 522, 310), label("确定", 642, 479)])
         completed = Frame([label("下载已经完成，点击任意位置进入游戏", 636, 562)])
@@ -78,6 +93,57 @@ class PcLaunchRecoveryTest(unittest.TestCase):
         ok, clicks, *_ = self.replay([title, lobby], click_result=False)
         self.assertFalse(ok)
         self.assertEqual(len(clicks), 1)
+
+    def test_real_cold_start_splash_and_title_fading_over_loading(self):
+        completed = Frame([label("下载已经完成，点击任意位置进入游戏", 636, 562)])
+        title = label("点击屏幕进入游戏", 639, 557)
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        frames = [completed, completed, Frame([label("列车调度指令传输中"), label("0%")]),
+                  Frame([title]), Frame([label("正在环境中生成猫毛"), title]),
+                  Frame([label("正在为列车内的乘宵告成家制巷ta抱atyx请勿惊扰猫咪"), title]),
+                  Frame([label("94%", 1208, 667), title]), lobby, lobby]
+        ok, clicks, _, captures, _ = self.replay(frames)
+        self.assertTrue(ok)
+        self.assertEqual(clicks, [(636, 562), (636, 562), (639, 557)])
+        self.assertEqual(captures, len(frames))
+        for overlay in (frames[4], frames[5], frames[6]):
+            self.assertEqual(self.replay([overlay, lobby, lobby])[:2], (True, []))
+
+    def test_89_activity_left_open_only_uses_visible_home_not_draw_buttons(self):
+        page = Frame([label("限时活动", 158, 96), label("经营活动", 186, 682),
+                      label("常规活动", 187, 576), label("剧情活动", 186, 628),
+                      label("转动10次", 971, 600)])
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        with patch("maa_resonance.logic.daily_routine.is_top_home_button_visible", return_value=True), \
+             patch("maa_resonance.logic.daily_routine.is_top_back_button_visible", return_value=True):
+            ok, clicks, *_ = self.replay([page, lobby, lobby])
+            self.assertTrue(ok)
+            self.assertEqual(clicks, [(198, 36)])
+            self.assertEqual(self.replay([page])[1], [(198, 36)] * 2)
+            for blocker in ("确认", "验证码", "退出游戏"):
+                self.assertEqual(self.replay([Frame([*page.entries, label(blocker)])])[1], [])
+        with patch("maa_resonance.logic.daily_routine.is_top_home_button_visible", return_value=False):
+            self.assertEqual(self.replay([page])[1], [])
+
+    def test_lobby_durability_is_not_a_stale_title_loading_overlay(self):
+        lobby = Frame([label("94%", 740, 668)], ready_node="StateRecoveryMainMapReadyByOcr")
+        self.assertEqual(self.replay([lobby, lobby])[:2], (True, []))
+
+    def test_spent_input_budget_does_not_end_observation_or_extend_deadline(self):
+        title = Frame([label("点击屏幕进入游戏")])
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByTemplate")
+        for overlay in (title, Frame([label("获得物品", 640, 199), label("触碰空白区域退出", 640, 673)])):
+            ok, clicks, _, count, _ = self.replay([overlay] * 6 + [lobby, lobby])
+            self.assertTrue(ok)
+            self.assertEqual((len(clicks), count), (3, 8))
+            ok, clicks, _, count, _ = self.replay([overlay])
+            self.assertFalse(ok)
+            self.assertEqual(len(clicks), 3)
+            self.assertLessEqual(count, 64)
+        ok, clicks, events, *_ = self.replay([title] * 4 + [Frame([label("短信登录")]), lobby])
+        self.assertFalse(ok)
+        self.assertEqual(len(clicks), 3)
+        self.assertEqual(events[-1], "pc_launch_game_manual_login")
 
     def test_unknown_partial_dialog_and_stale_title_have_bounded_input(self):
         title = label("点击屏幕进入游戏")

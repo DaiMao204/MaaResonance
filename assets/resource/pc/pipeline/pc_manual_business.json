@@ -29,6 +29,116 @@
         },
         "next": "AutoTwoCityBusinessSetPriorityCities"
     },
+    "AccountProfilePrestigeStart": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [155, 675], "duration": 160},
+        "next": ["AccountProfilePrestigePanelReady", "PcProfileCheckLobbyBeforeDrawerRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "AccountProfilePrestigeStartByOcr": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [155, 675], "duration": 160},
+        "next": ["AccountProfilePrestigePanelReady", "PcProfileCheckLobbyBeforeDrawerRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileLobbyControls": {
+        "recognition": "OCR",
+        "expected": ["^整备列车$", "^客运管理$"],
+        "roi": [900, 620, 380, 100]
+    },
+    "PcProfileCheckLobbyBeforeDrawerRetry": {
+        "recognition": "And",
+        "all_of": ["AccountProfilePrestigeStart", "PcProfileLobbyControls"],
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 800,
+        "next": ["AccountProfilePrestigePanelReady", "PcProfileRetryDrawer"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileRetryDrawer": {
+        "recognition": "And",
+        "all_of": ["AccountProfilePrestigeStart", "PcProfileLobbyControls"],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [155, 675], "duration": 160},
+        "pre_delay": 0,
+        "post_delay": 600,
+        "next": "AccountProfilePrestigePanelReady",
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "AccountProfilePrestigeTapMoreInfo": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"duration": 160},
+        "next": ["AccountProfilePrestigeTapEye", "PcProfileCheckDrawerBeforeMoreInfoRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileMoreInfoButton": {
+        "recognition": "OCR",
+        "expected": "^查看更多信息$",
+        "roi": [295, 285, 185, 60]
+    },
+    "PcProfileDrawerControls": {
+        "recognition": "OCR",
+        "expected": ["^运营总览$", "^营运总览$", "^导航手册$"],
+        "roi": [300, 365, 270, 105]
+    },
+    "PcProfileCheckDrawerBeforeMoreInfoRetry": {
+        "recognition": "And",
+        "all_of": ["PcProfileMoreInfoButton", "PcProfileDrawerControls"],
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 800,
+        "next": ["AccountProfilePrestigeTapEye", "PcProfileRetryMoreInfo"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileRetryMoreInfo": {
+        "recognition": "And",
+        "all_of": ["PcProfileMoreInfoButton", "PcProfileDrawerControls"],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [387, 311], "duration": 160},
+        "pre_delay": 0,
+        "post_delay": 400,
+        "next": "AccountProfilePrestigeTapEye",
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "AccountProfileRoleResonanceStart": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [1225, 58], "duration": 160},
+        "next": ["AccountProfileRoleResonanceWarehouseReady", "PcProfileCheckLobbyBeforeWarehouseRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "AccountProfileRoleResonanceStartByOcr": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [1225, 58], "duration": 160},
+        "next": ["AccountProfileRoleResonanceWarehouseReady", "PcProfileCheckLobbyBeforeWarehouseRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileCheckLobbyBeforeWarehouseRetry": {
+        "recognition": "And",
+        "all_of": ["AccountProfileRoleResonanceStart", "PcProfileLobbyControls"],
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 1200,
+        "next": ["AccountProfileRoleResonanceWarehouseReady", "PcProfileRetryWarehouse"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileRetryWarehouse": {
+        "recognition": "And",
+        "all_of": ["AccountProfileRoleResonanceStart", "PcProfileLobbyControls"],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [1225, 58], "duration": 160},
+        "pre_delay": 0,
+        "post_delay": 600,
+        "next": "AccountProfileRoleResonanceWarehouseReady",
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
     "ManualTwoCityBusinessArrivedVisitCity": {
         "next": ["ManualTwoCityBusinessDestinationCityReady", "ManualTwoCityBusinessArrivedMainMap", "ManualTwoCityBusinessArrivedVisitCityRetry"],
         "on_error": "PcManualBusinessArrivalFailed"

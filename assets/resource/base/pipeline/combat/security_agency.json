@@ -69,6 +69,7 @@
             "SecurityAgencyClarityLowPrompt",
             "SecurityAgencyDifficultyWarnPrompt",
             "SecurityAgencyDefeatStop",
+            "SecurityAgencyArrestPanelStop",
             "SecurityAgencyBountyVictoryEvidence",
             "SecurityAgencySettleArrest",
             "SecurityAgencySettleNextTemplate",
@@ -84,7 +85,8 @@
             "SecurityAgencyBountyStep",
             "SecurityAgencyEnterCombat",
             "SecurityAgencyTerminalEnter",
-            "SecurityAgencyLobbyEnterTerminal"
+            "SecurityAgencyLobbyEnterTerminal",
+            "SecurityAgencyExchangeHome"
         ]
     },
     "SecurityAgencyBountyDoneCheck": {
@@ -171,15 +173,9 @@
     "SecurityAgencyClarityRecovery": {
         "enabled": false,
         "recognition": "OCR",
-        "expected": [
-            "请选择恢复方式"
-        ],
-        "roi": [
-            280,
-            320,
-            320,
-            90
-        ],
+        "expected": ["请选择恢复方式", "澄明度不足", "是否补充澄明度"],
+        "roi": [255, 295, 740, 133],
+        "threshold": 0.75,
         "action": "Custom",
         "custom_action": "clarity_recovery_action",
         "custom_action_param": {
@@ -257,30 +253,11 @@
             680,
             240
         ],
-        "action": "DoNothing",
-        "next": [
-            "SecurityAgencyClarityLowPromptConfirm"
-        ]
-    },
-    "SecurityAgencyClarityLowPromptConfirm": {
-        "recognition": "OCR",
-        "expected": [
-            "前往",
-            "确认",
-            "确定"
-        ],
-        "roi": [
-            520,
-            380,
-            560,
-            220
-        ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
-        "next": [
-            "SecurityAgencyLoop"
-        ]
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动铁安局】澄明度不足，未能启用自动补充，请检查体力药设置。"
+        }
     },
     "SecurityAgencyClarityStopWithAlert": {
         "recognition": "DirectHit",
@@ -346,6 +323,25 @@
             "Node.Action.Failed": "【自动铁安局】检测到作战失败，已自动停止，请检查编队或关卡难度。"
         },
         "custom_action": "combat_task_failed"
+    },
+    "SecurityAgencyArrestPanelStop": {
+        "recognition": "OCR",
+        "expected": [
+            "每消耗.*逮捕令",
+            "逮捕令.*捕捉",
+            "概率捕捉.*囚犯"
+        ],
+        "roi": [
+            160,
+            140,
+            960,
+            320
+        ],
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动铁安局】逮捕令弹窗仍在，已停止结算，未继续点击。"
+        }
     },
     "SecurityAgencyBountyVictoryEvidence": {
         "recognition": "Custom",
@@ -479,8 +475,8 @@
             "strict_match": false
         },
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "SecurityAgencyFormationQuickSelect"
         ]
@@ -494,8 +490,8 @@
             "strict_match": true
         },
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "SecurityAgencyFormationQuickSelect"
         ]
@@ -536,8 +532,8 @@
             90
         ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_confirm",
+        "post_delay": 0,
         "next": [
             "SecurityAgencyFormationStartBattle",
             "SecurityAgencyLoop"
@@ -578,10 +574,17 @@
         ],
         "action": "Custom",
         "custom_action": "guarded_click",
-        "post_delay": 1200,
+        "post_delay": 350,
         "next": [
-            "SecurityAgencyLoop"
+            "CombatEquipmentFullStop", "SecurityAgencyLoopAfterCapacity"
         ]
+    },
+    "SecurityAgencyLoopAfterCapacity": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 850,
+        "next": ["CombatEquipmentFullStop", "SecurityAgencyLoop"]
     },
     "SecurityAgencyReputationStop": {
         "enabled": false,
@@ -654,6 +657,17 @@
     },
     "SecurityAgencyEnterCombat": {
         "enabled": false,
+        "recognition": "And",
+        "all_of": ["SecurityAgencyFightButton", "SecurityAgencyCombatView"],
+        "box_index": 0,
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1200,
+        "next": [
+            "SecurityAgencyLoop"
+        ]
+    },
+    "SecurityAgencyFightButton": {
         "recognition": "OCR",
         "expected": [
             "前往作战"
@@ -664,12 +678,36 @@
             440,
             80
         ],
-        "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 1200,
-        "next": [
-            "SecurityAgencyLoop"
-        ]
+        "action": "DoNothing"
+    },
+    "SecurityAgencyCombatView": {
+        "recognition": "Or",
+        "any_of": ["SecurityAgencyLocalTitle", "SecurityAgencyRemoteReady"],
+        "action": "DoNothing"
+    },
+    "SecurityAgencyLocalTitle": {
+        "recognition": "OCR",
+        "expected": ["铁安局"],
+        "roi": [140, 520, 210, 110],
+        "action": "DoNothing"
+    },
+    "SecurityAgencyRemoteReady": {
+        "recognition": "Or",
+        "any_of": ["SecurityAgencyRemoteTabs", "SecurityAgencyRemoteReward"],
+        "action": "DoNothing",
+        "next": ["SecurityAgencyLoop"]
+    },
+    "SecurityAgencyRemoteTabs": {
+        "recognition": "OCR",
+        "expected": ["驱逐任务", "悬赏任务"],
+        "roi": [60, 640, 380, 75],
+        "action": "DoNothing"
+    },
+    "SecurityAgencyRemoteReward": {
+        "recognition": "OCR",
+        "expected": ["驱逐进度奖励"],
+        "roi": [840, 10, 260, 50],
+        "action": "DoNothing"
     },
     "SecurityAgencyTerminalEnter": {
         "enabled": true,
@@ -678,8 +716,97 @@
         "action": "Custom",
         "custom_action": "guarded_click",
         "post_delay": 1000,
+        "next": ["SecurityAgencyWaitRemote", "SecurityAgencyWaitRemoteFinal"]
+    },
+    "SecurityAgencyWaitRemote": {
+        "action": "DoNothing",
+        "max_hit": 1,
+        "rate_limit": 400,
+        "timeout": 11000,
         "next": [
-            "SecurityAgencyLoop"
+            "[JumpBack]CommonNetworkPoorGuard",
+            "SecurityAgencyRemoteReady",
+            "SecurityAgencyWrongAreaBack"
+        ],
+        "on_error": ["SecurityAgencyRecheckEntry"]
+    },
+    "SecurityAgencyWaitRemoteFinal": {
+        "action": "DoNothing",
+        "rate_limit": 400,
+        "timeout": 11000,
+        "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
+            "SecurityAgencyRemoteReady",
+            "SecurityAgencyWrongAreaBack"
+        ]
+    },
+    "SecurityAgencyWaitTerminal": {
+        "action": "DoNothing",
+        "max_hit": 1,
+        "rate_limit": 400,
+        "timeout": 11000,
+        "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
+            "SecurityAgencyTerminalEnter",
+            "SecurityAgencyRemoteReady",
+            "SecurityAgencyWrongAreaBack"
+        ],
+        "on_error": ["SecurityAgencyRecheckEntry"]
+    },
+    "SecurityAgencyWaitTerminalFinal": {
+        "action": "DoNothing",
+        "rate_limit": 400,
+        "timeout": 11000,
+        "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
+            "SecurityAgencyTerminalEnter",
+            "SecurityAgencyRemoteReady",
+            "SecurityAgencyWrongAreaBack"
+        ]
+    },
+    "SecurityAgencyRecheckEntry": {
+        "action": "DoNothing",
+        "max_hit": 1,
+        "timeout": 3000,
+        "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
+            "SecurityAgencyRemoteReady",
+            "SecurityAgencyWrongAreaBack",
+            "SecurityAgencyTerminalEnter",
+            "SecurityAgencyLobbyEnterTerminal"
+        ]
+    },
+    "SecurityAgencyWrongAreaBack": {
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_wrong_area",
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "max_hit": 1,
+        "post_delay": 1000,
+        "next": ["SecurityAgencyWaitTerminalFinal"]
+    },
+    "SecurityAgencyExchangeHome": {
+        "enabled": true,
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_exchange_home",
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1450,
+        "timeout": 8500,
+        "next": [
+            "SecurityAgencyLobbyEnterTerminal",
+            "SecurityAgencyExchangeHomeRetry"
+        ]
+    },
+    "SecurityAgencyExchangeHomeRetry": {
+        "recognition": "Custom",
+        "custom_recognition": "security_agency_exchange_home",
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 1100,
+        "timeout": 8500,
+        "next": [
+            "SecurityAgencyLobbyEnterTerminal"
         ]
     },
     "SecurityAgencyLobbyEnterTerminal": {
@@ -718,8 +845,6 @@
         "action": "Custom",
         "custom_action": "guarded_click",
         "post_delay": 1000,
-        "next": [
-            "SecurityAgencyLoop"
-        ]
+        "next": ["SecurityAgencyWaitTerminal", "SecurityAgencyWaitTerminalFinal"]
     }
 }

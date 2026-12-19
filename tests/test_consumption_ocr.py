@@ -72,10 +72,13 @@ class ConsumptionEvidenceTest(unittest.TestCase):
         if badge:
             shelf.append(item(badge, 1177, 250))
         popup = [item("取消", 349, 534), item("确定", 983, 534), item("1/1", 640, 377),
+                 item("4000", 520, 295),
                  item("确认消耗以上素材兑换进货采买书×1吗？", 640, 445)]
 
         def read(name, roi):
             if roi == shop.EXCHANGE_LIST_ROI:
+                if name.endswith("BalanceAfter"):
+                    return [shelf[0], item("1，000/4 000", 950, 250), item("本月剩余0次", 1177, 250)]
                 return [] if blank and "Init" not in name else shelf
             if roi == shop.SHOP_POPUP_ROI:
                 return popup
@@ -135,7 +138,7 @@ class ConsumptionEvidenceTest(unittest.TestCase):
                 for key, value in dict(safe_screencap=object(), ocr_roi=[], sleep_with_stop=True,
                                        swipe_points=True, parse_hq_balances={"gold": 3000000}).items():
                     stack.enter_context(patch.object(shop, key, return_value=value))
-                stack.enter_context(patch.object(shop, "parse_hq_shop_cards", side_effect=[[card]] + [cards] * 4))
+                stack.enter_context(patch.object(shop, "parse_hq_shop_cards", side_effect=[[card]] + [cards] * 12))
                 tap = stack.enter_context(patch.object(shop, "tap_point"))
                 ok, *_ = shop._run_black_moon_hq(SimpleNamespace(), "HQ", [rule], 0, False, [], 0)
                 self.assertEqual(ok, expected)

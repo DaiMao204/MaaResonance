@@ -176,5 +176,5 @@ class PcTradeInterfaceTest(unittest.TestCase):
         self.assertEqual(pc[at_station]["on_error"], ["MainlineAdvanceUnknownStop"])
         go_home = base["MainlineMapTapGoHome"]
         self.assertEqual(go_home["recognition"], "TemplateMatch")
-        self.assertEqual(go_home["next"], ["MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"])
+        self.assertEqual(go_home["next"], ["MainlineNoNewChapter", "MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"])
         self.assertEqual(go_home["on_error"], ["MainlineAdvanceUnknownStop"])

@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import numpy as np
 from tests.offline_agent import offline_agent_import
 
 from maa_resonance.logic.team_formation import (
@@ -18,6 +19,103 @@ from maa_resonance.logic.team_formation import (
 
 
 class TeamFormationLogicTest(unittest.TestCase):
+    def test_navigation_uses_fresh_buttons_and_never_replays_selection_or_battle(self):
+        with offline_agent_import():
+            import agent.team_formation_action as tfa
+
+        def frame():
+            image = np.full((720, 1280, 3), 60, dtype=np.uint8)
+            image[15:55, 20:145] = 240
+            image[31:39, 70:95] = 10
+            return image
+
+        formation, selector, moved, changed, overlay = [frame() for _ in range(5)]
+        changed[135:580, 170:760] = 155
+        overlay[:90] = 0
+        for device, quick, clear, sort, confirm in (
+            ("PC", [1044, 42, 70, 20], [1162, 42, 72, 20], "稀有度", [1072, 639, 63, 28]),
+            ("MuMu", [1043, 41, 68, 20], [1164, 43, 68, 19], "获取时间", [1072, 639, 63, 29]),
+        ):
+            for opening in (True, False):
+                source, dest = (formation, selector) if opening else (selector, formation)
+                action = tfa.TeamFormationOpenAction() if opening else tfa.TeamFormationConfirmAction()
+                box = quick if opening else confirm
+                center = (round(box[0] + box[2] / 2), round(box[1] + box[3] / 2))
+
+                def read(_ctx, img, name, _roi, *, include_score):
+                    self.assertTrue(include_score)
+                    dx = 2 if img is moved else 0
+                    in_formation = img is formation or (opening and img is not selector)
+                    if name.endswith("Footer"):
+                        return [dict(text="确认", x=confirm[0] + dx, y=confirm[1], w=confirm[2], h=confirm[3], score=.99)]
+                    if in_formation:
+                        return [dict(text="快速编队", box=[quick[0] + dx, *quick[1:]], score=.99),
+                                dict(text="清空编队", box=clear, score=.99)]
+                    return [dict(text=sort, box=[1025, 23, 53, 21], score=.97)]
+
+                for case, frames, expected, clicks in (
+                    ("immediate", [source, dest], True, [center]),
+                    ("slow", [source, source, source, dest], True, [center]),
+                    ("miss", [source, source, source, source, moved, dest], True, [center, (center[0] + 2, center[1])]),
+                    ("late receipt", [source] * 11 + [dest], True, [center] * 2),
+                    ("twice", [source] * 12, False, [center] * 2),
+                    ("last frame missing", [source] * 9 + [None], False, [center] * 2),
+                    ("still obscured", [source] * 9 + [overlay] * 3, False, [center] * 2),
+                    ("lineup changed", [source] * 4 + [changed], False, [center]),
+                    ("overlay", [source, overlay, source, source, source], False, [center]),
+                    ("wrong page", [dest], False, []),
+                    ("no image", [source, None], False, [center]),
+                ):
+                    with (self.subTest(device=device, opening=opening, case=case),
+                          patch.object(tfa, "safe_screencap", side_effect=frames),
+                          patch.object(tfa, "ocr_roi", side_effect=read),
+                          patch.object(tfa, "sleep_with_stop", return_value=True),
+                          patch.object(tfa, "tap_point", return_value=True) as tap):
+                        self.assertIs(action.run(None, SimpleNamespace(node_name="Test")), expected)
+                        self.assertEqual([call.args[-1] for call in tap.call_args_list], clicks)
+
+                with (self.subTest(device=device, opening=opening, case="stop during late wait"),
+                      patch.object(tfa, "safe_screencap", side_effect=[source] * 9) as capture,
+                      patch.object(tfa, "ocr_roi", side_effect=read),
+                      patch.object(tfa, "sleep_with_stop", side_effect=[True] * 8 + [False]),
+                      patch.object(tfa, "tap_point", return_value=True) as tap):
+                    self.assertFalse(action.run(None, SimpleNamespace(node_name="Test")))
+                    self.assertEqual(capture.call_count, 9)
+                    self.assertEqual([call.args[-1] for call in tap.call_args_list], [center, center])
+
+        with (patch.object(tfa, "safe_screencap", return_value=formation),
+              patch.object(tfa, "ocr_roi", return_value=[dict(text="快速编队", box=quick, score=.99)]),
+              patch.object(tfa, "tap_point") as tap):
+            self.assertFalse(tfa._change_formation_page(None, "NoSecondAnchor", "formation"))
+            tap.assert_not_called()
+        with (patch.object(tfa, "safe_screencap", return_value=selector),
+              patch.object(tfa, "ocr_roi", side_effect=read),
+              patch.object(tfa, "sleep_with_stop", return_value=False),
+              patch.object(tfa, "tap_point", return_value=True) as tap):
+            self.assertFalse(tfa._change_formation_page(None, "Stopping", "selector"))
+            tap.assert_called_once()
+
+    def test_all_formation_flows_retry_only_navigation(self):
+        root = Path(__file__).resolve().parents[1] / "assets/resource/base/pipeline"
+        for filename, prefix in (
+            ("combat/team_formation", "AutoTeam"), ("combat/security_agency", "SecurityAgency"),
+            ("mainline/mainline_advance", "Mainline"), ("daily/coop_assault", "CoopAssault"),
+            ("daily/event_stage_farm", "EventStageFarm"),
+        ):
+            with self.subTest(prefix=prefix):
+                nodes = json.loads((root / (filename + ".json")).read_text(encoding="utf-8"))
+                stem = prefix + "Formation"
+                for suffix in (("ClickQuickTeam",) if prefix == "AutoTeam" else ("Empty", "Strict")):
+                    self.assertEqual(nodes[stem + suffix]["custom_action"], "team_formation_open")
+                    self.assertEqual(nodes[stem + suffix]["next"], [stem + "QuickSelect"])
+                self.assertEqual(nodes[stem + "QuickSelect"]["custom_action"], "team_formation_quick_select")
+                self.assertEqual(nodes[stem + "Confirm"]["custom_action"], "team_formation_confirm")
+                self.assertNotIn(stem + "QuickSelect", nodes[stem + "Confirm"]["next"])
+                if prefix != "AutoTeam":
+                    start = {"CoopAssault": "coop_assault_start_battle",
+                             "EventStageFarm": "event_stage_farm_start_battle"}.get(prefix, "guarded_click")
+                    self.assertEqual(nodes[stem + "StartBattle"]["custom_action"], start)
+
     def test_empty_only_preserves_manual_and_story_roles_in_all_callers(self):
         with offline_agent_import():
             import agent.team_formation_action as tfa

@@ -25,16 +25,18 @@ class ChamberNavigationTest(unittest.TestCase):
         {"text": "商会", "score": .999, "box": [836, 247, 77, 27]},
     ]
 
-    def navigate(self, frames, *, stop=False, delayed_menu=False):
+    def navigate(self, frames, *, stop=False, delayed_menu=False, exchange_ocr=None):
         ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
         city_reads = []
 
-        def ocr(_ctx, frame, tag, roi):
+        def ocr(_ctx, frame, tag, roi, *, include_score=False):
             if roi == mall_nav.LOBBY_VISIT_CITY_ROI:
                 return [{"text": "访问城市", "box": [1128, 473, 86, 25]}]
             if roi == mall_nav.CITY_LANDMARKS_ROI:
                 city_reads.append(tag)
                 return frames[len(city_reads) - 1]
+            if exchange_ocr is not None:
+                return exchange_ocr(tag, roi)
             if roi == mall_nav.CHAMBER_MENU_ROI:
                 if delayed_menu:
                     if tag == "NavChamberMenu0":
@@ -63,6 +65,56 @@ class ChamberNavigationTest(unittest.TestCase):
             result = mall_nav.enter_current_city_chamber_exchange(ctx, "Nav")
         self.assertEqual(city_reads, [f"NavCity{i}" for i in range(len(frames))])
         return result, [c.args[1:] for c in tap.call_args_list], [c.args[1] for c in lobby.call_args_list]
+
+    def test_pc_mixed_and_traditional_exchange_labels_use_the_first_valid_frame(self):
+        # PC #84, 19:39:14–16. The menu OCR kept the icon as an 8 in all three frames.
+        for label, title in (("8里程点数兌换", "里程点数兑換"), ("里程點數兌換", "里程點數兌換")):
+            with self.subTest(label=label):
+                reads = []
+
+                def exchange_ocr(tag, roi):
+                    reads.append(tag)
+                    if roi == mall_nav.CHAMBER_MENU_ROI:
+                        return [{"text": label, "box": [748, 391, 168, 31], "score": .842},
+                                {"text": "列车家具商店", "box": [753, 472, 164, 34], "score": .998}]
+                    self.assertEqual(roi, mall_nav.EXCHANGE_TITLE_ROI)
+                    return [{"text": title, "box": [885, 84, 143, 28]}]
+
+                result, taps, lobby = self.navigate([self.complete], exchange_ocr=exchange_ocr)
+                self.assertEqual(result, (True, "ok"))
+                self.assertEqual(reads, ["NavChamberMenu0", "NavExch0Title"])
+                self.assertEqual(taps[2:], [("NavTapMileageExchange", (832, 406))])
+                self.assertEqual(lobby, ["NavToLobby"])
+
+    def test_menu_left_on_screen_is_not_a_shelf_and_retry_uses_its_new_location(self):
+        def exchange_ocr(tag, roi):
+            if roi == mall_nav.CHAMBER_MENU_ROI:
+                if tag == "NavChamberMenuRetry":
+                    return [{"text": "里程點數兌換", "box": [755, 394, 167, 27]}]
+                return [{"text": "8里程点数兌换", "box": [748, 391, 168, 31]}]
+            if roi == mall_nav.EXCHANGE_TITLE_ROI:
+                return [{"text": "科伦巴商会"}]
+            self.assertEqual(roi, mall_nav.EXCHANGE_LIST_ROI)
+            if tag == "NavExchR1_0List":
+                return [{"text": "本週剩餘1次"}, {"text": "已兌換完"}]
+            return [{"text": "里程點數兌換"}, {"text": "列车家具商店"}]
+
+        result, taps, lobby = self.navigate([self.complete], exchange_ocr=exchange_ocr)
+        self.assertEqual(result, (True, "ok"))
+        self.assertEqual(taps[2:], [("NavTapMileageExchange", (832, 406)),
+                                    ("NavTapMileageExchange1", (838, 408))])
+        self.assertEqual(lobby, ["NavToLobby"])
+
+    def test_unrelated_exchange_and_mileage_buttons_do_not_combine_into_one_target(self):
+        def exchange_ocr(tag, roi):
+            self.assertEqual(roi, mall_nav.CHAMBER_MENU_ROI)
+            return [{"text": "里程點數", "box": [748, 391, 168, 31]},
+                    {"text": "其他兌換", "box": [753, 472, 164, 34]}]
+
+        result, taps, lobby = self.navigate([self.complete], exchange_ocr=exchange_ocr)
+        self.assertEqual(result, (False, "exchange_open_failed"))
+        self.assertEqual(len(taps), 2)
+        self.assertEqual(lobby, ["NavToLobby", "NavNoExchangeMenuBack"])
 
     def test_menu_and_exchange_each_need_a_second_frame_without_an_extra_tap(self):
         # 18:50:27–31. The previous NPC menu remains visible while the shelf opens.
@@ -126,6 +178,10 @@ class FumingTailTest(unittest.TestCase):
     def scan(self, pages):
         ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
         rule = shop.ShopBuyRule("勘测信标:日*1", "勘测信标", "daily", max_buy=1)
+        # Keep the independent, exhausted top row. A bare clipped name could
+        # also be a gift on the previous tab and no longer proves a shelf.
+        other = dict(self.item, text="错峰出行×1", box=[665, 218, 96, 23])
+        pages = [[other, self.other, *page] for page in pages]
         with (
             patch.object(shop, "safe_screencap", return_value=object()),
             patch.object(shop, "sleep_with_stop", return_value=True),
@@ -326,7 +382,7 @@ class ChamberPopupTest(unittest.TestCase):
             taps.append((name, point))
             return True
         def ocr(context, image, label, roi):
-            if roi == shop.CHAMBER_QUANTITY_ROI:
+            if roi in (shop.SHOP_QUANTITY_ROI, shop.SHOP_SHORT_QUANTITY_ROI):
                 self.assertEqual(image, "after_minimum")
                 return [{"text": local, "score": 0.890}]
             if roi != shop.SHOP_POPUP_ROI:

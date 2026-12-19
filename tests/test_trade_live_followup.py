@@ -108,6 +108,77 @@ class ExchangeRecoveryTest(unittest.TestCase):
             self.assertEqual([c.args[1] for c in self.click.call_args_list], [(1195, 102), (1195, 102), (1075, 647)])
         self.assertEqual(self.state["round_legs_completed"], 0)
 
+    def test_unapplied_sale_rechecks_disputed_profit_on_same_snapshot_only(self):
+        self.submit()
+        original = self.state["trade_preview"]
+        original.update(total=1965043, profit=896218, tax_rate_bp=400)
+
+        def quote(profit):
+            hit, rows, _ = self.sale_frame(total=1965043)
+            rows[3]["text"] = str(profit)
+            rows.append(entry("4.0%", 1213, 511))
+            return hit, rows, [r["text"] for r in rows]
+
+        # PC: first and final full frames include an extra digit. The middle
+        # frame, like the initial checkout crop, already has the right value.
+        shots = [object() for _ in range(4)]
+        frames = iter(zip(shots, [quote(1896218), quote(896218),
+            self.sale_frame(load="1009/1170", selected="全部卖出"), quote(1896218)]))
+
+        def full(*args, snapshots=None, **kwargs):
+            image, frame = next(frames)
+            if snapshots is not None:
+                snapshots.append(image)
+            return frame
+
+        with patch.object(trade, "_manual_two_city_ocr_entries", side_effect=full), patch.object(
+                trade, "_manual_two_city_ocr_entries_from_image", return_value=quote(896218)) as region:
+            self.assertTrue(trade.ManualTwoCityBusinessRecheckSaleAction().run(None, None))
+            self.assertEqual([c.args[3] for c in region.call_args_list], [shots[0], shots[3]])
+            self.assertTrue(all(c.kwargs["roi"] == [850, 78, 420, 625] for c in region.call_args_list))
+        self.assertEqual(self.state["trade_preview"]["profit"], 896218)
+        self.assertEqual([c.args[1] for c in self.click.call_args_list], [(1195, 102), (1195, 102), (1075, 647)])
+
+    def test_sale_profit_recheck_requires_same_order_and_preserves_real_price_changes(self):
+        self.submit()
+        old = self.state["trade_preview"]
+        for original, full, total in ((266284, 1266284, 693998), (896218, 1896218, 1965043),
+                                      (1284119, 284119, 2590000)):
+            old.update(total=total, profit=original)
+            def read(value, amount=total, **kwargs):
+                hit, rows, _ = self.sale_frame(total=amount, **kwargs)
+                rows[3]["text"] = str(value)
+                return hit, rows, [r["text"] for r in rows]
+            def parse(frame):
+                return trade._manual_two_city_trade_preview(None, "sell", full_frame=True, frame=frame, snapshot=object())
+            with patch.object(trade, "_manual_two_city_ocr_entries_from_image") as region:
+                self.assertEqual(parse(read(full, total+1000))["profit"], full)
+                self.assertEqual(parse(read(-original))["profit"], -original)
+                self.assertEqual(parse(read(original))["profit"], original)
+                region.assert_not_called()
+                region.return_value = read(original)
+                self.assertEqual(parse(read(full))["profit"], original)
+                for mismatch in ((False, [], []), read(-original), read(full), read(original, total+1),
+                                 read(original, load="1009-1005/1170"), read(original, selected="全部卖出")):
+                    region.return_value = mismatch
+                    with self.assertRaises(ValueError):
+                        parse(read(full))
+        self.click.assert_not_called()
+
+    def test_split_cargo_in_profit_verification_never_recaptures_or_recurses(self):
+        self.submit()
+        frame = self.sale_frame()
+        frame[1][3]["text"] = "1313787"
+        local = self.sale_frame()
+        local[1][2:3] = [entry("1009-1006", 1146, 395), entry("611170", 1220, 395)]
+        with patch.object(trade, "_manual_two_city_ocr_entries_from_image", return_value=local) as crop, patch.object(
+                trade, "_manual_two_city_screencap", side_effect=AssertionError("unexpected new frame")) as capture:
+            with self.assertRaises(ValueError):
+                trade._manual_two_city_trade_preview(None, "sell", full_frame=True, frame=frame, snapshot=object())
+            crop.assert_called_once()
+            capture.assert_not_called()
+        self.click.assert_not_called()
+
     def test_pc_unapplied_then_real_rejection_rebuilds_one_quote(self):
         self.submit()
         cleared = self.sale_frame(load="1009/1170", selected="全部卖出")
@@ -327,6 +398,54 @@ class ExchangeRecoveryTest(unittest.TestCase):
         self.assertEqual(self.state["last_sell_settlement"]["total"], 776773)
         self.assertIsNone(self.state["last_sell_settlement"]["profit"])
         self.assertFalse(action.run(None, None))
+        self.click.assert_not_called()
+
+    def test_overflow_inventory_after_clearing_stale_sale_on_both_devices(self):
+        for used, cap, added, delta, raw in (
+            (1238, 1170, 1159, 1237, ["1238/1170"]),
+            (1238, 1170, 1159, 1237, ["1238", "/", "1170"]),
+            (1132, 1096, 1000, 1120, ["1132", "/1096"]),
+            (1132, 1096, 1000, 1120, ["1132/", "1096"]),
+        ):
+            with self.subTest(raw=raw):
+                self.state.update(last_verified_purchase={"added": added,
+                                  "cargo_load": {"used": cap, "capacity": cap}})
+                argv = page(box("全部取消", 1196, 103), box(f"{used}-1/{cap}", 1180, 395))
+                empty = [entry("全部卖出", 1196, 103), entry("预计卖出", 921, 103)]
+                empty.extend(entry(value, 1140 + 45 * i, 396) for i, value in enumerate(raw))
+                verified = True, empty, [e["text"] for e in empty]
+                with patch.object(trade, "_manual_two_city_clear_top_all_sell_selection",
+                                  return_value=(True, ["全部取消", "全部卖出"])), patch.object(
+                        trade, "_manual_two_city_exchange_frame",
+                        side_effect=[self.sale_frame(load=f"{used}-1/{cap}"), verified]) as read:
+                    self.assertTrue(trade.ManualTwoCityBusinessSellPageReadyAction().run(None, argv))
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual(self.state["sell_page_cargo"], {"used": used, "capacity": cap})
+                load = {"initial": used, "capacity": cap, "delta": delta}
+                trade._manual_two_city_validate_sale_load(self.state, load)
+                for invalid in (dict(load, initial=used+1), dict(load, capacity=cap-1),
+                                dict(load, delta=added-1)):
+                    with self.assertRaises(ValueError):
+                        trade._manual_two_city_validate_sale_load(self.state, invalid)
+                self.click.assert_not_called()
+
+    def test_recover_only_fresh_unselected_hold_not_previous_or_conflicting_cart(self):
+        self.state.update(last_verified_purchase={"added": 1159, "cargo_load": {"used": 1170, "capacity": 1170}})
+        for raw, control in (("1238-1/1170", "全部卖出"), ("1238/1170", "全部取消"),
+                             ("1238/1170", "全部买入"), ("", "全部卖出"), ("1+1238/1170", "全部卖出")):
+            with self.subTest(raw=raw, control=control):
+                self.state["sell_page_cargo"] = {"used": 1238, "capacity": 1170}
+                argv = page(box("全部取消", 1196, 103), box("1238-1/1170", 1180, 395))
+                with patch.object(trade, "_manual_two_city_clear_top_all_sell_selection",
+                                  return_value=(True, ["全部取消", "全部卖出"])), patch.object(
+                        trade, "_manual_two_city_exchange_frame",
+                        return_value=self.sale_frame(load=raw, selected=control)) as read:
+                    self.assertTrue(trade.ManualTwoCityBusinessSellPageReadyAction().run(None, argv))
+                self.assertEqual(read.call_count, 2)
+                self.assertNotIn("sell_page_cargo", self.state)
+                with self.assertRaises(ValueError):
+                    trade._manual_two_city_validate_sale_load(
+                        self.state, {"initial": 1238, "capacity": 1170, "delta": 1237})
         self.click.assert_not_called()
 
     def test_arrival_may_exceed_nominal_capacity_when_inventory_agrees(self):

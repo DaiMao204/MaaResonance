@@ -215,18 +215,18 @@ def generate_pipeline() -> dict[str, Any]:
                         "order_by": "Score",
                     },
                 ),
-                action("Click", {"target_offset": [0, -18, 0, 0]}),
+                custom_action("profile_city_unlock_select", record_param),
                 post_delay=200,
                 next_node=[f"{prefix}PanelTitle", f"{prefix}PanelOcr", f"{prefix}Unknown"],
-                on_error=f"{prefix}SelectByText",
+                on_error=f"{prefix}PanelUnknown",
                 timeout=1200,
             )
         pipeline[f"{prefix}SelectByText"] = node(
             reco("OCR", {"expected": item["aliases"], "roi": [0, 80, 1280, 520], "order_by": "Expected"}),
-            action("Click", {"target_offset": [0, -18, 0, 0]}),
+            custom_action("profile_city_unlock_select", record_param),
             post_delay=200,
             next_node=[f"{prefix}PanelTitle", f"{prefix}PanelOcr", f"{prefix}Unknown"],
-            on_error=f"{prefix}Unknown",
+            on_error=f"{prefix}PanelUnknown",
             timeout=1200,
         )
         # Unlike ExistingPanelTitle, this fallback follows a new click, not a
@@ -253,8 +253,8 @@ def generate_pipeline() -> dict[str, Any]:
         )
         pipeline[f"{prefix}CloseDetail"] = node(
             reco("DirectHit"),
-            action("Click", {"target": [80, 360]}),
-            post_delay=400,
+            custom_action("profile_city_unlock_close_detail"),
+            read_only=True,
             next_node=next_move,
         )
         pipeline[f"{prefix}Unknown"] = node(

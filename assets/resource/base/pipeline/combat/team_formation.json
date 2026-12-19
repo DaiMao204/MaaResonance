@@ -37,8 +37,8 @@
             90
         ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "AutoTeamFormationQuickSelect"
         ]
@@ -79,8 +79,8 @@
             90
         ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 600,
+        "custom_action": "team_formation_confirm",
+        "post_delay": 0,
         "next": [
             "AutoTeamFormationDone"
         ]

@@ -8,7 +8,9 @@ import numpy as np
 
 from maa_resonance.logic.numeric_ocr import accepted_entries, parse_fraction, parse_integer, unique_value
 from maa_resonance.logic.planning.ocr_amounts import entry_score as _entry_score
-from maa_resonance.logic.planning.ocr_amounts import parse_amount, parse_amount_pair, parse_quoted_pair
+from maa_resonance.logic.planning.ocr_amounts import (
+    amount_fragment, amount_text, parse_amount, parse_amount_pair, parse_quoted_pair,
+)
 
 # ==============================================================================
 # 1280x720 逻辑分辨率实机标定 ROI 与关键坐标（2026-11-24 MuMu 1920x1080 ÷ 1.5）
@@ -189,6 +191,7 @@ def _payment_entries(
     for entry in entries:
         if not isinstance(entry, Mapping) or not _clean_text(entry.get("text")):
             continue
+        entry = dict(entry, text=amount_text(entry.get("text")))
         point = _entry_center(entry)
         if point is None:
             unplaced.append(entry)
@@ -479,6 +482,25 @@ def _observed_island_count(text: str) -> int | None:
     return None
 
 
+def _hud_pending_zero(entries: Sequence[Mapping[str, Any]]) -> bool:
+    """Only the small field below today's revenue can corroborate a missing zero."""
+    title = False
+    zeros = 0
+    for e in entries:
+        pt = _entry_center(e)
+        if not pt or not 130 <= pt[0] <= 256:
+            continue
+        text = amount_text(_clean_text(e.get("text")))
+        if 628 <= pt[1] <= 650 and text.startswith("今日收益") and "score" in e and _entry_score(e) >= .8:
+            title = True
+        elif 652 <= pt[1] <= 686:
+            if text == "0" and 155 <= pt[0] <= 182 and "score" in e and _entry_score(e) >= .8:
+                zeros += 1
+            elif text and (pt[0] >= 160 or _entry_score(e) >= .5 or amount_fragment(text)):
+                return False
+    return title and zeros == 1
+
+
 def parse_island_main_hud(
     top_entries: Sequence[Mapping[str, Any]],
     left_entries: Sequence[Mapping[str, Any]],
@@ -507,6 +529,8 @@ def parse_island_main_hud(
         if shl_val is not None:
             result["shell_coins"] = shl_val
 
+    if _hud_pending_zero(left_entries):
+        result["hud_pending_zero"] = True
     count = _observed_island_count(_joined(top_entries) + " " + _joined(left_entries))
     if count is not None:
         result["unlocked_islands"] = count
@@ -756,6 +780,28 @@ def reconcile_island_visitors(report: int | None, ops: Sequence[int]) -> tuple[i
     return None, detail + "累计游客待核实。"
 
 
+def island_footer_zero_candidate(footer: Sequence[Mapping[str, Any]]) -> bool:
+    """A noisy coin beside a missing amount is inconclusive without both HUD reads."""
+    anchors = {"当前收益": (723, 644), "税后分成": (1033, 660), "收钱": (1169, 646)}
+    for row in footer:
+        label = _clean_text(row.get("text")).strip("()（）")
+        center, box = _entry_center(row), _entry_box(row)
+        target = anchors.pop(label, None)
+        if not center or "score" not in row:
+            return False
+        x, y = center
+        if target:
+            if _entry_score(row) < .8 or abs(x - target[0]) > 15 or abs(y - target[1]) > 8:
+                return False
+            continue
+        if not box or not (0 < _entry_score(row) < .4 and 0 < box[2] <= 15 and 0 < box[3] <= 13
+                            and 631 <= y <= 649):
+            return False
+        if not (1027 <= x <= 1047 or (1053 <= x <= 1070 and label in {"-", "一"})):
+            return False
+    return not anchors
+
+
 def has_visible_island_zero_revenue(image: Any, footer_entries: Sequence[Mapping[str, Any]]) -> bool:
     """营运页单个金色 0 偶尔整框漏检。只用于收取前的显示，不能核销领取回执。"""
     if not isinstance(image, np.ndarray) or image.ndim != 3 or image.dtype != np.uint8:
@@ -904,10 +950,17 @@ def parse_island_ops_invest(
 
 def parse_island_ops_coins(entries: Sequence[Mapping[str, Any]]) -> int | None:
     """解析运营投资界面右上角实时铁盟币余额（如 46991972+ -> 46991972）。"""
-    amounts = {
-        amount for entry in _payment_entries(entries, join_amounts=True) if _entry_score(entry) >= 0.5
-        if (amount := parse_amount(_clean_text(entry.get("text")).removesuffix("+"))) is not None
-    }
+    amounts: set[int] = set()
+    for entry in _payment_entries(entries, join_amounts=True):
+        text = _clean_text(entry.get("text")).removesuffix("+")
+        if not amount_fragment(text) and not re.search(r"\d", text):
+            continue
+        # This value authorizes a payment and later proves its exact delta.
+        # A weak leading digit must not turn the suffix into a valid balance.
+        amount = parse_integer(text)
+        if amount is None or _entry_score(entry) < .5:
+            return None
+        amounts.add(amount)
     return amounts.pop() if len(amounts) == 1 else None
 
 
@@ -918,7 +971,7 @@ def _has_huashi(text: str) -> bool:
 
 def _coin_quotes(text: str) -> list[int | None]:
     # 拆开的数字或币种仍是一份报价，不能只匹配最靠近币种的一截。
-    text = re.sub(r"(?<=[0-9.,，])\s+(?=[0-9.,，])", "", text)
+    text = re.sub(r"(?<=[0-9.,，])\s+(?=[0-9.,，])", "", amount_text(text))
     currency = r"铁\s*盟\s*币"
     numbers = re.findall(r"(?<![0-9A-Za-z.])" + _NUMBER + r"\s*" + currency, text)
     numbers += re.findall(currency + r"\s*[:：×x]?\s*" + _NUMBER + r"(?![0-9A-Za-z]|[.,，][0-9])", text)
@@ -1003,16 +1056,26 @@ def parse_island_invest_cards(cards_entries: Sequence[Mapping[str, Any]]) -> lis
                     benefit_value = abs(float(m_num.group(1)))
                     break
 
-        quotes = _coin_quotes(" ".join(txt for _, cy, txt, _ in all_items if cy < 590 or "铁盟币" in txt))
+        description = [item for item in all_items if item[1] < 590 or "铁盟币" in item[2]]
+        quotes = _coin_quotes(" ".join(item[2] for item in description))
+        confirmed_prices = _coin_quotes(" ".join(txt for _, _, txt, score in description if score >= .5))
         cost_coins = 0
         tap_point = None
         for cx, cy, txt, score in all_items:
             if cy < 590:
                 continue
             price = parse_amount(txt)
-            if len(txt) == 1 and txt.isdigit():  # 货币图标常被 OCR 当作单个数字
+            # A coin icon can look like a single digit. Ignore it only when
+            # a separate, trusted description establishes the complete price.
+            if len(txt) == 1 and txt.isdigit() and confirmed_prices:
+                quotes.extend(confirmed_prices)
                 continue
-            if price is not None or (re.search(r"\d", txt) and re.fullmatch(r"[0-9.,，kKmMwW万亿]+", txt)):
+            # A button decoration can look like "K" on the row above the
+            # amount. A detached suffix on the price row is still evidence.
+            if price is not None or (amount_fragment(txt) and (
+                re.search(r"\d", txt) or any(abs(cy - y) <= 16 and re.search(r"\d", other)
+                                            for _, y, other, _ in all_items if y >= 590)
+            )):
                 quotes.append(price)
             if score >= 0.5 and price is not None and price >= 100:
                 cost_coins, tap_point = price, (cx, cy)
@@ -1134,7 +1197,7 @@ def parse_island_expand_modal(
     for e in modal_entries:
         if not isinstance(e, Mapping):
             continue
-        txt = _clean_text(e.get("text"))
+        txt = amount_text(e.get("text"))
         if "/" not in txt:
             continue
         center = _entry_center(e)
@@ -1439,6 +1502,37 @@ def find_island_trash_collect_point(action_entries: Sequence[Mapping[str, Any]])
     return None
 
 
+_TODO_CLAIM_LABELS = ("领取", "领奖", "可领取")
+_TODO_SAME_ROW = 24
+
+
+def island_todo_has_pending(entries: Sequence[Mapping[str, Any]], y: int | None = None) -> bool:
+    """Even weak text contradicts a receipt. It cannot authorize a tap."""
+    for entry in entries:
+        if _clean_text(entry.get("text")) not in _TODO_CLAIM_LABELS:
+            continue
+        point = _entry_center(entry)
+        if y is None or not point or abs(point[1] - y) <= _TODO_SAME_ROW:
+            return True
+    return False
+
+
+def island_todo_resolved_rows(entries: Sequence[Mapping[str, Any]]) -> list[int]:
+    """Rows with explicit completed or tracking labels. Do not infer unseen rows."""
+    resolved = []
+    for e in entries:
+        point = _entry_center(e)
+        if not point or point[0] < 1160:
+            continue
+        text = _clean_text(e.get("text"))
+        if text in ("已领取", "追踪") and _entry_score(e) >= .7:
+            if not island_todo_has_pending(entries, point[1]):
+                resolved.append(point[1])
+        elif text not in _TODO_CLAIM_LABELS and any(word in text for word in ("领", "奖", "追", "踪")):
+            return []
+    return resolved
+
+
 def find_island_todo_claim_points(button_entries: Sequence[Mapping[str, Any]]) -> list[tuple[int, int]]:
     """硬护栏：在事项一览右列仅返回「领取/领奖」文字框中心，绝不点击「追踪」。"""
     points: list[tuple[int, int]] = []
@@ -1448,9 +1542,14 @@ def find_island_todo_claim_points(button_entries: Sequence[Mapping[str, Any]]) -
         txt = _clean_text(e.get("text"))
         if not txt or "追踪" in txt:
             continue
-        if txt in ("领取", "领奖", "可领取") and _entry_score(e) >= 0.5:
+        if txt in _TODO_CLAIM_LABELS and _entry_score(e) >= 0.5:
             pt = _entry_center(e)
-            if pt is not None and pt[0] >= 1080:
+            if pt is not None and pt[0] >= 1080 and not any(
+                (other_pt := _entry_center(other)) and other_pt[0] >= 1160
+                and abs(pt[1] - other_pt[1]) <= _TODO_SAME_ROW
+                and any(word in _clean_text(other.get("text")) for word in ("已", "追", "踪"))
+                for other in button_entries if isinstance(other, Mapping)
+            ):
                 points.append(pt)
     points.sort(key=lambda p: p[1])
     return points

@@ -108,7 +108,7 @@ def is_loading_screen(entries: list[dict[str, Any]], *, include_progress: bool =
         kw in t
         for t in texts
         for kw in ("正在加载", "正在检查", "正在检测", "正在连接", "正在进入", "资源解压", "请稍作等待", "请稍候",
-                   "形态场", "正在下载", "下载进度", "列车调度指令传输中", "正在环境中生成", "正在为列车内的乘客")
+                   "形态场", "正在下载", "下载进度", "列车调度指令传输中", "正在环境中生成", "正在为列车内")
     ):
         return True
     if not include_progress or is_subpage_screen(entries):
@@ -262,6 +262,29 @@ def is_subpage_screen(entries: list[dict[str, Any]]) -> bool:
     return any(m in t for t in texts for m in subpage_markers)
 
 
+def _station_arrival(entries: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """Require independent HUD and destination controls. Avoid the change-destination row."""
+    arrived = alternate = False
+    enter = None
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        text = _clean(e.get("text")).translate(str.maketrans("進點車經換確轉動", "进点车经换确转动"))
+        if text in ("取消", "确认", "确定", "返回", "放弃") or "转动" in text:
+            return None
+        pt = _entry_center(e)
+        if not pt or not trusted_entry(e):
+            continue
+        x, y = pt
+        if text in ("列车已经到站", "列车已到站") and 540 <= x <= 740 and 40 <= y <= 108:
+            arrived = True
+        if text == "进入站点" and 840 <= x <= 955 and 337 <= y <= 382:
+            enter = (827, y)
+        if text == "更换目的地" and 840 <= x <= 970 and 405 <= y <= 455:
+            alternate = True
+    return enter if arrived and alternate else None
+
+
 def choose_wake_up_action(
     full_entries: list[dict[str, Any]],
     *,
@@ -341,6 +364,11 @@ def choose_wake_up_action(
         if is_victory_result(full_entries, require_next=True):
             return {"action": "battle_next", "point": (1178, 610)}
         return {"action": "wait", "point": None}
+
+    if not (has_top_back or has_top_home) and not is_loading_screen(full_entries, include_progress=False):
+        arrival = _station_arrival(full_entries)
+        if arrival:
+            return {"action": "enter_station", "point": arrival}
 
     if is_loading_screen(full_entries, include_progress=not (has_top_home or has_top_back)):
         return {"action": "wait", "point": None}

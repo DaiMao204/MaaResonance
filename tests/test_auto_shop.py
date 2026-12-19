@@ -675,10 +675,7 @@ class AutoShopLogicTest(unittest.TestCase):
                     patch.object(asa, "read_drawer_uid", return_value="8820083699"),
                     patch.object(asa, "enter_mall_from_open_drawer", return_value=True),
                     patch.object(asa, "select_mall_tab", return_value=(True, img, {"text": "总部商店"})),
-                    patch.object(asa, "poll_screen", side_effect=[
-                        (img, ({"gold": 3800000, "ticket": 772}, [gold_card]), False),
-                        (img, huashi_pop, False),
-                    ]),
+                    patch.object(asa, "_wait_popup", return_value=(img, huashi_pop, False)),
                     patch.object(asa, "safe_screencap", return_value=img),
                     patch.object(asa, "ocr_roi", return_value=[]),
                     patch.object(asa, "parse_hq_balances", return_value={"gold": 3800000, "ticket": 772}),
@@ -725,10 +722,7 @@ class AutoShopLogicTest(unittest.TestCase):
                     patch.object(asa, "read_drawer_uid", return_value="8820083699"),
                     patch.object(asa, "enter_mall_from_open_drawer", return_value=True),
                     patch.object(asa, "select_mall_tab", return_value=(True, img, {"text": "总部商店"})),
-                    patch.object(asa, "poll_screen", side_effect=[
-                        (img, ({"gold": 3800000, "ticket": 772}, [gold_card]), False),
-                        (img, valid_pop_1, False),
-                    ]),
+                    patch.object(asa, "_wait_popup", return_value=(img, valid_pop_1, False)),
                     patch.object(asa, "safe_screencap", return_value=img),
                     patch.object(asa, "ocr_roi", return_value=[]),
                     patch.object(asa, "parse_hq_balances", return_value={"gold": 3800000, "ticket": 772}),
@@ -931,6 +925,22 @@ class AutoShopLogicTest(unittest.TestCase):
             self.assertFalse(partial)
             self.assertGreaterEqual(mock_tap.call_count, 3)
 
+            # A clear but incompatible popup can belong to another purchase period.
+            with (
+                patch.object(asa, "safe_screencap", return_value=img),
+                patch.object(asa, "ocr_roi", return_value=[]),
+                patch.object(asa, "parse_hq_balances", return_value={"gold": 34595719}),
+                patch.object(asa, "parse_hq_shop_cards", return_value=[card_full]),
+                patch.object(asa, "swipe_points", return_value=True),
+                patch.object(asa, "tap_point", return_value=True) as mismatched,
+                patch.object(asa, "sleep_with_stop", return_value=True),
+                patch.object(asa, "_wait_popup", return_value=(img, dict(pop_init, max_qty=10), False)),
+                patch.object(asa, "_adjust_popup_quantity", side_effect=AssertionError("conflicting maximum")),
+            ):
+                result = asa._run_black_moon_hq(ctx, "TestLimit", rules, 3000000, False, [], 0)
+                self.assertFalse(result[0])
+                self.assertEqual([c.args[-1] for c in mismatched.call_args_list], [(780, 464), (349, 534)])
+
             # Case 2: 5/8 (already bought 3/8 this week) -> 0 taps, skipped cleanly
             card_already = dict(card_full, remaining=5)
             with (
@@ -965,6 +975,11 @@ class AutoShopLogicTest(unittest.TestCase):
             gold_image = np.full((720, 1280, 3), 28, dtype=np.uint8)
             blank_image = gold_image.copy()
             _paint_bgr(gold_image, 615, 429, 645, 470, (45, 175, 230))
+            if kind == "fuming":
+                for i, cost in enumerate(costs):
+                    ribbon = (220, 120, 70) if cost["medal"] == "purple_medal" else (45, 140, 235)
+                    dx = 128 * (len(costs) - 1 - i)
+                    _paint_bgr(gold_image, 452 - dx, 197, 514 - dx, 214, ribbon)
             name = "进货采买书"
             qty = 1
             adjusted = False
@@ -974,7 +989,7 @@ class AutoShopLogicTest(unittest.TestCase):
             cost_fn = price or (lambda q: q)
             shelf = dict(name=name, period="weekly", remaining=maximum, sold_out=False,
                          limit_total=maximum, currency="gold", unit_cost=1, costs=costs,
-                         tap_point=(780, 250), exchange_point=(1177, 250))
+                         tap_point=(780, 250), exchange_point=(1177, 250), button_visible=True)
             rules = [ShopBuyRule(name, name, "weekly", "gold" if kind == "hq" else None)]
 
             def tap(_context, label, point):
@@ -1016,6 +1031,9 @@ class AutoShopLogicTest(unittest.TestCase):
                         entries.append({"text": str(cost_fn(qty)), "box": [656, 439, 55, 26]})
                 elif fault != "unnamed":
                     entries.append({"text": f"确认消耗以上素材兑换{item}×{qty}吗？", "box": [450, 430, 380, 26]})
+                    for index, cost in enumerate(costs):
+                        entries.append({"text": str(cost["unit_cost"] * qty),
+                                        "box": [510 - 128 * (len(costs) - 1 - index), 280, 32, 23]})
                 return entries
 
             with (
@@ -1259,7 +1277,7 @@ class AutoShopLogicTest(unittest.TestCase):
                         state["stage"] = "exch"
                 return True
 
-            def fake_ocr(_ctx, image, name: str, _roi):
+            def fake_ocr(_ctx, image, name: str, _roi, *, include_score=False):
                 if np.array_equal(image, img_lobby) and "VisitCity" in name:
                     return [{"text": "访问城市", "box": [1070, 452, 158, 70]}]
                 if np.array_equal(image, img_city) and "City" in name:

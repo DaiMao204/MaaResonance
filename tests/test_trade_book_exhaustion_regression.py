@@ -26,7 +26,7 @@ class BookDialog:
     def ocr(self, _context, name, expected, **_kwargs):
         if self.overlay == "menu":
             if name.endswith("Counter"):
-                return True, [], [str(self.owned)]
+                return True, [{"text": str(self.owned), "score": .97}], [str(self.owned)]
             entries = [{"text": "进货采买书", "center_x": 733, "center_y": 167}]
             if self.menu_readable:
                 entries.append({"text": str(self.owned), "center_x": 664, "center_y": 191})
@@ -113,6 +113,92 @@ class BookExhaustionRegressionTest(unittest.TestCase):
             trade._manual_two_city_book_popup_counts_from_texts(["确认", "+1", "取消"]),
             {"owned": None, "selected": None, "limit": None},
         )
+
+    def test_scored_pc_and_mumu_picker_counts_reject_conflicts_in_either_order(self):
+        parse = trade._manual_two_city_book_popup_counts_from_texts
+        unknown = dict(owned=None, selected=None, limit=None)
+        # PC / MuMu #58 QuantityBeforeConfirm. Ignore weak icons, never weak counts.
+        for owned, score, count, confidence in ((1587, .967193, 1, .975903), (1032, .966154, 2, .979639)):
+            rows = [dict(text="2", score=.157547), dict(text="-1", score=.99292),
+                    dict(text=f"拥有：{owned}", score=score), dict(text=f"{count}/10", score=confidence)]
+            texts = [e["text"] for e in rows]
+            expected = dict(owned=owned, selected=count, limit=10)
+            self.assertEqual(parse(texts, rows + rows), expected)
+            self.assertEqual(parse(texts, []), unknown)
+            for index in (2, 3):
+                for weak in (.12, None, float("nan"), True):
+                    edited = rows.copy()
+                    edited[index] = dict(rows[index], score=weak)
+                    self.assertEqual(parse(texts, edited), unknown)
+            for extra in ("拥有：1030", "3/10", f"{count}/9", "0/10", "3/2"):
+                for new in (texts + [extra], [extra] + texts):
+                    self.assertEqual(parse(new), unknown)
+                    self.assertEqual(parse(new, rows), unknown)
+                    self.assertEqual(parse(new, rows + [dict(text=extra, score=.99)]), unknown)
+
+    def test_untrusted_picker_never_confirms_even_with_good_menu_inventory(self):
+        for stage in ("BookPopup", "BookQuantityBeforeConfirm"):
+            for case in ("weak", "conflict", "changed_inventory", "missing_boxes"):
+                with self.subTest(stage=stage, case=case), ExitStack() as stack:
+                    self.state = {"completed_rounds": 1, "active_leg_index": 1}
+                    ui = BookDialog(8)
+                    original = ui.ocr
+
+                    def ocr(ctx, name, expected, **kwargs):
+                        hit, rows, texts = original(ctx, name, expected, **kwargs)
+                        rows = [dict(e, score=.98) for e in rows]
+                        if stage in name:
+                            self.assertTrue(kwargs["include_score"])
+                            if case == "weak":
+                                rows[-1]["score"] = .1
+                            elif case == "conflict":
+                                rows.insert(0, dict(text="拥有：7", score=.97))
+                                texts.insert(0, "拥有：7")
+                            elif case == "changed_inventory":
+                                rows[-2]["text"] = texts[-2] = "拥有：9"
+                            else:
+                                rows = []
+                        return hit, rows, texts
+
+                    ui.ocr = ocr
+                    self.patch_books(stack, ui)
+                    self.assertFalse(trade.ManualTwoCityBusinessUseBuyBooksAction().run(None, None))
+                    self.assertEqual(ui.confirmed, [])
+                    self.assertEqual(self.usage()["used"], 0)
+
+    def test_verification_picker_cannot_take_last_or_weak_remaining_count(self):
+        # Both menu crops missed the count. Opening this picker is read-only.
+        for case in ("ok", "weak", "conflicting_owned", "conflicting_quantity", "no_boxes"):
+            with self.subTest(case=case), ExitStack() as stack:
+                ui = BookDialog(1030, menu_readable=False)
+                original = ui.ocr
+
+                def ocr(ctx, name, expected, **kwargs):
+                    if name.endswith("Counter"):
+                        return False, [], []
+                    hit, rows, texts = original(ctx, name, expected, **kwargs)
+                    rows = [dict(e, score=.98) for e in rows]
+                    if name.endswith("Picker"):
+                        self.assertTrue(kwargs["include_score"])
+                        if case == "weak":
+                            rows[-2]["score"] = .2
+                        if case.startswith("conflicting"):
+                            extra = "拥有：1032" if case == "conflicting_owned" else "3/10"
+                            texts.insert(0, extra)
+                            rows.insert(0, dict(text=extra, score=.99))
+                        if case == "no_boxes":
+                            rows = []
+                    return hit, rows, texts
+
+                ui.ocr = ocr
+                self.patch_books(stack, ui)
+                if case == "ok":
+                    trade._manual_two_city_verify_book_inventory(None, "VerifyBook", 1030)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "inventory after confirmation"):
+                        trade._manual_two_city_verify_book_inventory(None, "VerifyBook", 1030)
+                self.assertEqual(ui.confirmed, [])
+                self.assertEqual(ui.use_clicks, 1)
 
     def test_last_book_missing_menu_digit_records_one_and_switches_to_all_buy(self):
         ui = BookDialog(1, menu_readable=False)

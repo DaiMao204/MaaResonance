@@ -1,4 +1,5 @@
-"""MuMu empty stock after repeatedly trading the same route."""
+"""PC and MuMu empty stock after repeatedly trading the same route."""
+from pathlib import Path
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -88,6 +89,25 @@ class EmptyStockTests(unittest.TestCase):
         argv = page(box(visible, 795, 300))
         argv.custom_action_param = {"page_index": 4}
         return trade.ManualTwoCityBusinessSelectBuyGoodsAction().run(self.context, argv)
+
+    def test_pc_zero_with_two_stroke_heights_and_fractional_scroll(self):
+        # PC #54 after stock was exhausted in 7号自由港. Crops contain
+        # x=590..614 and y=label centre..label centre + 28 on 720p frames.
+        sample = Path(__file__).parent / "fixtures/numeric_ocr/empty_stock_pc.npz"
+        with np.load(sample, allow_pickle=False) as shots:
+            for key, good, y, label in (("shrimp", "斑节虾", 561, 617), ("shrimp_high", "斑节虾", 200, 257),
+                                        ("graphite", "石墨烯", 285, 343),
+                                        ("graphite_shift", "石墨烯", 285, 343), ("flower", "人工晶花", 405, 461)):
+                image = np.zeros_like(self.image)
+                image[label:label+29, 590:615] = shots[key]
+                rows = [entry(good, 804, y), entry("可补充", 565, label)]
+                self.assertTrue(trade._manual_two_city_empty_stock_row(image, rows, good), key)
+                for x in (596, 605):
+                    other = image.copy()
+                    other[label+8:label+18, x] = 101
+                    self.assertFalse(trade._manual_two_city_empty_stock_row(other, rows, good), key)
+                self.assertFalse(trade._manual_two_city_empty_stock_row(
+                    image, rows + [entry("20", 600, label+16)], good))
 
     def test_closed_zero_at_fractional_scroll_positions(self):
         image = np.zeros_like(self.image)

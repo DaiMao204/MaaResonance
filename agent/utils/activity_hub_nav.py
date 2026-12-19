@@ -6,9 +6,10 @@ from typing import Any
 
 from maa.context import Context
 
-from agent.utils.action_helpers import ocr_roi, poll_screen, swipe_points, tap_point
+from agent.utils.action_helpers import ocr_roi, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
-from agent.utils.lobby_nav import can_tap_lobby, is_stopping, open_drawer, return_to_lobby
+from agent.utils.lobby_nav import can_tap_lobby, open_drawer, return_to_lobby, unobstructed_lobby
+from agent.utils.navigation import navigate
 from maa_resonance.logic.activity_hub import (
     ACTIVITY_HUB_SCROLL_SWIPE,
     ACTIVITY_HUB_SIDEBAR_ROI,
@@ -22,6 +23,11 @@ from maa_resonance.logic.activity_hub import (
 from maa_resonance.logic.daily_routine import find_drawer_entry_point
 
 
+# The lobby can remain visible until the activity sidebar has fully loaded.
+# The emulator first showed two verified categories on observation ten.
+_HUB_CHECKS = 10
+
+
 def open_activity_hub(
     context: Context, prefix: str, *, back_from: Callable[[Context, str, Any], bool] | None = None,
 ) -> bool:
@@ -30,58 +36,47 @@ def open_activity_hub(
     if img is None:
         return False
 
-    sidebar_entries = ocr_roi(context, img, f"{prefix}HubCheckInit", ACTIVITY_HUB_SIDEBAR_ROI)
+    sidebar_entries = ocr_roi(context, img, f"{prefix}HubCheckInit", ACTIVITY_HUB_SIDEBAR_ROI, include_score=True)
     if is_activity_hub_entries(sidebar_entries):
         return True
 
     if not return_to_lobby(context, f"{prefix}ToLobby", back_from=back_from):
-        if back_from is not None or is_stopping(context):
-            return False
+        return False
+    if back_from is not None and not can_tap_lobby(context, f"{prefix}BeforeActivity0"):
+        return False
 
-    for attempt in range(2):
-        if back_from is not None and not can_tap_lobby(context, f"{prefix}BeforeActivity{attempt}"):
-            return False
-        if not tap_point(context, f"{prefix}LobbyActivity{attempt}", LOBBY_ACTIVITY_ICON_POINT):
-            return False
-        _, matched, aborted = poll_screen(
-            context,
-            lambda frame, idx, _att=attempt: is_activity_hub_entries(
-                ocr_roi(context, frame, f"{prefix}HubCheck{_att}_{idx}", ACTIVITY_HUB_SIDEBAR_ROI)
-            ),
-            initial_delay=1.1,
-            interval=0.5,
-            max_checks=4,
-            screencap_fn=safe_screencap,
-            sleep_fn=sleep_with_stop,
+    def hub(frame: Any, attempt: int, idx: int) -> bool:
+        return is_activity_hub_entries(
+            ocr_roi(context, frame, f"{prefix}HubCheck{attempt}_{idx}", ACTIVITY_HUB_SIDEBAR_ROI, include_score=True)
         )
-        if aborted:
-            return False
-        if matched:
-            return True
 
-    # Fallback via left profile drawer -> 活动 tile.
+    def source(frame: Any) -> tuple[int, int] | None:
+        return LOBBY_ACTIVITY_ICON_POINT if unobstructed_lobby(context, f"{prefix}HubSource", frame) else None
+
+    result = navigate(
+        context, f"{prefix}Activity", LOBBY_ACTIVITY_ICON_POINT,
+        send=lambda pt, attempt: tap_point(context, f"{prefix}LobbyActivity{attempt}", pt),
+        detect=hub, retry_point=source,
+        initial_delay=1.1, interval=0.5, max_checks=_HUB_CHECKS,
+        screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+    )
+    if result.confirmed:
+        return True
+    if result.state == "aborted" or source(result.frame) is None:
+        return False
+
     drawer_img, drawer_entries = open_drawer(context, f"{prefix}FallbackDrawer", back_from=back_from)
     if drawer_img is None:
         return False
     act_pt = find_drawer_entry_point(drawer_entries, ("活动",))
     if act_pt is None:
-        if back_from is not None:
-            return False
-        act_pt = (609, 431)
-    if not tap_point(context, f"{prefix}DrawerActivity", act_pt):
         return False
-    _, matched, aborted = poll_screen(
-        context,
-        lambda frame, idx: is_activity_hub_entries(
-            ocr_roi(context, frame, f"{prefix}HubCheckDrawer{idx}", ACTIVITY_HUB_SIDEBAR_ROI)
-        ),
-        initial_delay=1.1,
-        interval=0.5,
-        max_checks=4,
-        screencap_fn=safe_screencap,
-        sleep_fn=sleep_with_stop,
-    )
-    return bool(matched) and not aborted
+    return navigate(
+        context, f"{prefix}DrawerActivity", act_pt,
+        send=lambda pt, _: tap_point(context, f"{prefix}DrawerActivity", pt),
+        detect=hub, initial_delay=1.1, interval=0.5, max_checks=_HUB_CHECKS,
+        screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+    ).confirmed
 
 
 def select_activity_tab(
@@ -100,7 +95,7 @@ def select_activity_tab(
         img = safe_screencap(context)
         if img is None:
             return False, False
-        sidebar_entries = ocr_roi(context, img, f"{prefix}Sidebar{attempt}", ACTIVITY_HUB_SIDEBAR_ROI)
+        sidebar_entries = ocr_roi(context, img, f"{prefix}Sidebar{attempt}", ACTIVITY_HUB_SIDEBAR_ROI, include_score=True)
         if not is_activity_hub_entries(sidebar_entries):
             return False, False
 
@@ -114,7 +109,7 @@ def select_activity_tab(
                 img = safe_screencap(context)
                 if img is None:
                     return False, False
-                sidebar_entries = ocr_roi(context, img, f"{prefix}SidebarAfterExp{attempt}", ACTIVITY_HUB_SIDEBAR_ROI)
+                sidebar_entries = ocr_roi(context, img, f"{prefix}SidebarAfterExp{attempt}", ACTIVITY_HUB_SIDEBAR_ROI, include_score=True)
 
         card = find_activity_card(sidebar_entries, tab_keywords)
         if card is not None:

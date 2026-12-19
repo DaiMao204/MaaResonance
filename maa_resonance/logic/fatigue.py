@@ -3,12 +3,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .numeric_ocr import normalize_ratio, unique_value
 from .profile_parser import clean_text
 
 
 def strength_status_from_texts(texts: list[str]) -> dict[str, int] | None:
     """Parse current/total fatigue from OCR texts."""
-    cleaned = [clean_text(text) for text in texts if str(text).strip()]
+    cleaned = [normalize_ratio(clean_text(text)) for text in texts if str(text).strip()]
 
     def result(current: int, total: int) -> dict[str, int] | None:
         if total <= 0 or current < 0:
@@ -46,11 +47,15 @@ def strength_status_from_texts(texts: list[str]) -> dict[str, int] | None:
         return None
 
     pairs = set()
+    totals = set()
     for text in cleaned:
         normalized = text.replace("O", "0").replace("o", "0")
+        totals.update(int(value) for value in re.findall(r"/(\d{2,4})(?!\d)", normalized))
         for current, total in re.findall(r"(?<!\d)(\d{1,4})\s*[/／]\s*(\d{2,4})(?!\d)", normalized):
             pairs.add((int(current), int(total)))
     # Never pick whichever balance OCR happened to return first.
+    if len(totals) > 1:
+        return None
     if pairs:
         return result(*next(iter(pairs))) if len(pairs) == 1 else None
 
@@ -88,10 +93,8 @@ def strength_status_from_texts(texts: list[str]) -> dict[str, int] | None:
         parsed = result(current, total)
         if parsed:
             candidates.append(current)
-    if candidates:
-        current = max(candidates, key=lambda value: (len(str(value)), value))
-        return result(current, total)
-    return None
+    current = unique_value(candidates)
+    return result(current, total) if current is not None else None
 
 
 def medicine_inventory_count(texts: list[str]) -> int | None:

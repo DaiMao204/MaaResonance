@@ -187,15 +187,9 @@
     "EventStageFarmClarityRecovery": {
         "enabled": false,
         "recognition": "OCR",
-        "expected": [
-            "请选择恢复方式"
-        ],
-        "roi": [
-            280,
-            320,
-            320,
-            90
-        ],
+        "expected": ["请选择恢复方式", "澄明度不足", "是否补充澄明度"],
+        "roi": [255, 295, 740, 133],
+        "threshold": 0.75,
         "action": "Custom",
         "custom_action": "clarity_recovery_action",
         "custom_action_param": {
@@ -414,8 +408,8 @@
             "strict_match": false
         },
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "EventStageFarmFormationQuickSelect"
         ]
@@ -429,8 +423,8 @@
             "strict_match": true
         },
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "EventStageFarmFormationQuickSelect"
         ]
@@ -471,8 +465,8 @@
             90
         ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_confirm",
+        "post_delay": 0,
         "next": [
             "EventStageFarmFormationStartBattle",
             "EventStageFarmLoop"
@@ -512,11 +506,18 @@
             360
         ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 1200,
+        "custom_action": "event_stage_farm_start_battle",
+        "post_delay": 350,
         "next": [
-            "EventStageFarmLoop"
+            "CombatEquipmentFullStop", "EventStageFarmLoopAfterCapacity"
         ]
+    },
+    "EventStageFarmLoopAfterCapacity": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 850,
+        "next": ["CombatEquipmentFullStop", "EventStageFarmLoop"]
     },
     "EventStageFarmDetailStep": {
         "recognition": "Custom",

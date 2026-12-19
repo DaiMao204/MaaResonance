@@ -221,7 +221,7 @@ class InputGuardAndClarityRetryTest(unittest.TestCase):
                 self._clarity_confirm_popup(),  # popup after tapping card
                 self._clarity_confirm_popup(),  # server response still pending
                 self._clarity_confirm_popup(),
-                [{"text": "已恢复", "box": [540, 320, 120, 35]}],
+                [{"text": "已恢复180点澄明度", "box": [540, 346, 215, 27]}],
                 [{"text": "前往作战", "box": [940, 520, 120, 40]}],  # after closing notice
             ]
         )

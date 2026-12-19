@@ -27,6 +27,7 @@ from maa_resonance.logic.mainline_quest import (
     parse_mainline_task_summary,
     mainline_tracking_status,
     quest_panel_anchor,
+    quest_panel_candidates,
     select_best_quest_icon,
     select_lobby_quest_button,
     select_mainline_chapter,
@@ -341,9 +342,17 @@ class MainlineCitySweepAndTapQuestAction(CustomAction):
 
 def _verify_tracked_mainline(context: Context, name: str, image: Any) -> Any | None:
     header = _ocr_roi(context, image, f"{name}TaskTitle", [990, 112, 220, 69])
-    title = quest_panel_anchor(header, lobby=True)
-    if not title or not tap_point(context, name, title):
-        print("[MainlineAdvance] 无法打开任务列表，请确认已追踪可推进的主线。", flush=True)
+    # The narrow crop reads some fonts better. Only retry a miss on this same
+    # lobby frame. A second crop cannot resolve two conflicting captions.
+    titles = quest_panel_candidates(header, lobby=True)
+    if not titles:
+        wide = _ocr_roi(context, image, f"{name}TaskTitleWide", [950, 100, 310, 90])
+        titles = quest_panel_candidates(wide, lobby=True)
+    if len(titles) != 1:
+        print("[MainlineAdvance] 未识别到唯一的大厅任务标题，未打开任务列表。", flush=True)
+        return None
+    if not tap_point(context, name, next(iter(titles))):
+        print("[MainlineAdvance] 点击任务标题失败，未启程。", flush=True)
         return None
     expanded = False
     category = None
@@ -373,12 +382,15 @@ def _verify_tracked_mainline(context: Context, name: str, image: Any) -> Any | N
         status = mainline_tracking_status(entries + selected + button)
         if status != "unknown":
             break
+    if not category:
+        print("[MainlineAdvance] 点击标题后未确认主线任务列表，未启程。", flush=True)
+        return None
     if status != "tracked":
         reason = {"finished": "主线未完待续，暂无可推进章节", "untracked": "请先追踪主线任务"}.get(
             status, "无法核实主线追踪状态，请检查任务列表")
         print(f"[MainlineAdvance] {reason}，未启程。", flush=True)
     # Close only a verified task panel, never change the user's tracking choice.
-    if not category or not is_top_back_button_visible(frame) or not tap_point(context, name, (83, 35)):
+    if not is_top_back_button_visible(frame) or not tap_point(context, name, (83, 35)):
         return None
     for _ in range(5):
         if not sleep_with_stop(context, 0.4):

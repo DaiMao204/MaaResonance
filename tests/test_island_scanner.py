@@ -952,7 +952,7 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
         # 场景 A：点击圆钮和文字区均无任何状态变化（还原 18:02 连点 8 次场景）-> 仅点 2 次即中止并记 0 次领取
         tapped_a: list[tuple[str, tuple[int, int]]] = []
 
-        def fake_ocr_unchanged(_ctx, _img, node_name, _roi):
+        def fake_ocr_unchanged(_ctx, _img, node_name, _roi, **kwargs):
             if "TodoBtns" in node_name or "TodoChk" in node_name:
                 return [{"text": "领取", "center_x": 1211, "center_y": 134}]
             if "TodoLvl" in node_name:
@@ -991,7 +991,7 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
                 done_b["claimed"] = True
             return True
 
-        def fake_ocr_claimed(_ctx, _img, node_name, _roi):
+        def fake_ocr_claimed(_ctx, _img, node_name, _roi, **kwargs):
             if "TodoBtns" in node_name or "TodoChk" in node_name:
                 return (
                     [{"text": "追踪", "center_x": 1211, "center_y": 134}]
@@ -1044,7 +1044,7 @@ class IslandStage2PolishAndStage3ATests(unittest.TestCase):
                 pack_stage["step"] = "todo_after"
             return True
 
-        def fake_ocr_pack(_ctx, _img, node_name, _roi):
+        def fake_ocr_pack(_ctx, _img, node_name, _roi, **kwargs):
             st = pack_stage["step"]
             if "PackPrompt" in node_name:
                 return [{"text": "请用手指滑动屏幕"}] if st == "pack" else []

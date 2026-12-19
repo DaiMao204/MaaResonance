@@ -172,5 +172,5 @@ class RosterTest(unittest.TestCase):
     def test_toggles_are_checked_before_confirming(self):
         available = [entry("小红帽", 440, 290)]
         selected = available + [entry("已上阵", 440, 228)]
-        self.assertEqual(self.run_selection([available, available]), (False, 1))
+        self.assertEqual(self.run_selection([available] * 5), (False, 1))
         self.assertEqual(self.run_selection([available, selected, selected]), (True, 1))

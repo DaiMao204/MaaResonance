@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from maa_resonance.logic.numeric_ocr import normalize_number, parse_amount, unique_value
+from maa_resonance.logic.trade_parser import verified_exchange_entries
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "agent" / "profile_prestige_action.py"
@@ -70,6 +71,7 @@ def _load_trade_actions(state: dict) -> dict:
         "parse_amount": parse_amount,
         "normalize_number": normalize_number,
         "unique_value": unique_value,
+        "verified_exchange_entries": verified_exchange_entries,
         "_manual_two_city_state": lambda: state,
         "time": time,
         "traceback": traceback,

@@ -33,6 +33,7 @@ class WindowRestoreTest(unittest.TestCase):
         self.addCleanup(stack.close)
         self.placement = stack.enter_context(patch.object(guard, "_game_window_placement",
                                                          side_effect=lambda _: self.current))
+        stack.enter_context(patch.object(guard, "_window_responsive", return_value=True))
         self.held = stack.enter_context(patch.object(guard, "is_physical_mouse_button_down", return_value=False))
         stack.enter_context(patch.object(guard, "_window_geometry", return_value=""))
         stack.enter_context(patch.object(guard.time, "sleep"))
@@ -64,6 +65,63 @@ class WindowRestoreTest(unittest.TestCase):
         log = str(self.logs.call_args_list)
         for marker in ("输入前", "移窗后", "释放后", "虚拟桌面", "显示器", "(3447, 1384, 1920, 1080)"):
             self.assertIn(marker, log)
+
+    def test_build81_remote_tasker_replaces_proxy_on_every_controller_access(self):
+        # MaaAgentServer 5.12.1 RemoteTasker::controller() replaces a unique_ptr.
+        # The host controller remains the same, but a second lookup invalidates
+        # every previous proxy, including one borrowed for direct input.
+        host = self.controller
+
+        class RemoteTasker:
+            stopping = False
+            generation = 0
+
+            @property
+            def controller(self):
+                self.generation += 1
+                owner = self
+
+                class Proxy:
+                    _handle = owner.generation
+
+                    def __getattr__(self, name):
+                        if self._handle != owner.generation:
+                            raise AssertionError("stale controller proxy used for " + name)
+                        return getattr(host, name)
+
+                return Proxy()
+
+        self.ctx.tasker = RemoteTasker()
+        guard.record_controller_info(self.info)
+        self.assertTrue(self.tap())
+        self.assertEqual(self.current, self.home)
+        self.held.side_effect = [True, False, False, False, False]
+        self.assertTrue(guard.run_guarded_swipe(self.ctx, "Swipe", (800, 505), (198, 36),
+                                                use_controller_post_swipe=True, wait_release=False))
+        self.assertEqual(self.current, self.home)
+        self.held.side_effect = None
+        del self.ctx.run_action
+        self.assertTrue(guard.run_controller_click_guarded(self.ctx, 198, 36, wait_release=False))
+        self.assertEqual(self.current, self.home)
+        self.assertEqual(host.post_inactive.call_count, 3)
+        host.post_swipe.assert_called_once()
+        host.post_click.assert_called_once()
+        host.post_screencap.assert_not_called()
+
+    def test_build81_rebound_tasker_or_changed_window_method_does_not_release(self):
+        guard.record_controller_info(self.info)
+        self.controller.info = dict(self.info, mouse_method=128)
+        self.assertTrue(self.tap())
+        self.controller.info = self.info
+        self.current = self.home
+
+        def rebind(*args):
+            self.ctx.tasker = SimpleNamespace(controller=self.controller, stopping=False)
+            return self.shift_game(*args)
+
+        self.ctx.run_action.side_effect = rebind
+        self.assertTrue(self.tap())
+        self.controller.post_inactive.assert_not_called()
 
     def test_release_even_on_failure_without_repeating_the_input(self):
         def fail(*_):
@@ -111,6 +169,55 @@ class WindowRestoreTest(unittest.TestCase):
         self.assertEqual(self.controller.post_screencap.call_count, 2)
         self.controller.post_inactive.assert_called_once()
         self.ctx.run_action.assert_not_called()
+
+    def test_build79_cursor_left_after_verified_button_up(self):
+        moved = replace(self.home, window=(-700, 677, 1236, 1796), client=(-692, 708, 1920, 1080),
+                        cursor=(508, 1170))
+        away = replace(moved, cursor=(2750, 540))
+        # 800,308 in 720p maps exactly to the observed cursor at button-up.
+        self.placement.side_effect = [self.home, moved, away, away, away, away, away, self.home]
+        self.assertTrue(guard.run_guarded_click(self.ctx, "Tap", 800, 308, wait_release=False))
+        self.controller.post_inactive.assert_called_once()
+        self.ctx.run_action.assert_called_once()
+        self.assertIn("已回到输入前位置", str(self.logs.call_args_list))
+
+    def test_build79_held_then_released_requires_multiple_idle_samples(self):
+        self.shift = replace(self.home, window=(307, -590, 2243, 529), client=(315, -559, 1920, 1080),
+                             cursor=(612, 344))
+        self.held.side_effect = [True, True, False, True, False, False, False, False]
+        self.assertTrue(guard.run_guarded_click(self.ctx, "Tap", 198, 602, wait_release=False))
+        self.controller.post_inactive.assert_called_once()
+        self.assertEqual(self.held.call_count, 8)
+        self.assertEqual(self.current, self.home)
+
+    def test_build79_never_release_on_drag_repress_or_unconfirmed_offset(self):
+        away = replace(self.shift, cursor=(2711, 420))
+        for change in (self.home, replace(away, pid=111), replace(away, client=(3446, 1384, 1920, 1080)),
+                       replace(away, monitor=self.home.monitor), replace(away, window=(3438, 1353, 5374, 2472)), None):
+            with self.subTest(change=change):
+                self.placement.side_effect = [self.home, self.shift, away, away, change]
+                self.assertTrue(self.tap())
+        for invalid in (replace(away, cursor=(3444, 1365)), away):
+            # Never aligned in either observation, despite stable geometry.
+            self.placement.side_effect = [self.home, invalid, invalid]
+            self.assertTrue(self.tap())
+        self.placement.side_effect = [self.home, self.shift] + [replace(away, cursor=(3460, 1366))] * 5
+        self.assertTrue(self.tap())  # title bar after an initially aligned press
+        self.placement.side_effect = [self.home, self.shift] + [away] * 5
+        self.held.side_effect = [False, False, False, True]
+        self.assertTrue(self.tap())  # pressed again between idle confirmation and post_inactive
+        self.controller.post_inactive.assert_not_called()
+
+    def test_build79_deadline_or_stop_never_authorizes_release(self):
+        self.held.return_value = True
+        with patch.object(guard, "sleep_with_stop", return_value=True) as delay:
+            self.assertTrue(self.tap())
+            self.assertLessEqual(sum(call.args[1] for call in delay.call_args_list), 1.21)
+        self.current = self.home
+        with patch.object(guard, "sleep_with_stop", return_value=False) as delay:
+            self.assertTrue(self.tap())
+            delay.assert_called_once()
+        self.controller.post_inactive.assert_not_called()
 
     def test_build42_cross_monitor_release_does_not_prove_original_position(self):
         self.current = replace(self.home, window=(2744, 340, 4680, 1459), client=(2752, 371, 1920, 1080),

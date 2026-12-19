@@ -23,9 +23,12 @@
             "MainlineSettleNextTemplate",
             "MainlineSettleNextOcr",
             "MainlineGenericPopup",
+            "MainlineFormationTooFewStop",
             "MainlineFormationEmpty",
             "MainlineFormationStrict",
-            "MainlineFormationReadyCheck",
+            "MainlineFormationRosterReady",
+            "MainlineLockedFormationSizeStop",
+            "MainlineLockedFormationStartBattle",
             "MainlineStageStartBattle",
             "MainlineTravelArrivedVisitPrompt",
             "MainlineTravelRouteEventAttack",
@@ -40,6 +43,7 @@
             "MainlineAgencyHome",
             "MainlineInCityCheckByTemplate",
             "MainlineInCityCheckByOcr",
+            "MainlineNoNewChapter",
             "MainlineInLobbyCheckByOcr",
             "MainlineInLobbyCheckByTemplate"
         ],
@@ -70,7 +74,7 @@
         "action": "Custom",
         "custom_action": "guarded_click",
         "post_delay": 900,
-        "next": ["MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"],
+        "next": ["MainlineNoNewChapter", "MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"],
         "timeout": 12000,
         "on_error": ["MainlineAdvanceUnknownStop"]
     },
@@ -114,9 +118,9 @@
             "MAX"
         ],
         "roi": [
-            1095,
+            1025,
             655,
-            110,
+            180,
             60
         ],
         "action": "Custom",
@@ -275,8 +279,8 @@
             "strict_match": false
         },
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "MainlineFormationQuickSelect"
         ]
@@ -290,8 +294,8 @@
             "strict_match": true
         },
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
+        "custom_action": "team_formation_open",
+        "post_delay": 0,
         "next": [
             "MainlineFormationQuickSelect"
         ]
@@ -332,12 +336,24 @@
             90
         ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
-        "next": [
-            "MainlineFormationStartBattle",
-            "MainlineAdvanceLoop"
-        ]
+        "custom_action": "team_formation_confirm",
+        "post_delay": 0,
+        "timeout": 10000,
+        "next": ["MainlineFormationTooFewStop", "MainlineFormationStartBattle"],
+        "on_error": ["MainlineFormationUnconfirmedStop"]
+    },
+    "MainlineFormationRosterReady": {
+        "recognition": "And",
+        "all_of": ["MainlineFormationReadyCheck", "MainlineFormationLineupReady"],
+        "action": "DoNothing",
+        "timeout": 10000,
+        "next": ["MainlineFormationTooFewStop", "MainlineFormationStartBattle"],
+        "on_error": ["MainlineFormationUnconfirmedStop"]
+    },
+    "MainlineFormationLineupReady": {
+        "recognition": "Custom",
+        "custom_recognition": "mainline_formation_lineup_ready",
+        "action": "DoNothing"
     },
     "MainlineFormationReadyCheck": {
         "recognition": "OCR",
@@ -351,12 +367,83 @@
             90
         ],
         "action": "DoNothing",
-        "next": [
-            "MainlineFormationStartBattle",
-            "MainlineAdvanceLoop"
-        ]
+        "timeout": 10000,
+        "next": ["MainlineFormationTooFewStop", "MainlineFormationStartBattle"],
+        "on_error": ["MainlineFormationUnconfirmedStop"]
     },
-    "MainlineFormationStartBattle": {
+    "MainlineFormationTooFewStop": {
+        "recognition": "And",
+        "all_of": ["MainlineFormationReadyCheck", "MainlineFormationSizeNotice"],
+        "action": "Custom",
+        "custom_action": "mainline_navigation_failed",
+        "focus": {
+            "Node.Action.Starting": "【主线自动推进】出战人数不足，请保留剧情指定角色并补齐队员后继续。"
+        }
+    },
+    "MainlineFormationSizeNotice": {
+        "recognition": "OCR",
+        "expected": ["出战人数不得低于[1-5]人"],
+        "roi": [360, 314, 560, 90],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "MainlineFormationUnconfirmedStop": {
+        "action": "Custom",
+        "custom_action": "mainline_navigation_failed",
+        "focus": {
+            "Node.Action.Starting": "【主线自动推进】未确认进入战斗，已停止。请检查出战人数、阵容和关卡要求。"
+        }
+    },
+    "MainlineLockedFormationTitle": {
+        "recognition": "OCR",
+        "roi": [460, 10, 360, 60],
+        "expected": ["^\\s*剧情固定阵容\\s*$"],
+        "threshold": 0.85,
+        "action": "DoNothing"
+    },
+    "MainlineLockedFormationSizeStop": {
+        "recognition": "And",
+        "all_of": ["MainlineFormationSizeNotice", "MainlineLockedFormationTitle"],
+        "action": "Custom",
+        "custom_action": "mainline_navigation_failed",
+        "focus": {
+            "Node.Action.Starting": "【主线自动推进】剧情固定阵容未满足出战人数要求，已停止。"
+        }
+    },
+    "MainlineLockedFormationSlots": {
+        "recognition": "Custom",
+        "custom_recognition": "mainline_locked_roster",
+        "action": "DoNothing"
+    },
+    "MainlineLockedFormationStartBattle": {
+        "recognition": "And",
+        "all_of": ["MainlineFormationStartLabel", "MainlineLockedFormationTitle", "MainlineLockedFormationSlots"],
+        "box_index": 0,
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 350,
+        "rate_limit": 400,
+        "timeout": 25000,
+        "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
+            "CombatEquipmentFullStop",
+            "MainlineLockedFormationSizeStop",
+            "MainlineFormationTooFewStop",
+            "MainlineClarityRecovery",
+            "MainlineClarityDisabledStop",
+            "MainlineClarityLowPrompt",
+            "MainlineDifficultyWarnPrompt",
+            "MainlineStorySkip",
+            "MainlineManualStory",
+            "MainlineBattleAuto",
+            "MainlineBattleDefeatStop",
+            "MainlineSettleMission",
+            "MainlineSettleNextTemplate",
+            "MainlineSettleNextOcr"
+        ],
+        "on_error": ["MainlineFormationUnconfirmedStop"]
+    },
+    "MainlineFormationStartLabel": {
         "recognition": "OCR",
         "expected": [
             "START BATTLE",
@@ -368,12 +455,61 @@
             170,
             340
         ],
+        "action": "DoNothing"
+    },
+    "MainlineFormationStartBattle": {
+        "recognition": "Custom",
+        "custom_recognition": "mainline_battle_launch",
         "action": "Custom",
         "custom_action": "guarded_click",
-        "post_delay": 1000,
+        "post_delay": 350,
+        "rate_limit": 400,
+        "timeout": 25000,
         "next": [
-            "MainlineAdvanceLoop"
-        ]
+            "[JumpBack]CommonNetworkPoorGuard",
+            "CombatEquipmentFullStop",
+            "MainlineFormationTooFewStop",
+            "MainlineClarityRecovery",
+            "MainlineClarityDisabledStop",
+            "MainlineClarityLowPrompt",
+            "MainlineDifficultyWarnPrompt",
+            "MainlineStorySkip",
+            "MainlineManualStory",
+            "MainlineBattleAuto",
+            "MainlineBattleDefeatStop",
+            "MainlineSettleMission",
+            "MainlineSettleNextTemplate",
+            "MainlineSettleNextOcr",
+            "MainlineFormationRetry"
+        ],
+        "on_error": ["MainlineFormationUnconfirmedStop"]
+    },
+    "MainlineFormationRetry": {
+        "recognition": "Custom",
+        "custom_recognition": "mainline_battle_launch",
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "pre_delay": 0,
+        "post_delay": 350,
+        "rate_limit": 400,
+        "timeout": 25000,
+        "next": [
+            "[JumpBack]CommonNetworkPoorGuard",
+            "CombatEquipmentFullStop",
+            "MainlineFormationTooFewStop",
+            "MainlineClarityRecovery",
+            "MainlineClarityDisabledStop",
+            "MainlineClarityLowPrompt",
+            "MainlineDifficultyWarnPrompt",
+            "MainlineStorySkip",
+            "MainlineManualStory",
+            "MainlineBattleAuto",
+            "MainlineBattleDefeatStop",
+            "MainlineSettleMission",
+            "MainlineSettleNextTemplate",
+            "MainlineSettleNextOcr"
+        ],
+        "on_error": ["MainlineFormationUnconfirmedStop"]
     },
     "MainlineStageStartBattle": {
         "recognition": "OCR",
@@ -389,10 +525,27 @@
         ],
         "action": "Custom",
         "custom_action": "guarded_click",
-        "post_delay": 1000,
+        "post_delay": 350,
+        "timeout": 25000,
         "next": [
-            "MainlineAdvanceLoop"
-        ]
+            "[JumpBack]CommonNetworkPoorGuard",
+            "CombatEquipmentFullStop",
+            "MainlineClarityRecovery",
+            "MainlineClarityDisabledStop",
+            "MainlineClarityLowPrompt",
+            "MainlineDifficultyWarnPrompt",
+            "MainlineStorySkip",
+            "MainlineManualStory",
+            "MainlineBattleAuto",
+            "MainlineBattleDefeatStop",
+            "MainlineFormationTooFewStop",
+            "MainlineFormationEmpty",
+            "MainlineFormationStrict",
+            "MainlineFormationRosterReady",
+            "MainlineLockedFormationSizeStop",
+            "MainlineLockedFormationStartBattle"
+        ],
+        "on_error": ["MainlineFormationUnconfirmedStop"]
     },
     "MainlineTravelArrivedVisitPrompt": {
         "recognition": "OCR",
@@ -459,12 +612,26 @@
             "经过了一番休整之后",
             "休整之后"
         ],
+        "action": "DoNothing",
+        "post_delay": 0,
+        "next": [
+            "MainlineTravelRouteEventContinueTap",
+            "MainlineAdvanceLoop"
+        ]
+    },
+    "MainlineTravelRouteEventContinueTap": {
+        "recognition": "OCR",
+        "expected": [
+            "经过了一番休整之后",
+            "休整之后"
+        ],
+        "pre_delay": 0,
         "action": "Custom",
         "custom_action": "guarded_click",
         "custom_action_param": {
             "target": [
                 640,
-                660,
+                520,
                 1,
                 1
             ]
@@ -829,6 +996,7 @@
         "custom_action": "guarded_click",
         "post_delay": 900,
         "next": [
+            "MainlineNoNewChapter",
             "MainlineInLobbyCheckByOcr",
             "MainlineInLobbyCheckByTemplate"
         ],
@@ -851,6 +1019,7 @@
         },
         "post_delay": 900,
         "next": [
+            "MainlineNoNewChapter",
             "MainlineInLobbyCheckByOcr",
             "MainlineInLobbyCheckByTemplate"
         ],
@@ -941,15 +1110,9 @@
     "MainlineClarityRecovery": {
         "enabled": false,
         "recognition": "OCR",
-        "expected": [
-            "请选择恢复方式"
-        ],
-        "roi": [
-            280,
-            320,
-            320,
-            90
-        ],
+        "expected": ["请选择恢复方式", "澄明度不足", "是否补充澄明度"],
+        "roi": [255, 295, 740, 133],
+        "threshold": 0.75,
         "action": "Custom",
         "custom_action": "clarity_recovery_action",
         "custom_action_param": {
@@ -994,36 +1157,17 @@
             680,
             240
         ],
-        "action": "DoNothing",
-        "next": [
-            "MainlineClarityLowPromptConfirm"
-        ]
-    },
-    "MainlineClarityLowPromptConfirm": {
-        "recognition": "OCR",
-        "expected": [
-            "前往",
-            "确认",
-            "确定"
-        ],
-        "roi": [
-            520,
-            380,
-            560,
-            220
-        ],
         "action": "Custom",
-        "custom_action": "guarded_click",
-        "post_delay": 700,
-        "next": [
-            "MainlineAdvanceLoop"
-        ]
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【主线自动推进】澄明度不足，未能启用自动补充，请检查体力药设置。"
+        }
     },
     "MainlineClarityStopWithAlert": {
         "recognition": "DirectHit",
         "action": "Custom",
         "focus": {
-            "Node.Action.Failed": "【主线自动推进】澄明度不足且无可用体力药，请补充体力后继续。"
+            "Node.Action.Failed": "【主线自动推进】澄明度恢复未完成，请核对库存、使用额度和恢复结果后再继续。"
         },
         "custom_action": "combat_task_failed"
     },
@@ -1065,6 +1209,31 @@
         "on_error": [
             "MainlineAdvanceLoop"
         ]
+    },
+    "MainlineNoNewChapter": {
+        "recognition": "And",
+        "all_of": [
+            "MainlineInLobbyCheckByTemplate",
+            "MainlineInLobbyCheckByOcr",
+            "MainlineNoNewChapterNotice",
+            "MainlineNoNewChapterTail"
+        ],
+        "action": "DoNothing",
+        "focus": {
+            "Node.Action.Succeeded": "【主线自动推进】当前暂无可推进的主线章节，已停在列车大厅。"
+        }
+    },
+    "MainlineNoNewChapterNotice": {
+        "recognition": "OCR",
+        "expected": ["^\\s*主线尚未完结[，,]支线任务等(?:您探索[。.]?)?\\s*$"],
+        "roi": [950, 100, 310, 90],
+        "action": "DoNothing"
+    },
+    "MainlineNoNewChapterTail": {
+        "recognition": "OCR",
+        "expected": ["^\\s*您探索[。.]?\\s*$"],
+        "roi": [1010, 160, 270, 66],
+        "action": "DoNothing"
     },
     "MainlineInLobbyCheckByOcr": {
         "recognition": "OCR",

@@ -726,7 +726,7 @@ def format_planning_report_html(
       <div class="kpi-card">
         <div class="kpi-label">整顿中心等级与余电</div>
         <div class="kpi-value">LV {prison_report.prison_level}</div>
-        <div class="kpi-sub">可用余电 {prison_report.power_free:,}（已用 {prison_report.power_used:,} / {prison_report.power_max:,}）</div>
+        <div class="kpi-sub">{_e(prison_report.power_label)} {prison_report.power_free:,}（已用 {prison_report.power_used:,} / {prison_report.power_max:,}）</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">铁盟币可用预算</div>

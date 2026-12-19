@@ -15,6 +15,7 @@ from maa_resonance.logic.daily_routine import (
     is_top_back_button_visible,
     is_top_home_button_visible,
 )
+from maa_resonance.logic.numeric_ocr import entry_score
 from maa_resonance.logic.wake_up import (
     WAKEUP_POPUP_SAFE_POINT,
     choose_wake_up_action,
@@ -65,6 +66,25 @@ def _clear_lobby(entries: list[dict[str, Any]]) -> bool:
     )["action"] == "wait"
 
 
+def _same_home_page(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> bool:
+    """Only suppress a fallback on the same text-rich screen, allowing slight OCR jitter."""
+    def marks(entries: list[dict[str, Any]]) -> list[tuple[str, float, float]]:
+        return sorted(
+            (str(row["text"]).strip(), row["center_x"], row["center_y"])
+            for row in entries
+            if (entry_score(row, require_score=True) or 0) >= 0.85
+            and len(str(row.get("text") or "").strip()) >= 2
+            and isinstance(row.get("center_x"), (float, int))
+            and isinstance(row.get("center_y"), (float, int))
+        )
+
+    old, new = marks(before), marks(after)
+    return len({text for text, _, _ in old}) >= 4 and len(old) == len(new) and all(
+        a == b and abs(x - xx) <= 3 and abs(y - yy) <= 3
+        for (a, x, y), (b, xx, yy) in zip(old, new)
+    )
+
+
 def run_wake_up_to_lobby(
     context: Context,
     *,
@@ -92,7 +112,13 @@ def run_wake_up_to_lobby(
     initial_lobby = is_lobby(context, f"{prefix}InitLobby", img)
     if not initial_lobby and _is_adb_controller(context) and auto_launch_adb:
         full_entries = ocr_roi(context, img, f"{prefix}InitFull", [0, 0, 1280, 720], include_score=True)
-        if not is_game_screen_entries(full_entries):
+        in_game = is_game_screen_entries(full_entries)
+        if not in_game and not is_android_launcher(full_entries):
+            # The post-battle selector has no lobby markers. Reuse the
+            # launch checks on this exact frame, without running its action.
+            selector = context.run_recognition("LaunchGameAlreadyRunningBattleSelector", img)
+            in_game = bool(getattr(selector, "hit", False))
+        if not in_game:
             print("[WakeUp] 检测到 ADB 未处于游戏画面，尝试拉起《雷索纳斯》...", flush=True)
             detail = context.run_action("WakeUpAdbStartApp", [0, 0, 1280, 720])
             if not getattr(detail, "success", False):
@@ -105,6 +131,9 @@ def run_wake_up_to_lobby(
     blind_attempts = 0
     nav_streak = 0
     last_action: str | None = None
+    home_page: list[dict[str, Any]] = []
+    home_waits = 0
+    station_attempts = 0
     victory_advanced = False
     for step in range(max(1, int(max_steps))):
         img = safe_screencap(context)
@@ -149,11 +178,7 @@ def run_wake_up_to_lobby(
             print("[WakeUp] 仍在安卓桌面，停止唤醒。", flush=True)
             return False
         has_top_back = is_top_back_button_visible(img)
-        has_top_home = (
-            has_top_back
-            and is_top_home_button_visible(img)
-            and last_action != "nav_home"
-        )
+        home_visible = has_top_back and is_top_home_button_visible(img)
         if is_victory_result(full_entries) and not is_victory_result(full_entries, require_next=True):
             full_entries = full_entries + ocr_roi(
                 context, img, f"{prefix}VictoryNext{step}", [1100, 635, 175, 65], include_score=True,
@@ -166,10 +191,25 @@ def run_wake_up_to_lobby(
             unknown_streak=unknown_streak,
             dismiss_attempt=dismiss_streak,
             has_top_back=has_top_back,
-            has_top_home=has_top_home,
+            has_top_home=home_visible and last_action != "nav_home",
             allow_subpage_back=nav_streak < 3,
         )
         action = decision["action"]
+        # After Home the previous page can remain visible for several captures.
+        # Keep the existing Back fallback for a changed page or a missed tap.
+        if (action == "nav_back" and last_action == "nav_home" and home_waits < 4
+                and home_visible and _same_home_page(home_page, full_entries)):
+            home_waits += 1
+            if not sleep_with_stop(context, 1.05):
+                return False
+            continue
+        if action == "nav_home":
+            home_page, home_waits = full_entries, 0
+        if action == "enter_station":
+            if station_attempts >= 2:
+                print("[WakeUp] 已到站但未能进入站点，停止重复操作。", flush=True)
+                return False
+            station_attempts += 1
         if action == "battle_next":
             if victory_advanced:
                 action = "wait"
@@ -241,7 +281,7 @@ def run_wake_up_to_lobby(
                 if action == "tap_title"
                 else 1.05
                 if action in ("nav_back", "nav_home")
-                else 1.2
+                else 2.5 if action == "enter_station" else 1.2
             )
             if not sleep_with_stop(context, wait_sec):
                 return False

@@ -45,6 +45,18 @@ from maa_resonance.logic.planning import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def production_receipt(name, count="4/4"):
+    label = next(f"{n}号生产车间" for n in (1, 2, 3) if f"{n}号生产车间" in name)
+    title = dict(text=label, score=.999, box=[462, 22, 110, 23])
+    if "ProdAfterChk" in name:
+        return [title, dict(text="全部加速", score=.99, box=[1185, 668, 84, 29])]
+    return [title, dict(text="成品仓库容量", score=.99, box=[801, 21, 101, 22]),
+            dict(text="0/8500", score=.99, box=[940, 22, 58, 20]),
+            dict(text="已选中人数", score=.99, box=[824, 484, 118, 22]),
+            dict(text=count, score=.99, box=[1009, 485, 44, 23]),
+            dict(text="一键取消", score=.99, box=[1156, 485, 76, 19])]
+
+
 @contextmanager
 def _real_maa_agent_env():
     """临时移除测试桩 `maa.*` 模块，确保导入实装 CustomAction 并避免污染后续发现测试。"""
@@ -708,7 +720,7 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
                 taps.append((name, (int(pt[0]), int(pt[1]))))
                 return True
 
-            def fake_ocr(_ctx, _img, node_name: str, _roi):
+            def fake_ocr(_ctx, _img, node_name: str, _roi, *, include_score=False):
                 if "Grid" in node_name:
                     return [{"text": "电力中心 LV3", "box": [760, 410, 120, 24]}]
                 if "Bubble" in node_name:
@@ -815,11 +827,12 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
                 if "WhChk" in node_name:
                     return [{"text": "原料仓库 0/250", "box": [220, 130, 160, 28]}, {"text": "成品仓库 0/250", "box": [640, 130, 160, 28]}]
                 if "WhModalTabs" in node_name or "WhReChk" in node_name:
-                    return [{"text": "铁盟币 10000", "box": [410, 430, 140, 24]}, {"text":"剩余100次", "box":[410,495,100,24]}]
+                    return [{"text": "铁盟币 10000", "score": .99, "box": [410, 430, 140, 24]},
+                            {"text": "剩余100次", "score": .99, "box": [410,495,100,24]}]
                 if "WhPreQty" in node_name:
-                    return [{"text": "2/100"}]
+                    return [{"text": "2/100", "score": .99}]
                 if "WhPostBalance" in node_name:
-                    return [{"text":"铁盟币15000000", "box":[1070,20,150,25]}]
+                    return [{"text":"铁盟币15000000", "score": .99, "box":[1070,20,150,25]}]
                 if "Top" in node_name:
                     return [{"text": "整顿中心 LV7", "box": [370, 20, 120, 28]}]
                 if "Dock" in node_name:
@@ -1548,16 +1561,14 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     if drawer_checks["n"] == 1:
                         return []
                     return [{"text": "一键全选", "box": [1135, 545, 96, 28]}]
-                if "ProdSelRe_1号生产车间" in name:
-                    return [{"text": "一键取消", "box": [1135, 482, 96, 28]}]
+                if "ProdSelRe_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name)
                 if "ProdCards_1号生产车间" in name:
                     return [{"text": "牛仔布", "box": [120, 620, 80, 30]}]
                 if "ReadyPanel_1号生产车间" in name:
                     return [{"text": "确定", "box": [1150, 660, 64, 28]}, {"text": "100/20", "box": [900, 580, 60, 22]}]
                 if "DurChk_8_1号生产车间" in name:
                     return [{"text": "确定", "box": [1150, 660, 64, 28]}, {"text": "100/80", "box": [900, 580, 60, 22]}]
-                if "ProdAfterChk" in name:
-                    return []
                 if "BackTop" in name:
                     return [{"text": "整顿中心 LV7", "box": [370, 20, 120, 28]}]
                 if "BackDock" in name:
@@ -1648,6 +1659,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     ]
                 if "WsInterior" in name:
                     return [{"text": "生产", "box": [1202, 665, 50, 34]}]
+                if "ProdEmpty_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name)
                 if "ProdSel_" in name:
                     return [{"text": "一键取消", "box": [1137, 482, 94, 24]}]
                 if "ProdCards_" in name:
@@ -1665,8 +1678,6 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     return [{"text": "确定", "box": [1150, 660, 64, 28]}, {"text": "100/20", "box": [900, 580, 60, 22]}]
                 if "DurChk_8_2号生产车间" in name:
                     return [{"text": "确定", "box": [1150, 660, 64, 28]}, {"text": "100/80", "box": [900, 580, 60, 22]}]
-                if "ProdAfterChk" in name:
-                    return []
                 if "BackTop" in name:
                     return [{"text": "整顿中心 LV7"}]
                 if "BackDock" in name:
@@ -1686,7 +1697,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             self.assertEqual(state.executed[0].target, "无纺布")
             self.assertEqual(state.executed[1].target, "牛仔布")
 
-            # 子用例 2：车间「请先选择生产人员和配方」时先切换一次全选，仍无人员则输出明确空闲囚犯跳过文案
+            # 子用例 2：车间提示与刚才已核实的选人状态矛盾，不复用旧坐标重新点击。
             snap1 = snap.model_copy(update={"prison": snap.prison.model_copy(update={"production_workshop_count": 1})})
             state_nw = ppa._ExecState(33_000_000, 2_600, 15_130, 30_000_000)
             taps_nw: list[str] = []
@@ -1696,6 +1707,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInterior" in name:
                     return [{"text": "生产", "box": [1202, 665, 50, 34]}]
+                if "ProdEmpty_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name)
                 if "ProdSel_" in name:
                     return [{"text": "一键取消", "box": [1137, 482, 94, 24]}]
                 if "ReSelChk" in name:
@@ -1720,8 +1733,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                 ppa._exec_start_workshop_production(_FakeCtx(), state_nw, snap1, plan, "NoWrk_")
 
             self.assertEqual(len(state_nw.executed), 0)
-            self.assertTrue(any("ToggleCancelAll" in t for t in taps_nw))
-            self.assertTrue(any("ReSelAll" in t for t in taps_nw))
+            self.assertFalse(any("ToggleCancelAll" in t for t in taps_nw))
+            self.assertFalse(any("ReSelAll" in t for t in taps_nw))
             self.assertTrue(any("未核实新增配员" in s.detail for s in state_nw.skipped))
             self.assertFalse(any("暂无空闲可用囚犯" in s.detail for s in state_nw.skipped))
 
@@ -2307,7 +2320,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             class _FakeCtx:
                 pass
 
-            def fake_prod_ocr(_ctx, _img, name, _roi):
+            def fake_prod_ocr(_ctx, _img, name, _roi, *, include_score=False):
                 if "GridCur" in name:
                     return [{"text": "1号生产车间", "box": [849, 223, 101, 23]}]
                 if "WsInterior" in name:
@@ -2315,14 +2328,14 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         {"text": "车间编辑", "box": [1100, 665, 80, 34]},
                         {"text": "生产", "box": [1202, 665, 50, 34]},
                     ]
+                if "ProdEmpty_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name)
                 if "ProdSel_" in name:
                     return [{"text": "一键取消", "box": [1137, 482, 94, 24]}]
                 if "ProdCards_" in name:
                     return [{"text": "牛仔布织造法", "box": [193, 665, 99, 19]}]
                 if "ReadyPanel_" in name or "DurChk_2_" in name:
                     return [{"text": "确定", "box": [1150, 660, 64, 28]}, {"text": "100/20", "box": [900, 580, 60, 22]}]
-                if "ProdAfterChk" in name:
-                    return []
                 if "Top" in name or "BackTop" in name:
                     return [{"text": "整顿中心 LV7"}]
                 if "Dock" in name or "BackDock" in name:
@@ -2488,14 +2501,14 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     ]
                 if "WsLeaderTop" in name:
                     return [{"text": "车间组长"}, {"text": "鼹鼠"}]
+                if "ProdEmpty_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name)
                 if "ProdSel_" in name:
                     return [{"text": "一键取消", "box": [1137, 482, 94, 24]}]
                 if "ProdCards_" in name:
                     return [{"text": "牛仔布织造法", "box": [193, 665, 99, 19]}]
                 if "ReadyPanel_" in name or "DurChk_8_" in name:
                     return [{"text": "确定", "box": [1150, 660, 64, 28]}, {"text": "100/80", "box": [900, 580, 60, 22]}]
-                if "ProdAfterChk" in name:
-                    return []
                 if "BackTop" in name:
                     return [{"text": "整顿中心 LV7"}]
                 if "BackDock" in name:
@@ -2591,6 +2604,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     return [{"text": "囚犯 1/6", "box": [40, 660, 80, 26]}]
                 if "QtGrid" in name:
                     return []
+                if "WsLeaderSaved_" in name:
+                    return [{"text": "车间组长", "score": .99}, {"text": "鼹鼠", "score": .99}]
                 if "WsSetLeaderBtn_1号生产车间_3" in name:
                     return [{"text": "设为组长", "box": [635, 642, 80, 28]}]
                 if "WsSetLeaderBtn_" in name:
@@ -2988,6 +3003,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         return [{"text": "生产", "box": [786, 301, 52, 32]}]
                     if "RawPanelClaimChk_" in name:
                         return [{"text": "可领取", "box": [238, 244, 78, 19]}]
+                    if "RawPanelWhChk_" in name:
+                        return [{"text": "340/400" if claimed_flag else "150/400", "score": .99}]
                     if "RawPanelWhBefore_" in name:
                         return [{"text": "原料仓库容量"}, {"text": "150/400"}]
                     if "RawPanelWhAfter_" in name:
@@ -3050,6 +3067,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         return [{"text": "可领取", "box": [238, 244, 78, 19]}]
                     if "RawPanelClaimAfter_" in name:
                         return [] if claimed_b else [{"text": "可领取", "box": [238, 244, 78, 19]}]
+                    if "RawPanelWhChk_" in name:
+                        return [{"text": "220/400" if claimed_b else "150/400", "score": .99}]
                     if "RawPanelWhBefore_" in name:
                         return [{"text": "150/400"}]
                     if "RawPanelWhAfter_" in name:
@@ -3347,7 +3366,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             taps_zero: list[tuple[str, tuple[int, int]]] = []
             state_zero = ppa._ExecState(70_885_293, 3_000, 4_895, 30_000_000)
 
-            def fake_ocr_wh_zero(_ctx, _img, name, _roi):
+            def fake_ocr_wh_zero(_ctx, _img, name, _roi, *, include_score=False):
                 if "WhExecDock" in name or "BackDock" in name:
                     return [{"text": "仓库", "box": [55, 600, 40, 24]}]
                 if "WhChk" in name:
@@ -3356,9 +3375,10 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         {"text": "成品仓库 0/400", "box": [640, 130, 160, 28]},
                     ]
                 if "WhModalTabs" in name:
-                    return [{"text": "10000", "box": [486, 436, 64, 25]}, {"text": "剩余0次", "box": [463, 497, 71, 25]}]
+                    return [{"text": "10000", "score": .99, "box": [486, 436, 64, 25]},
+                            {"text": "剩余0次", "score": .99, "box": [463, 497, 71, 25]}]
                 if "WhInitQty" in name:
-                    return [{"text": "1/0", "box": [616, 352, 47, 27]}]
+                    return [{"text": "1/0", "score": .99, "box": [616, 352, 47, 27]}]
                 if "BackTop" in name:
                     return [{"text": "整顿中心 LV9"}]
                 return []
@@ -3389,10 +3409,11 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     max_clicked["成品仓库扩容"] = True
                 return True
 
-            def fake_ocr_wh_max(_ctx, _img, name, _roi):
+            def fake_ocr_wh_max(_ctx, _img, name, _roi, *, include_score=False):
                 if "WhPostBalance" in name:
                     coins = 70_385_293 if "原料仓库" in name else 69_885_293
-                    return [{"text": str(coins), "box": [1165, 23, 95, 23]}]
+                    return [{"text": str(coins), "score": .99, "box": [956, 23, 95, 23]},
+                            {"text": "4895+", "score": .99, "box": [1191, 25, 70, 21]}]
                 if "WhExecDock" in name or "BackDock" in name:
                     return [{"text": "仓库", "box": [55, 600, 40, 24]}]
                 if "WhChk" in name or "WhExitWhChk" in name:
@@ -3401,13 +3422,14 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         {"text": "成品仓库 0/400", "box": [640, 130, 160, 28]},
                     ]
                 if "WhModalTabs" in name or "WhReChk" in name:
-                    return [{"text": "10000", "box": [486, 436, 64, 25]}, {"text": "剩余50次", "box": [463, 497, 71, 25]}]
+                    return [{"text": "10000", "score": .99, "box": [486, 436, 64, 25]},
+                            {"text": "剩余50次", "score": .99, "box": [463, 497, 71, 25]}]
                 if "WhInitQty" in name:
-                    return [{"text": "1/50"}]
+                    return [{"text": "1/50", "score": .99}]
                 if "WhPreQty_原料仓库扩容" in name:
-                    return [{"text": "50/50" if max_clicked["原料仓库扩容"] else "1/50"}]
+                    return [{"text": "50/50" if max_clicked["原料仓库扩容"] else "1/50", "score": .99}]
                 if "WhPreQty_成品仓库扩容" in name:
-                    return [{"text": "50/50" if max_clicked["成品仓库扩容"] else "1/50"}]
+                    return [{"text": "50/50" if max_clicked["成品仓库扩容"] else "1/50", "score": .99}]
                 if "BackTop" in name:
                     return [{"text": "整顿中心 LV9"}]
                 return []
@@ -3429,7 +3451,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             taps_over: list[str] = []
             state_over = ppa._ExecState(30_250_000, 3_000, 4_895, 30_000_000, warehouse_batch_cap=10)
 
-            def fake_ocr_wh_over(_ctx, _img, name, _roi):
+            def fake_ocr_wh_over(_ctx, _img, name, _roi, *, include_score=False):
                 if "WhExecDock" in name or "BackDock" in name:
                     return [{"text": "仓库", "box": [55, 600, 40, 24]}]
                 if "WhChk" in name or "WhExitWhChk" in name:
@@ -3438,11 +3460,12 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                         {"text": "成品仓库 0/400", "box": [640, 130, 160, 28]},
                     ]
                 if "WhModalTabs" in name or "WhReChk" in name:
-                    return [{"text": "10000", "box": [486, 436, 64, 25]}, {"text": "剩余100次", "box": [463, 497, 71, 25]}]
+                    return [{"text": "10000", "score": .99, "box": [486, 436, 64, 25]},
+                            {"text": "剩余100次", "score": .99, "box": [463, 497, 71, 25]}]
                 if "WhInitQty" in name:
-                    return [{"text": "1/100"}]
+                    return [{"text": "1/100", "score": .99}]
                 if "WhSlidQty" in name or "WhPreQty" in name:
-                    return [{"text": "50/100"}]
+                    return [{"text": "50/100", "score": .99}]
                 if "BackTop" in name:
                     return [{"text": "整顿中心 LV9"}]
                 return []
@@ -3756,6 +3779,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     ]
                 if "WsLeaderTop" in name:
                     return [{"text": "安全主管"}, {"text": "生产违规事件下降5%"}]
+                if "ProdEmpty_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name)
                 if "ProdSel_" in name:
                     return [{"text": "一键取消", "box": [1137, 482, 94, 24]}]
                 if "ProdCards_" in name:
@@ -3830,6 +3855,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     ]
                 if "QuickSpecBtn" in name:
                     return [{"text": "一键选中", "box": [870, 654, 124, 36]}]
+                if "ProdEmpty_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name)
                 if "ProdSel_" in name:
                     return [{"text": "一键取消", "box": [1137, 482, 94, 24]}]
                 if "ProdCards_" in name:
@@ -4129,6 +4156,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     return [{"text": "车间编辑", "box": [1100, 665, 80, 34]}, {"text": "生产", "box": [1202, 665, 50, 34]}]
                 if "WsLeaderTop" in name:
                     return [{"text": "安全主管"}, {"text": "生产违规事件下降5%"}]
+                if "ProdEmpty_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name)
                 if "ProdSel_" in name:
                     return [{"text": "一键取消", "box": [1137, 482, 94, 24]}]
                 if "ProdCards_" in name:
@@ -4314,7 +4343,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             self.assertIn(("Raw2S_RawPick_raw_sewing_FltAll_SpecAll", PRISONER_PICKER_FILTER_SPEC_ALL_POINT), raw_taps)
             self.assertFalse(any("FltAll_SpecTarget" in n for n in raw_names))
             self.assertIn(("Raw2S_RawPick_raw_sewing_QuickAllTap", RAW_PROD_PICKER_QUICK_BTN_POINT), raw_taps)
-            self.assertTrue(any(e.action_type == "raw_start_production" and "7 名" in e.detail for e in raw_state.executed))
+            self.assertTrue(any(e.action_type == "raw_start_production" and "开工名单共 7 名" in e.detail and "分配" not in e.detail for e in raw_state.executed))
 
             # 3. 生产车间一段式满编：阶段1 筛选「剪裁」直接 1/6 -> 6/6，不重开「全部」二次筛选
             ws_snap = AccountSnapshot(
@@ -4368,6 +4397,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     ]
                 if "QuickSpecBtn" in name:
                     return [{"text": "一键选中", "box": [870, 654, 124, 36]}]
+                if "ProdEmpty_" in name or "ProdAfterChk" in name:
+                    return production_receipt(name, "6/6")
                 if "ProdSel_" in name:
                     return [{"text": "一键取消", "box": [1137, 482, 94, 24]}]
                 if "ProdCards_" in name:
@@ -4489,7 +4520,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
 
             self.assertIn(("LowP_RawSelPrisoner_raw_sewing", ppa.RAW_PROD_SELECT_PRISONER_POINT), low_taps)
             self.assertTrue(
-                any(e.action_type == "raw_start_production" and e.target == "缝纫工具原料车间" and "2 名" in e.detail for e in low_state.executed)
+                any(e.action_type == "raw_start_production" and e.target == "缝纫工具原料车间" and "开工名单共 2 名" in e.detail and "分配" not in e.detail for e in low_state.executed)
             )
 
     def test_warehouse_overflow_confirm_modal_cancels_safely_without_stall(self) -> None:
@@ -4620,7 +4651,7 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             if "RawPanelClaimChk" in name:
                 return [{"text": "可领取", "box": [220, 290, 70, 24]}]
             if "RawPanelWhBefore" in name or "RawPanelWhBack" in name:
-                return [{"text": "原料仓库 240/240"}]
+                return [{"text": "原料仓库 239/240"}]
             if "WhOverflow" in name and raw_flow["modal_open"]:
                 return [
                     {"box": [403, 347, 480, 25], "text": "仓库容量即将达到上限，领取后将丢失部分物品"},

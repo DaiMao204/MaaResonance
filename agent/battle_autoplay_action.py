@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -50,6 +51,7 @@ EXIT_MISS_STREAK_LIMIT = 5
 EXIT_MISS_SECONDS_NORMAL = 2.5
 EXIT_MISS_STREAK_NATIVE_AUTO = 7
 EXIT_MISS_SECONDS_NATIVE_AUTO = 3.5
+EXIT_MISS_SECONDS_CINEMATIC = 15.0
 NATIVE_AUTO_OFF_CONFIRM_FRAMES = 3
 NATIVE_AUTO_OFF_CONFIRM_INTERVAL = 0.25
 BATTLE_OPTION_NODE_SUFFIXES = (
@@ -172,6 +174,20 @@ def _check_fight_status(
     if has_battle_ended_marker(texts) or battle_result(texts):
         return (False, True)
     return (False, False)
+
+
+def _has_visible_controls(texts: list[str], header: list[dict[str, Any]]) -> bool:
+    # A fade can generate stray letters in OCR. Keep the short timeout for
+    # labels, partial battle HUDs and prompts, even when not enough to act on.
+    for text in [*texts, *(entry.get("text", "") for entry in header if isinstance(entry, dict))]:
+        label = "".join(str(text).split()).upper()
+        if re.search(
+            r"[0-9]+[:/][0-9]+|COST|MAX|SKIP|AUTO|START|EXIT|RETRY|CONFIRM|CANCEL|"
+            r"确认|确定|取消|退出|返回|重试|继续|作战|编队|跳过|回顾|自动|选择|战术技|弃牌|暂停|放弃|撤退|通关记录",
+            label,
+        ):
+            return True
+    return False
 
 
 def _is_fight_still_active(context: Context, image: Any, node_name: str) -> bool:
@@ -345,8 +361,14 @@ class BattleAutoplayLoopAction(CustomAction):
                     else EXIT_MISS_SECONDS_NORMAL
                 )
                 if miss_streak >= req_streak and (now - miss_started_at) >= req_seconds:
-                    print("[AutoBattle] 未确认战斗结束或恢复，停止操作。", flush=True)
-                    return False
+                    # Keep observing a HUD-free animation after confirmed combat.
+                    # This shares the original miss clock and never proves victory.
+                    if (
+                        not combat_seen or choice_pending or now - miss_started_at >= EXIT_MISS_SECONDS_CINEMATIC
+                        or _has_visible_controls(evidence, header)
+                    ):
+                        print("[AutoBattle] 未确认战斗结束或恢复，停止操作。", flush=True)
+                        return False
                 native_auto_off_streak = 0
                 if not sleep_with_stop(context, 0.45 if native_auto_active else 0.35):
                     return False

@@ -520,13 +520,16 @@
         "SecurityAutoEnterTerminal": {
             "type": "switch",
             "label": "从列车大厅进入铁安局",
-            "description": "开启后可从列车大厅或作战终端开始。关闭时，先手动打开要刷的铁安局页面。",
+            "description": "开启后可从交易所主菜单、列车大厅或作战终端开始。关闭时，先手动打开要刷的铁安局页面。",
             "default_case": "Yes",
             "cases": [
                 {
                     "name": "Yes",
                     "pipeline_override": {
                         "SecurityAgencyLobbyEnterTerminal": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyExchangeHome": {
                             "enabled": true
                         },
                         "SecurityAgencyTerminalEnter": {
@@ -538,6 +541,9 @@
                     "name": "No",
                     "pipeline_override": {
                         "SecurityAgencyLobbyEnterTerminal": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyExchangeHome": {
                             "enabled": false
                         },
                         "SecurityAgencyTerminalEnter": {

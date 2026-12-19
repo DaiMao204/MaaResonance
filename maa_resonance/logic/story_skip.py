@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from maa_resonance.logic.numeric_ocr import trusted_entry
@@ -82,6 +83,10 @@ def find_story_skip_point(top_entries: list[dict[str, Any]]) -> tuple[int, int] 
             continue
         cx, cy = _entry_center(entry)
         if cy <= STORY_TOP_Y_MAX and cx >= 1000:
+            # Story replay can merge 自动、连播、跳过 into one OCR box.
+            # Its center hits 连播. The actual skip control stays on the right.
+            if cx < 1140 or "连播" in text or "自动" in text:
+                return STORY_DEFAULT_SKIP_POINT
             return cx, cy
     if has_story_hud(top_entries):
         return STORY_DEFAULT_SKIP_POINT
@@ -117,7 +122,80 @@ def find_story_confirm_point(center_entries: list[dict[str, Any]]) -> tuple[int,
     return cx, cy
 
 
-def _choice_rows(image: Any) -> list[tuple[int, int]] | None:
+def _ordinary_dialogue(top_entries: list[dict[str, Any]], center_entries: list[dict[str, Any]]) -> bool:
+    """Require a readable dialogue line and actual skip control before ignoring a rim artifact."""
+    controls = set()
+    for entry in top_entries:
+        x, y = _entry_center(entry)
+        if y > STORY_TOP_Y_MAX or not trusted_entry(entry, min_score=.7):
+            continue
+        for word in STORY_HUD_KEYWORDS:
+            if word in _entry_text(entry) and (word != "跳过" or x >= 1000):
+                controls.add(word)
+    if "跳过" not in controls or len(controls) < 3:
+        return False
+    dialogue = False
+    for entry in center_entries:
+        x, y = _entry_center(entry)
+        text = _entry_text(entry)
+        # Even a single weak reply or ellipsis can belong to a sliding option.
+        if 220 <= y <= 520 and CHOICE_X1 <= x <= CHOICE_X2 and text:
+            return False
+        if 575 <= y <= 610 and trusted_entry(entry, min_score=.7) and re.search(r"[\u4e00-\u9fff]", text):
+            dialogue = True
+    return dialogue
+
+
+def _dialogue_advance_visible(image: Any, entries: Sequence[dict[str, Any]]) -> bool:
+    """Distinguish bright costume edges from reply bars during spoken dialogue."""
+    if np is None or getattr(image, "shape", ()) != (720, 1280, 3):
+        return False
+    if not any(250 <= _entry_center(e)[0] <= 490 and 546 <= _entry_center(e)[1] <= 574
+               and trusted_entry(e, min_score=.8) and re.search(r"[\u4e00-\u9fff]", _entry_text(e))
+               for e in entries):
+        return False
+    # The animated advance arrow moves a few pixels sideways. A partial
+    # option border anywhere in the list still vetoes the skip.
+    arrow = image[645:685, 1060:1110].min(axis=2) > 210
+    ys, xs = np.nonzero(arrow)
+    if not (80 <= len(xs) <= 155 and 12 <= int(xs.max()-xs.min()) <= 20
+            and 14 <= int(ys.max()-ys.min()) <= 22 and abs(float(ys.mean()) - 20) <= 3):
+        return False
+    white = image[CHOICE_Y1:CHOICE_Y2, CHOICE_X1:CHOICE_X2].min(axis=2) >= 195
+    return bool(white.mean(axis=1).max() < .2)
+
+
+def _confirmed_choice_gap(
+    points: list[tuple[int, int]], fragments: list[tuple[int, int]], entries: Sequence[dict[str, Any]],
+) -> bool:
+    """An extra rim can be scenery only if it fits between regular, legible rows."""
+    if len(points) < 2:
+        return False
+    centers = [y for _, y in points]
+    pitches = [b - a for a, b in zip(centers, centers[1:])]
+    if not all(85 <= pitch <= 96 for pitch in pitches):
+        return False
+    # A full row is 65–66px high at 720p. Even a clipped neighbouring row
+    # can start half a row above its expected center.
+    for top, bottom in fragments:
+        if not any(max(abs(y - top), abs(y - bottom)) < min(pitches) - 34 for y in centers):
+            return False
+    matched = set()
+    for entry in entries:
+        x, y = _entry_center(entry)
+        if not (CHOICE_X1 <= x <= CHOICE_X2 and 220 <= y <= 520 and _entry_text(entry)):
+            continue
+        row = min(centers, key=lambda cy: abs(y - cy))
+        if abs(y - row) > 24:
+            return False
+        if abs(x - CHOICE_CENTER_X) <= 130 and trusted_entry(entry, min_score=.7):
+            matched.add(row)
+    return len(matched) == len(points)
+
+
+def _choice_rows(
+    image: Any, *, ordinary_dialogue: bool = False, entries: Sequence[dict[str, Any]] = (),
+) -> list[tuple[int, int]] | None:
     """None means a possible partial list. Never reindex the remaining rows."""
     if np is None or image is None:
         return []
@@ -142,13 +220,11 @@ def _choice_rows(image: Any) -> list[tuple[int, int]] | None:
     rows = np.flatnonzero(rims.any(axis=0))
     if not rows.size:
         return []
-    points = []
-    for band in np.split(rows, np.flatnonzero(np.diff(rows) > 4) + 1):
-        start, end = int(band[0]), int(band[-1]) + 1
+
+    def measure(start: int, end: int):
         height = end - start
-        if height < 8:
-            continue
-        x = starts[int(rims[:, start:end].sum(axis=1).argmax())]
+        coverage = rims[:, start:end].sum(axis=1)
+        x = starts[int(coverage.argmax())]
         middle = slice(start + height // 4, end - height // 4)
         dark = hi[middle, x:x + width] < 135
         bubble = dark[:, 15:52].mean() > 0.18
@@ -156,11 +232,55 @@ def _choice_rows(image: Any) -> list[tuple[int, int]] | None:
         text = dark[:, 54:-45].sum() >= 16
         borders = white[start:end, x:x + width].mean(axis=1) >= 0.72
         framed = borders[:10].sum() >= 4 and borders[-10:].sum() >= 4
+        return bubble, arrow, text, framed, coverage.max()
+
+    points = []
+    fragments = []
+    strong_rows = True
+    for band in np.split(rows, np.flatnonzero(np.diff(rows) > 4) + 1):
+        start, end = int(band[0]), int(band[-1]) + 1
+        height = end - start
+        if height < 8:
+            continue
+        bubble, arrow, text, framed, coverage = measure(start, end)
+        if not framed and height >= CHOICE_MIN_HEIGHT:
+            # A white costume can extend both thin rims well past one edge.
+            # Locate the two full-width borders independently of that offset.
+            # Keep the interior intact: long lines can break the white run.
+            wide = np.flatnonzero(white[start:end, pad:pad + width].mean(axis=1) >= .72)
+            if wide.size:
+                first, last = start + int(wide[0]), start + int(wide[-1]) + 1
+                span = last - first
+                # A real bar spans 65–66 pixels on both 720p clients. Only
+                # correct one connected end, never split a merged list or
+                # rescue a partial bar from the middle of a bright panel.
+                if 60 <= span <= 72 and min(first - start, end - last) <= 3:
+                    icon, pointer, ink, frame, coverage = measure(first, last)
+                    if icon and pointer and ink and frame and coverage >= .85 * span:
+                        points.append((CHOICE_CENTER_X, CHOICE_Y1 + (first + last) // 2))
+                        continue
+                    if icon or pointer or (frame and ink):
+                        return None
         if not (bubble or arrow or (framed and text)):
             continue
         if not (CHOICE_MIN_HEIGHT <= height <= CHOICE_MAX_HEIGHT and framed and bubble and text):
+            # Scenery can mimic both thin rims and the left dark bubble.
+            # Defer only short, unframed fragments until the entire list is known.
+            if (bubble and not arrow and not framed
+                    and (height < CHOICE_MIN_HEIGHT // 2 or (height < 30 and coverage < height / 2))
+                    and white[start:end, pad:pad + width].mean(axis=1).max() < .5):
+                fragments.append((CHOICE_Y1 + start, CHOICE_Y1 + end))
+                continue
             return None
+        strong_rows = strong_rows and arrow and 60 <= height <= 72 and coverage >= .85 * height
         points.append((CHOICE_CENTER_X, CHOICE_Y1 + (start + end) // 2))
+    if fragments:
+        if not points:
+            if not (ordinary_dialogue and len(fragments) == 1
+                    and white[:, pad:pad + width].mean(axis=1).max() < .5):
+                return None
+        elif not strong_rows or not _confirmed_choice_gap(points, fragments, entries):
+            return None
     return points
 
 
@@ -214,7 +334,8 @@ def plan_story_skip_step(
            for e in center_entries):
         return {"action": "stop", "reason": "unverified_dialog"}
 
-    choices = _choice_rows(image)
+    ordinary = _ordinary_dialogue(top_entries, center_entries)
+    choices = _choice_rows(image, ordinary_dialogue=ordinary, entries=center_entries)
     if not has_story_hud(top_entries):
         # A missed top bar must not count towards the exit streak while the
         # dialogue is still visible. Never select an option on visual evidence alone.
@@ -225,6 +346,10 @@ def plan_story_skip_step(
             "reason": "not_in_story",
         }
 
+    if choices is None and ordinary and _dialogue_advance_visible(image, center_entries):
+        skip = find_story_skip_point(top_entries)
+        if skip is not None:
+            return {"action": "click", "reason": "dialogue_skip", "point": skip}
     if choices is None or _missing_choice_row(center_entries, choices):
         return {"action": "wait", "reason": "partial_choices"}
     if choices:

@@ -199,6 +199,18 @@ class TradeRecoveryGuardsTest(unittest.TestCase):
         self.recovery_ok = trade.ManualTwoCityBusinessRecoverStrengthOnceAction().run(ctx, None)
         return [c.args for c in ctx.tasker.controller.post_click.call_args_list]
 
+    def test_cargo_threshold_message_distinguishes_partial_and_full_loads(self):
+        for capacity, used, label in ((1170, 1166, "剩余 4 格"), (1096, 1096, "载量已满"),
+                                      (1170, 1164, ""), (1096, 970, "")):
+            cargo = {"used": used, "capacity": capacity}
+            self.assertEqual(trade._manual_two_city_cargo_load_full(cargo), bool(label))
+            message = trade._manual_two_city_cargo_full_message(cargo)
+            if not label:
+                self.assertEqual(message, "")
+            self.assertIn(label, message)
+            if used < capacity:
+                self.assertNotIn("载量已满", message)
+
     def test_fatigue_picker_or_incomplete_quote_cannot_authorize_payment(self):
         for text, button in (("请选择恢复疲劳值方式", False), ("请选择恢复疲劳值方式", True),
                              ("消耗桦石恢复疲劳", True), ("消耗50桦石恢复150点疲劳", False),
@@ -235,6 +247,82 @@ class TradeRecoveryGuardsTest(unittest.TestCase):
         self.assertEqual(self.state["strength_recovery"]["used"], {"桦石": 1})
         self.assertEqual(self.state["strength_recovery"]["huashi_total_cost"], 50)
         self.assertEqual(self.state["strength_recovery_last_status"]["remaining"], 165)
+
+    def test_huashi_live_refill_sheet_needs_reliable_quote_and_one_bottom_button(self):
+        # PC and MuMu can return the tick separately or joined to 补充.
+        quote = "消耗60桦石，消除150点疲劳值，今日还能"
+        sheet = [("取消", 349, 584), ("当前疲劳值", 496, 417), ("852", 495, 389),
+                 ("桦石", 533, 241), (quote, 699, 276), ("消除8次", 547, 295),
+                 ("请选择补充次数", 639, 155), ("补充后疲劳值", 783, 417),
+                 ("702", 782, 390), ("持有数量：7090", 818, 241)]
+        button = ("补充", 982, 582)
+        for buttons, weak, accepted in (
+            ([("√", 927, 586), button], [], True),
+            ([("√ 补充", 959, 585)], [], True),
+            ([button], ["补充"], False), ([button], [quote], False),
+            ([button, ("确定", 961, 510)], [], False),
+            ([("补充", 983, 418)], [], False), ([("可补充", 982, 582)], [], False),
+            ([button, ("消耗90桦石", 690, 290)], ["消耗90桦石"], False),
+        ):
+            with self.subTest(buttons=buttons, weak=weak):
+                self.prepare_recovery(strength_recovery_last_status={"current": 853, "total": 920, "remaining": 67})
+
+                def rows(roi, clicks):
+                    if clicks >= 2:
+                        return [("702/920", 1010, 32)]
+                    if clicks == 1:
+                        return sheet + buttons
+                    if roi == trade.FATIGUE_HUASHI_ROI:
+                        return [("桦石", 900, 613)]
+                    return [("每日限购8/8", 900, 410)]
+
+                clicks = self.run_recovery(controller(rows, weak=weak))
+                self.assertEqual(clicks, [(900, 613)] + ([buttons[-1][1:]] if accepted else []))
+                self.assertEqual(self.debit.call_count, int(accepted))
+                if accepted:
+                    self.assertEqual(self.state["strength_recovery"]["huashi_total_cost"], 60)
+                    self.assertEqual(self.state["strength_recovery_last_status"]["remaining"], 218)
+
+    def test_huashi_exhausted_uses_only_visible_cancel_button(self):
+        for prompt in ("购买次数不足", "今日还能消除0次"):
+            for cancel, expected in (([("取消", 349, 584)], [(349, 584)]), ([], [])):
+                def rows(roi, clicks):
+                    if clicks:
+                        return [(prompt, 653, 260), ("补充", 980, 582)] + cancel
+                    if roi == trade.FATIGUE_HUASHI_ROI:
+                        return [("桦石", 900, 613)]
+                    return [("每日限购8/8", 900, 410)]
+
+                self.prepare_recovery()
+                ctx = controller(rows)
+                result = trade._manual_two_city_try_huashi_recovery(ctx, self.state, phase="buy")
+                self.assertFalse(result["used"])
+                clicks = [call.args for call in ctx.tasker.controller.post_click.call_args_list]
+                self.assertEqual(clicks, [(900, 613)] + expected)
+                self.debit.assert_not_called()
+
+    def test_medicine_preview_rebases_one_natural_tick_only_with_consistent_receipt(self):
+        def rows(roi, clicks):
+            if roi == trade.FATIGUE_MEDICINE_POPUP_ROI:
+                if not clicks:
+                    return [("提神棒棒糖", 638, 315)]
+                return [("当前疲劳值", 496, 416), ("补充后疲劳值", 782, 417),
+                        ("持有数量3", 815, 242), ("补充", 1000, 585), ("1", 650, 479),
+                        (str(before), 496, 388), (str(projected), 782, 391)]
+            if roi in trade.FATIGUE_MEDICINE_COUNT_ROIS["提神棒棒糖"]:
+                return [("3", 710, 267)]
+            return [(after, 1010, 32)] if clicks >= 2 else []
+
+        for before, projected, after, count, paid in (
+            (904, 844, "844/920", 2, True), (904, 844, "845/920", 2, False),
+            (904, 844, "844/930", 2, False), (904, 844, "843/920", 2, False),
+            (904, 845, "845/920", 1, False), (903, 843, "843/920", 1, False),
+            (906, 846, "846/920", 1, False),
+        ):
+            with self.subTest(before=before, projected=projected, after=after):
+                self.prepare_recovery(lollipop_use_limit=1, strength_recovery_required=60)
+                self.assertEqual(len(self.run_recovery(controller(rows))), count)
+                self.assertEqual(self.debit.call_count, int(paid))
 
     def test_huashi_quote_button_and_post_status_are_verified_individually(self):
         quote = "本次消耗50桦石，消除150点疲劳值"

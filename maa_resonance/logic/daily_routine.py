@@ -8,6 +8,7 @@ import numpy as np
 
 from maa_resonance.logic.consumption_ocr import trusted_entry
 from maa_resonance.logic.numeric_ocr import normalize_ratio
+from maa_resonance.logic.page_evidence import landmarks
 
 # ---------------------------------------------------------------------------
 # 1280x720 ROIs and reference tap coordinates (verified on real screenshots)
@@ -202,44 +203,46 @@ def _slice_720(image: Any, x1: int, y1: int, x2: int, y2: int) -> np.ndarray | N
 def is_lobby_entries(
     bottom_right_entries: list[dict[str, Any]],
     right_mid_entries: list[dict[str, Any]] | None = None,
+    *,
+    min_landmarks: int = 1,
 ) -> bool:
-    """Return True when lobby bottom-right / right-mid OCR markers are present."""
-    bottom_texts = [_clean(e.get("text")).upper() for e in bottom_right_entries if isinstance(e, dict)]
-    if any(
-        kw in txt
-        for txt in bottom_texts
-        for kw in ("整备列车", "客运管理", "STARTENGINE", "STARTENSINE", "启程")
-    ):
-        return True
-    if right_mid_entries:
-        mid_texts = [_clean(e.get("text")).upper() for e in right_mid_entries if isinstance(e, dict)]
-        if any(kw in txt for txt in mid_texts for kw in ("作战终端", "C.R.B.S.E", "访问城市", "访问地区")):
-            return True
-    return False
+    """One label is a hint. Navigation requires two independent controls."""
+    bottom = landmarks(bottom_right_entries, LOBBY_BOTTOM_RIGHT_ROI, (
+        ("整备列车",), ("客运管理",), ("STARTENGINE", "STARTENSINE", "启程"),
+    ))
+    mid = landmarks(right_mid_entries or (), LOBBY_RIGHT_MID_ROI, (
+        ("作战终端", "C.R.B.S.E"), ("访问城市", "访问地区"),
+    ))
+    return len(bottom) + len(mid) >= min_landmarks
 
 
 def is_drawer_entries(drawer_entries: list[dict[str, Any]]) -> bool:
-    """Return True when the left profile/navigation drawer is open."""
-    texts = [_clean(e.get("text")) for e in drawer_entries if isinstance(e, dict)]
-    if any("查看更多信息" in t or "列车长形象" in t for t in texts):
-        return True
-    grid_hits = sum(
-        1
-        for kw in ("委托", "营运总览", "运营总览", "导航手册", "环游手册")
-        if any(kw in t for t in texts)
-    )
-    return grid_hits >= 2
+    """Overlapping recognition regions can return the same tile twice."""
+    ident = landmarks(drawer_entries, DRAWER_IDENT_ROI, (("查看更多信息",), ("列车长形象",)))
+    grid = landmarks(drawer_entries, DRAWER_GRID_ROI, (
+        ("委托",), ("营运总览", "运营总览"), ("导航手册",), ("环游手册",), ("商城",), ("活动",),
+    ))
+    return len(ident) + len(grid) >= 2 and bool(ident or grid.intersection({0, 1, 2, 3}))
 
 
 def find_drawer_entry_point(
     drawer_entries: list[dict[str, Any]],
     targets: tuple[str, ...],
 ) -> tuple[int, int] | None:
-    """Find the click point for a labeled tile inside the open drawer."""
-    exact_point = _find_entry_center(drawer_entries, targets, exact=True)
-    if exact_point is not None:
-        return exact_point
-    return _find_entry_center(drawer_entries, targets, exact=False)
+    """Only one visible grid tile may own the target. Two OCR crops can overlap."""
+    points = []
+    x, y, w, h = DRAWER_GRID_ROI
+    for entry in drawer_entries:
+        if not isinstance(entry, dict) or _clean(entry.get("text")) not in targets:
+            continue
+        if not trusted_entry(entry, min_score=0.75):
+            continue
+        pt = _entry_center(entry)
+        if pt and x <= pt[0] < x + w and y <= pt[1] < y + h:
+            points.append(pt)
+    if not points or any(abs(px - points[0][0]) > 12 or abs(py - points[0][1]) > 12 for px, py in points):
+        return None
+    return points[0]
 
 
 def find_lobby_revenue_pill_point(entries: list[dict[str, Any]]) -> tuple[int, int] | None:
@@ -714,6 +717,20 @@ def find_battle_pass_single_claim_point(card_entries: list[dict[str, Any]]) -> t
 # ---------------------------------------------------------------------------
 # Pure numpy/pixel classifiers (BGR image input)
 # ---------------------------------------------------------------------------
+
+def is_dimmed_lobby(image: Any) -> bool:
+    """Check for a transition mask only after recognizing the lobby landmarks."""
+    # The background changes by city and time of day. A mask dims both the
+    # white top icons and the train controls while their text stays readable.
+    for bounds in ((775, 15, 1265, 80), (918, 638, 1113, 712)):
+        patch = _slice_720(image, *bounds)
+        if patch is None or patch.ndim != 3 or patch.shape[2] < 3:
+            return False
+        white = patch[:, :, :3].min(axis=2)
+        if np.mean(white >= 210) >= 0.005 or np.mean(white >= 110) < 0.015:
+            return False
+    return True
+
 
 def is_top_home_button_visible(image: Any) -> bool:
     """Return True when the white/light-gray top-left train Home button at (198, 36) is visible."""
@@ -1246,21 +1263,12 @@ def parse_drawer_uid(entries: list[dict[str, Any]]) -> str:
     return next(iter(candidates)) if len(candidates) == 1 else ""
 
 
-def is_mall_top_bar_entries(entries: list[dict[str, Any]]) -> bool:
-    """Return True when the Mall top navigation bar tabs are visible."""
-    markers = (
-        "星选推荐",
-        "桦石专柜",
-        "特惠礼包",
-        "惠礼包",
-        "无垠补给",
-        "限定服装",
-        "外观车间",
-        "总部商店",
-        "赴命商店",
-    )
-    texts = [_clean(e.get("text")) for e in entries if isinstance(e, dict)]
-    return any(m in t for t in texts for m in markers)
+def is_mall_top_bar_entries(entries: list[dict[str, Any]], *, min_landmarks: int = 1) -> bool:
+    """Count independent tabs, keeping clipped aliases in the same group."""
+    return len(landmarks(entries, MALL_TOP_BAR_ROI, (
+        ("星选推荐",), ("桦石专柜",), ("惠礼包",), ("无垠补给",), ("限定服装",),
+        ("外观车间",), ("总部商店",), ("赴命商店",),
+    ))) >= min_landmarks
 
 
 def find_mall_tab_entry(

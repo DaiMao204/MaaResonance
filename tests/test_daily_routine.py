@@ -787,7 +787,7 @@ class DailyRoutineLogicTest(unittest.TestCase):
                 cap["i"] += 1
                 return frames[idx]
 
-            def fake_ocr(_ctx, image, name: str, _roi):
+            def fake_ocr(_ctx, image, name: str, _roi, *, include_score=False):
                 if np.array_equal(image, lobby_img):
                     if "LobbyBot" in name:
                         return [{"text": "整备列车"}, {"text": "客运管理"}, {"text": "启程"}]

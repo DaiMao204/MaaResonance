@@ -193,6 +193,12 @@
                         "EventStageFarmClarityRecovery": {
                             "enabled": true
                         },
+                        "EventStageFarmLowClarityPrompt": {
+                            "enabled": false
+                        },
+                        "EventStageFarmClarityDisabledFinish": {
+                            "enabled": false
+                        },
                         "EventStageFarmOptUseMedicine": {
                             "attach": {
                                 "use_medicine": true

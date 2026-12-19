@@ -1,9 +1,8 @@
 """Pure logic, pixel/OCR parsers, and per-UID scheduling for AutoShop (自动商店采购)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -12,8 +11,8 @@ from typing import Any
 
 import numpy as np
 
-from maa_resonance.logic.consumption_ocr import trusted_entry
-from maa_resonance.logic.numeric_ocr import parse_fraction
+from maa_resonance.logic.consumption_ocr import entry_score, trusted_entry
+from maa_resonance.logic.numeric_ocr import normalize_ratio, parse_compact_amount, parse_fraction, read_fraction
 
 # ---------------------------------------------------------------------------
 # Default conservative user configuration
@@ -45,7 +44,11 @@ EXCHANGE_SCROLL_DOWN_SWIPE: tuple[int, int, int, int] = (900, 560, 900, 320)
 
 SHOP_POPUP_ROI: tuple[int, int, int, int] = (280, 160, 740, 430)
 # Keep the slider and +/- buttons out of the single-line read.
-CHAMBER_QUANTITY_ROI: tuple[int, int, int, int] = (600, 353, 80, 21)
+SHOP_QUANTITY_ROI = (598, 354, 84, 22)
+SHOP_SHORT_QUANTITY_ROI = (609, 354, 62, 22)
+SHOP_WIDE_QUANTITY_ROI = (560, 350, 160, 30)
+SHOP_QUANTITY_PROBE_ROI = (565, 330, 150, 69)
+SHOP_QUANTITY_GRAY_ROI = (540, 318, 200, 92)
 SHOP_POPUP_CANCEL_FALLBACK: tuple[int, int] = (349, 534)
 SHOP_POPUP_CONFIRM_FALLBACK: tuple[int, int] = (983, 534)
 SHOP_POPUP_MIN_FALLBACK: tuple[int, int] = (386, 377)
@@ -62,6 +65,7 @@ _DIGIT_CONFUSIONS = str.maketrans({
 })
 
 PERIOD_KEYS: tuple[str, ...] = ("daily", "weekly", "monthly")
+_PRICE_FRAGMENT = re.compile(r"[\d.,，．/／kKmMwWｋＫｍＭｗＷ万亿]+")
 
 
 @dataclass(frozen=True)
@@ -287,6 +291,77 @@ def compute_rule_remaining_quota(
     return cap
 
 
+class ShopOffers:
+    """Resolve shelf and popup names to the same configured offer for one shop.
+
+    A rule without a period covers each refresh period independently. Apply
+    overlapping caps before the first click, even if an uncapped checkbox was
+    listed before the extra input. Only HQ distinguishes currencies.
+    """
+
+    def __init__(self, rules: list[ShopBuyRule], *, hq: bool = False):
+        self._offers: dict[tuple[str, str, str | None], ShopBuyRule] = {}
+        for rule in rules:
+            currency = (rule.currency or "gold") if hq else None
+            for period in PERIOD_KEYS:
+                if rule.period is not None and rule.period != period:
+                    continue
+                key = (rule.item_name, period, currency)
+                previous = self._offers.get(key)
+                if previous and previous.max_buy is not None and (
+                    rule.max_buy is None or rule.max_buy >= previous.max_buy
+                ):
+                    continue
+                self._offers[key] = replace(rule, period=period, currency=currency)
+
+    def resolve(self, name: str, period: str, currency: str | None = None) -> ShopBuyRule | None:
+        exact = self._offers.get((name, period, currency))
+        if exact is not None:
+            return exact
+        # A clipped name may be shared by two distinct configured products.
+        matches = [offer for (product, cycle, payment), offer in self._offers.items()
+                   if cycle == period and payment == currency and shop_item_name_matches(name, product)]
+        return matches[0] if len(matches) == 1 else None
+
+    def matches_fuming_marquee(
+        self, offer: ShopBuyRule, anchor: dict[str, Any], row: dict[str, Any], first: Any, frame: Any,
+    ) -> bool:
+        """Track a label already identified by resolve(). Never discover an offer by suffix."""
+        name = offer.item_name
+        if (row["period"] != offer.period or not row.get("marquee_label")
+                or not anchor.get("marquee_label") or abs(row["cy"] - anchor["cy"]) > 64):
+            return False
+        # Only these glyph remnants have been observed sliding past the left
+        # clipping boundary. They are not aliases in rules, dialogs or receipts.
+        remnants = {"特殊武装改造特许": "朱卡", "一般武装改造凭证": "股投设"}
+        if name not in remnants or not anchor["name"].endswith(name[1:]):
+            return False
+        core = name[2:]
+        if any(other != name and period == offer.period and other.endswith(core)
+               for other, period, _ in self._offers):
+            return False
+        # Keep the six-character item core and output count intact. The
+        # beginning of the next cycle can reappear to the right of ×1.
+        label = re.fullmatch(r"([\u4e00-\u9fff]*)[×xX]([1-9][0-9]{0,3})([\u4e00-\u9fff]{0,2})",
+                             row["marquee_label"])
+        if (not label or not label[1].endswith(core) or int(label[2]) != anchor["output_per_exchange"]
+                or not name.startswith(label[3])):
+            return False
+        prefix = label[1][:-len(core)]
+        if prefix and (len(prefix) != 1 or prefix not in remnants[name] + name[1]):
+            return False
+        return _same_fuming_marquee(first, anchor["cy"], frame, row["cy"])
+
+    def hq_purchases(self, receipts: dict[tuple[str, str, str], int]) -> dict[ShopBuyRule, int]:
+        """Also recognize older receipts written with the original shelf OCR."""
+        amounts: dict[ShopBuyRule, int] = {}
+        for (name, period, currency), quantity in receipts.items():
+            offer = self.resolve(name, period, currency)
+            if offer is not None:
+                amounts[offer] = amounts.get(offer, 0) + quantity
+        return amounts
+
+
 _PERIOD_LABELS: dict[str, str] = {
     "daily": "日",
     "weekly": "周",
@@ -388,7 +463,17 @@ def resolve_shop_buy_rules(
                 continue
             seen.add(dedup_key)
             merged.append(rule)
-        return merged
+        # A duplicate or pinned input may change order but cannot erase a
+        # stricter quantity cap for the exact same product, cycle and payment.
+        caps: dict[tuple[str, str | None, str | None], int] = {}
+        for rule in extra_rules:
+            if rule.max_buy is not None:
+                key = (rule.item_name, rule.period, rule.currency)
+                caps[key] = min(rule.max_buy, caps.get(key, rule.max_buy))
+        return [
+            replace(rule, max_buy=caps.get((rule.item_name, rule.period, rule.currency), rule.max_buy))
+            for rule in merged
+        ]
 
     return parse_shop_buy_rules(default_items, default_currency=default_currency)
 
@@ -410,26 +495,9 @@ def parse_compact_number(text: Any, *, balance_floor: bool = False) -> int | Non
     raw = str(text if text is not None else "").strip()
     if not re.search(r"\d", raw):
         return None
-    cleaned = raw.translate(_DIGIT_CONFUSIONS).replace("，", ",")
-    # Require the complete field, including any grouped thousands and units.
-    # A partial match on "5，000" or "5 000" would authorize a price of 5.
-    m = re.fullmatch(r"(\d{1,3}(?:,\d{3})+|\d{1,3}(?:\s+\d{3})+|\d+)(?:(\.\d+)?\s*([kKmMwW万]))?", cleaned)
-    if not m:
-        return None
-    number, fraction, unit = m.groups("")
-    digits = re.sub(r"[,\s]", "", number)
-    if len(digits) + len(fraction) > 20:
-        return None
-    scale = {"": 1, "k": 1000, "m": 1000000, "w": 10000, "万": 10000}[unit.lower()]
-    value = Decimal(digits + fraction) * scale
-    if value != value.to_integral_value():
-        return None
-    if balance_floor and unit:
-        # The shelf rounds 12,251 to 12.3k. For spending, allow for half a
-        # displayed unit, without changing receipt text, costs or user limits.
-        decimals = max(0, len(fraction) - 1)
-        return max(0, int(value) - scale // (2 * 10**decimals))
-    return int(value)
+    # Never turn a ratio separator into a digit when reading a price.
+    return parse_compact_amount(raw.replace("O", "0").replace("o", "0"),
+                                balance_floor=balance_floor, allow_yi=False)
 
 
 def parse_exchange_cost_pair(text: Any) -> tuple[int, int] | None:
@@ -445,7 +513,7 @@ def parse_exchange_cost_pairs(text: Any) -> list[tuple[int, int]]:
 
 def _exchange_cost_fields(text: Any) -> list[tuple[int, int, str]]:
     """Preserve the balance label. 95.3k is not an exact count of 95,300."""
-    raw = re.sub(r"\s*/\s*", "/", str(text or "").strip())
+    raw = re.sub(r"\s*[/／]\s*", "/", str(text or "").strip())
     # In a merged multi-currency box, whitespace is the pair boundary. If
     # there are extra fragments, the split is ambiguous: reject the whole row.
     fields = raw.split() if raw.count("/") > 1 else [raw]
@@ -462,7 +530,7 @@ def _exchange_cost_fields(text: Any) -> list[tuple[int, int, str]]:
 
 def parse_hq_limit_badge(text: Any) -> tuple[str, int, int] | None:
     """Parse HQ limit badge like '每日限购5/5', '每周限购0/3' (including OCR typo '每固'), '每月限购4/4'."""
-    cleaned = _clean(text).translate(_DIGIT_CONFUSIONS)
+    cleaned = normalize_ratio(_clean(text)).translate(_DIGIT_CONFUSIONS)
     m = re.search(r"每([日周固月])限购(.+)$", cleaned)
     if not m:
         return None
@@ -527,7 +595,8 @@ def classify_hq_currency_patch(
 
 def classify_fuming_medal_slot(bgr_image: Any, cost_box: tuple[int, int, int, int] | None) -> str:
     """Classify the Fuming medal icon directly above a cost text box ('purple_medal' | 'gold_medal' | 'unknown')."""
-    if cost_box is None or not isinstance(bgr_image, np.ndarray):
+    if (cost_box is None or not isinstance(bgr_image, np.ndarray)
+            or bgr_image.ndim != 3 or bgr_image.shape[2] < 3):
         return "unknown"
     cx, cy, _cw, _ch = cost_box
     ribbon = _slice_720(bgr_image, cx + 5, max(0, cy - 78), cx + 60, max(1, cy - 50))
@@ -572,7 +641,7 @@ def parse_hq_balances(entries: list[dict[str, Any]]) -> dict[str, int | None]:
         center = _entry_center(entry)
         if center is None:
             continue
-        val = parse_compact_number(raw) if trusted_entry(entry) else None
+        val = parse_compact_number(raw, balance_floor=True) if trusted_entry(entry) else None
         balances["ticket" if center[0] < 985 else "gold"].append(val)
     return {key: values[0] if len(values) == 1 else None for key, values in balances.items()}
 
@@ -645,9 +714,7 @@ def parse_hq_shop_cards(
             if _cjk_count(item_name) < 2:
                 continue
             name_cy = group["cy"]
-            period: str | None = None
-            remaining: int | None = None
-            limit_total: int | None = None
+            limits: set[tuple[str, int, int]] = set()
             sold_out = False
             unit_cost: int | None = None
             price_box: tuple[int, int, int, int] | None = None
@@ -655,7 +722,7 @@ def parse_hq_shop_cards(
             for box, (cx, cy), cleaned in col_entries:
                 badge = parse_hq_limit_badge(cleaned)
                 if badge is not None and -42 <= (cy - name_cy) <= -8:
-                    period, remaining, limit_total = badge
+                    limits.add(badge)
                     continue
                 if ("已售" in cleaned or "SOLDOUT" in cleaned.upper()) and -25 <= (cy - name_cy) <= 55:
                     sold_out = True
@@ -673,6 +740,9 @@ def parse_hq_shop_cards(
                         unit_cost = parsed_cost
                         price_box = box
 
+            if len(limits) > 1:
+                continue
+            period, remaining, limit_total = next(iter(limits), (None, None, None))
             if remaining is not None and remaining <= 0:
                 sold_out = True
 
@@ -712,6 +782,201 @@ def parse_hq_shop_cards(
     return parsed_items
 
 
+def _is_exchange_limit_clock(image: Any, box: tuple[int, int, int, int]) -> bool:
+    """The pink time badge can be read as a tiny digit beside the limit."""
+    x, y, w, h = box
+    if not (1124 <= x + w / 2 <= 1135 and 0 < w <= 12 and 0 < h <= 12):
+        return False
+    cy = y + h // 2
+    patch = _slice_720(image, 1119, cy - 10, 1140, cy + 11)
+    if patch is None or patch.ndim != 3 or patch.shape[2] < 3:
+        return False
+    b, g, r = patch[:, :, :3].astype(np.int16).transpose(2, 0, 1)
+    return bool(((b > 150) & (r > 180) & (g < 180) & (r > g + 50) & (b > g + 30)).mean() > .18)
+
+
+def _same_fuming_marquee(first: Any, first_y: int, frame: Any, row_y: int) -> bool:
+    """Match the same fixed icon and a leftward translation of the actual lettering."""
+    def sample(image: Any, y: int) -> np.ndarray | None:
+        if (not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] < 3
+                or image.shape[0] < 360 or image.shape[1] < 640 or not 239 <= y <= 670):
+            return None
+        ys = np.ceil(np.arange(y - 88, y + 17) * image.shape[0] / 720).astype(int)
+        xs = np.ceil(np.arange(638, 788) * image.shape[1] / 1280).astype(int)
+        return image[ys[:, None], xs, :3].astype(np.int16)
+
+    base, current = sample(first, first_y), sample(frame, row_y)
+    if base is None or current is None:
+        return False
+    icon = base[6:67, 26:134]
+    letters = base[76:101].min(axis=2) > 135
+    if icon.std() < 20 or not 350 <= letters.sum() <= 1300:
+        return False
+    # Compensate for small OCR-box jitter, using the same vertical offset
+    # for both regions. A static or missing text strip proves no scrolling.
+    error, dy = min((np.abs(icon - current[6+j:67+j, 26:134]).mean(), j) for j in range(-4, 5))
+    if error > 10:
+        return False
+    moved = current[76+dy:101+dy].min(axis=2) > 135
+    if (not 350 <= moved.sum() <= 1300
+            or 2 * (letters & moved).sum() >= .72 * (letters.sum() + moved.sum())):
+        return False
+    for dx in range(3, 33):
+        left, right = letters[:, dx:], moved[:, :-dx]
+        if 2 * (left & right).sum() >= .82 * (left.sum() + right.sum()):
+            return True
+    return False
+
+
+def _fuming_clock_outline(image: Any, box: tuple[int, int, int, int]) -> bool:
+    """A wider OCR box needs both the pink dial and its white circular rim."""
+    x, y, w, h = box
+    if not (1126 <= x + w / 2 <= 1132 and 0 < w <= 16 and 0 < h <= 16):
+        return False
+    cy = y + h // 2
+    patch = _slice_720(image, 1116, cy - 14, 1144, cy + 14)
+    if patch is None or patch.ndim != 3 or patch.shape[2] < 3 or min(patch.shape[:2]) < 14:
+        return False
+    b, g, r = patch[:, :, :3].astype(np.int16).transpose(2, 0, 1)
+    pink = (b > 150) & (r > 180) & (g < 180) & (r > g + 50) & (b > g + 30)
+    if not .14 <= pink.mean() <= .24:
+        return False
+    ys, xs = np.nonzero(pink)
+    cy, cx = (ys.min() + ys.max()) / 2, (xs.min() + xs.max()) / 2
+    iy, ix = np.indices(pink.shape)
+    distance = ((iy - cy) * 28 / len(pink)) ** 2 + ((ix - cx) * 28 / pink.shape[1]) ** 2
+    white = (r > 178) & (g > 178) & (b > 178)
+    rim = white[(distance >= 64) & (distance < 100)]
+    needle = white[distance < 36]
+    return bool(rim.size and rim.mean() > .52 and needle.size and .22 <= needle.mean() <= .68)
+
+
+def _split_fuming_button(
+    image: Any, name_y: int, entries: list[tuple[tuple[int, int, int, int], tuple[int, int], str]],
+) -> tuple[int, int] | None:
+    """Check a split EXCHANGE label against a complete orange button in this same frame."""
+    # PC reads EXCHAN + NGE, MuMu EXCHAN + NGI. A fragment only locates the
+    # text. Verify both arrows and the actual lettering, not the guessed suffix.
+    fragments = [cy for _, (cx, cy), text in entries
+                 if 1140 <= cx <= 1180 and 46 <= name_y - cy <= 57
+                 and (_clean(text).upper() in ("EXCH", "EXCHA", "EXCHAN", "EXCHANG")
+                      or (_clean(text).upper() == "EX" and cx <= 1152
+                          and any(_clean(t).upper() == "HANGE" and 1190 <= x <= 1202 and abs(y - cy) <= 3
+                                  for _, (x, y), t in entries)))]
+    if len(fragments) != 1:
+        return None
+
+    return _verified_fuming_button(image, fragments[0], entries)
+
+
+def _verified_fuming_button(
+    image: Any, center_y: int, entries: list[tuple[tuple[int, int, int, int], tuple[int, int], str]],
+) -> tuple[int, int] | None:
+    """Measure an orange button and match a separate complete button on this frame."""
+    column = _slice_720(image, 1128, 0, 1228, 720)
+    if column is None or column.ndim != 3 or column.shape[2] < 3:
+        return None
+    # At 1.5x scale independently rounded top and bottom can make the
+    # exact same button 110 or 112 pixels tall. Fix the crop height.
+    radius = round(37 * len(column) / 720)
+    if radius < 12:
+        return None
+
+    def bands(ink: np.ndarray) -> list[np.ndarray]:
+        return np.split(ink, [len(ink) * 30 // 74, len(ink) * 44 // 74])
+
+    def orange_button(y: int) -> tuple[int, np.ndarray] | None:
+        if not 182 <= y <= 665:
+            return None
+        center = round(y * len(column) / 720)
+        patch = column[center-radius:center+radius]
+        b, g, r = patch[:, :, :3].astype(np.int16).transpose(2, 0, 1)
+        ink = (r > 182) & (g > 105) & (b < 85) & (r > g + 32)
+        h, w = ink.shape
+        ys, xs = np.nonzero(ink)
+        if (not len(ys) or not .78 * h <= ys[-1] - ys[0] + 1 <= .86 * h
+                or not .89 * w <= xs.max() - xs.min() + 1 <= .95 * w):
+            return None
+        shift = round((ys[0] + ys[-1] + 1 - h) / 2)
+        if abs(shift) > .06 * h:
+            return None
+        # Neither a matching arrow nor a matching text strip alone suffices.
+        ink = np.roll(ink, -shift, axis=0)
+        if any(not .14 <= band.mean() <= .56 for band in bands(ink)):
+            return None
+        return y + round(74 * shift / h), ink
+
+    target = orange_button(center_y)
+    if target:
+        for _, (cx, cy), text in entries:
+            if _clean(text).upper() != "EXCHANGE" or not 1170 <= cx <= 1184 or abs(cy - target[0]) < 110:
+                continue
+            reference = orange_button(cy)
+            if reference:
+                # Rounding at the two row centers may differ by a single
+                # pixel. Align the whole button, never the three bands separately.
+                for delta in (0, -1, 1):
+                    aligned = np.roll(reference[1], delta, axis=0)
+                    if all(2 * (a & b).sum() >= .82 * (a.sum() + b.sum())
+                           for a, b in zip(bands(target[1]), bands(aligned))):
+                        return 1178, target[0]
+    return None
+
+
+def tracked_fuming_button(
+    previous: dict[str, Any], previous_view: tuple[Any, list[dict[str, Any]]],
+    row: dict[str, Any], frame: Any, entries: list[dict[str, Any]],
+) -> tuple[int, int] | None:
+    """A suffix can track one complete EXCHANGE, never identify a button on its own."""
+    if (previous.get("split_button") or not previous["button_visible"] or row["button_visible"]
+            or not row.get("marquee_label") or row["marquee_label"] != previous.get("marquee_label")
+            or abs(row["cy"] - previous["cy"]) > 4 or not row.get("remaining")
+            or len(row["costs"]) != 1 or row["costs"] != previous["costs"]):
+        return None
+
+    def locate(image: Any, boxes: list[dict[str, Any]], y: int, suffix: bool) -> tuple[int, int] | None:
+        refs, hits = [], []
+        left = False
+        for entry in boxes:
+            if not isinstance(entry, dict):
+                continue
+            box, pt = _entry_box(entry), _entry_center(entry)
+            if not box or not pt:
+                continue
+            x, cy = pt
+            text = _clean(entry.get("text")).upper()
+            strong = entry.get("score") is not None and trusted_entry(entry, min_score=.90)
+            if text == "EXCHANGE" and strong:
+                refs.append((box, pt, text))
+            if 1120 <= x <= 1230 and 40 <= y - cy <= 65:
+                # A separate weak prefix on the left (EYC in the capture)
+                # is not evidence. Any conflict at the right-hand label vetoes it.
+                if (suffix and not left and box[0] >= 1130 and box[0] + box[2] <= 1168
+                        and re.fullmatch(r"[A-Z]{1,4}", text) and trusted_entry(entry, min_score=0)
+                        and not trusted_entry(entry, min_score=.7)):
+                    left = True
+                    continue
+                if not strong or not 46 <= y - cy <= 57:
+                    return None
+                if suffix:
+                    if text != "HANGE" or not 1190 <= x <= 1202 or not 36 <= box[2] <= 56:
+                        return None
+                elif text != "EXCHANGE" or not 1170 <= x <= 1184:
+                    return None
+                hits.append(cy)
+        return _verified_fuming_button(image, hits[0], refs) if len(hits) == 1 else None
+
+    # The item box shifted four pixels on MuMu, but the button artwork
+    # shifted only three. Retain the original three-pixel movement limit.
+    current = locate(frame, entries, row["cy"], True)
+    if current:
+        prior = locate(*previous_view, previous["cy"], False)
+        if (prior and abs(prior[1] - current[1]) <= 3
+                and all(abs(a - b) <= 5 for a, b in zip(previous["exchange_point"], current))):
+            return current
+    return None
+
+
 def parse_exchange_shop_rows(
     entries: list[dict[str, Any]],
     bgr_image: Any = None,
@@ -721,7 +986,9 @@ def parse_exchange_shop_rows(
     """Parse vertical EXCHANGE STATION rows (Fuming Shop / Chamber Mileage)."""
     norm_entries: list[tuple[tuple[int, int, int, int], tuple[int, int], str]] = []
     uncertain_cost_rows: list[int] = []
-    possible_badge_dots: list[tuple[int, int]] = []
+    possible_clock_marks: list[tuple[int, int]] = []
+    wide_clocks: list[int] = []
+    marquee_labels: list[tuple[int, str]] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -732,27 +999,44 @@ def parse_exchange_shop_rows(
         raw = str(entry.get("text") or "").strip()
         if not raw:
             continue
+        if classify_medal and 620 <= center[0] <= 810 and _cjk_count(raw) >= 2:
+            strong = entry.get("score") is not None and trusted_entry(entry, min_score=.8)
+            marquee_labels.append((center[1], _clean(raw) if strong else ""))
         in_price_column = 805 <= center[0] <= 1115
         # A clipped suffix may sit just outside the normal price column.
-        if (not in_price_column and 755 <= center[0] <= 1165
-                and re.fullmatch(r"[\d/.,，kKmMwW万]+", _clean(raw))):
-            # The pink clock before a mileage limit can produce a rejected
-            # ".". Defer only this tiny mark until the row geometry is known.
-            if (not classify_medal and raw == "." and box[0] > 1115
-                    and 0 < box[2] <= 12 and 0 < box[3] <= 12
-                    and trusted_entry(entry, min_score=0) and not trusted_entry(entry)):
-                possible_badge_dots.append((box[0] + box[2], center[1]))
+        if not in_price_column and 755 <= center[0] <= 1165 and _PRICE_FRAGMENT.fullmatch(_clean(raw)):
+            # Defer possible clock artifacts until the badge, price and
+            # exchange button have been located on this same row.
+            # A chamber clock can also read as a single weak digit. Unlike a
+            # dot, require the pink icon in this frame as well as row checks.
+            if classify_medal:
+                # The same pink icon was read as 2 and 5 on different
+                # passes. Verify its pixels and the same-row badge below.
+                clock_mark = len(raw) == 1 and raw.isdecimal() and _is_exchange_limit_clock(bgr_image, box)
+                if (not clock_mark and len(raw) == 1 and raw.isdecimal() and max(box[2:]) > 12
+                        and trusted_entry(entry, min_score=0) and not trusted_entry(entry)
+                        and _fuming_clock_outline(bgr_image, box)):
+                    clock_mark = True
+                    wide_clocks.append(center[1])
+            else:
+                clock_mark = (
+                    box[0] > 1115 and 0 < box[2] <= 12 and 0 < box[3] <= 12
+                    and trusted_entry(entry, min_score=0) and not trusted_entry(entry)
+                    and (raw == "." or (len(raw) == 1 and raw.isdigit() and _is_exchange_limit_clock(bgr_image, box)))
+                )
+            if clock_mark:
+                possible_clock_marks.append((box[0] + box[2], center[1]))
             else:
                 uncertain_cost_rows.append(center[1])
             continue
         if not trusted_entry(entry):
-            if in_price_column and re.search(r"[\d/.,，kKmMwW万]", raw):
+            if in_price_column and _PRICE_FRAGMENT.search(raw):
                 uncertain_cost_rows.append(center[1])
             continue
         norm_entries.append((box, center, raw))
 
     # Item names live in x in [620..810] and contain CJK (excluding '已兑换完').
-    anchors: list[tuple[int, str]] = []
+    anchors: list[tuple[int, str, int]] = []
     for _box, (cx, cy), raw in norm_entries:
         if not (620 <= cx <= 810 and 190 <= cy <= 690):
             continue
@@ -760,20 +1044,21 @@ def parse_exchange_shop_rows(
         if "已兑换完" in cleaned or "已售" in cleaned:
             continue
         if re.search(r"[\u4e00-\u9fff]", cleaned):
-            anchors.append((cy, normalize_shop_item_name(cleaned)))
+            units = re.search(r"[×xX]([0-9]{1,4})$", cleaned)
+            anchors.append((cy, normalize_shop_item_name(cleaned), int(units[1]) if units else 1))
 
     anchors.sort(key=lambda item: item[0])
     # Deduplicate close anchors on the same row.
-    dedup_anchors: list[tuple[int, str]] = []
-    for cy, name in anchors:
+    dedup_anchors: list[tuple[int, str, int]] = []
+    for cy, name, units in anchors:
         if _cjk_count(name) < 2:
             continue
         if dedup_anchors and abs(cy - dedup_anchors[-1][0]) <= 24:
             continue
-        dedup_anchors.append((cy, name))
+        dedup_anchors.append((cy, name, units))
 
     rows: list[dict[str, Any]] = []
-    for name_cy, item_name in dedup_anchors:
+    for name_cy, item_name, units in dedup_anchors:
         period = "unlimited"
         remaining: int | None = None
         sold_out = False
@@ -807,7 +1092,7 @@ def parse_exchange_shop_rows(
             if 805 <= cx <= 1115 and -24 <= (cy - name_cy) <= 26:
                 # Preserve spaces separating two currencies in a single OCR box.
                 pairs = _exchange_cost_fields(raw)
-                if not pairs and (re.search(r"[\d/]", raw) or re.fullmatch(r"[.,，kKmMwW万]+", cleaned)):
+                if not pairs and (re.search(r"[\d/／]", raw) or _PRICE_FRAGMENT.fullmatch(cleaned)):
                     incomplete_cost = True
                 for idx_p, pair in enumerate(pairs):
                     sub_box = (box[0] + idx_p * 88, box[1], max(60, box[2] // max(1, len(pairs))), box[3])
@@ -820,19 +1105,34 @@ def parse_exchange_shop_rows(
             continue
         if name_cy > 670 and (remaining != 0 or period not in PERIOD_KEYS):
             continue
+        split_button = False
+        if (classify_medal and not exchange_btn_pt and period in PERIOD_KEYS and remaining
+                and not sold_out and not incomplete_cost and cost_entries):
+            exchange_btn_pt = _split_fuming_button(bgr_image, name_cy, norm_entries)
+            split_button = exchange_btn_pt is not None
         cost_entries.sort(key=lambda item: item[0])
-        dots = [(x, y) for x, y in possible_badge_dots if -24 <= y - name_cy <= 26]
-        if dots:
+        marks = [(x, y) for x, y in possible_clock_marks if -24 <= y - name_cy <= 26]
+        pending_button_quote = None
+        if marks:
             # A single mileage cost occupies the first of three 88px slots.
             # Never drop a possible suffix near that slot or use a fallback tap.
-            if len(dots) != 1 or len(badge_points) != 1 or exchange_btn_pt is None or len(cost_entries) != 1:
+            if (len(marks) != 1 or len(badge_points) != 1 or len(cost_entries) > 1
+                    or (not cost_entries and not classify_medal)):
                 incomplete_cost = True
             else:
-                dot_right, dot_y = dots[0]
+                mark_right, mark_y = marks[0]
                 badge_left, badge_y = badge_points[0]
-                cost_x, _, cost_width, _ = cost_entries[0][1]
-                if (cost_x + cost_width > 930 or not 0 <= badge_left - dot_right <= 16
-                        or abs(badge_y - dot_y) > 10):
+                if not 0 <= badge_left - mark_right <= 16 or abs(badge_y - mark_y) > 10:
+                    incomplete_cost = True
+                if cost_entries:
+                    cost_x, _, cost_width, _ = cost_entries[0][1]
+                    if cost_x + cost_width > 930:
+                        incomplete_cost = True
+                if exchange_btn_pt is None and not classify_medal:
+                    # A moving shelf can show "NG" instead of EXCHANGE. Keep
+                    # this amount only as a constraint on later complete reads.
+                    if not incomplete_cost:
+                        pending_button_quote = cost_entries[0][2]
                     incomplete_cost = True
         costs: list[dict[str, Any]] = []
         balance_texts: dict[str, str | None] = {}
@@ -851,18 +1151,46 @@ def parse_exchange_shop_rows(
                     if adjacent_medal != "unknown" and adjacent_medal != costs[0]["medal"]:
                         incomplete_cost = True
 
+        button_visible = exchange_btn_pt is not None
         if exchange_btn_pt is None:
             exchange_btn_pt = (1177, max(150, name_cy - 48))
 
+        # Keep readable parts as constraints only. A fresh, complete quote
+        # must repeat before selection. Never recover a split price or an
+        # ambiguous multi-currency offer by discarding one of its fields.
+        labels = [label for y, label in marquee_labels if abs(y - name_cy) <= 24]
+        if len({label for label in labels if label}) > 1:
+            # Deduplicating OCR anchors cannot settle conflicting names.
+            incomplete_cost = True
+        pending_fuming_quote = None
+        if classify_medal and not incomplete_cost and remaining and not sold_out:
+            if not costs:
+                medal = classify_fuming_medal_slot(bgr_image, (816, name_cy - 10, 78, 20))
+                adjacent = classify_fuming_medal_slot(bgr_image, (904, name_cy - 10, 78, 20))
+                if adjacent == "unknown":
+                    pending_fuming_quote = (medal if medal != "unknown" else None, None, None, None)
+            elif len(costs) == 1 and (costs[0]["medal"] == "unknown" or (marks and not button_visible)):
+                medal = costs[0]["medal"]
+                pending_fuming_quote = (medal if medal != "unknown" else None, costs[0]["unit_cost"],
+                                        costs[0]["balance"], balance_texts[medal])
+        if pending_fuming_quote or (marks and not button_visible):
+            incomplete_cost = True
         rows.append(
             {
                 "name": item_name,
+                "output_per_exchange": units,
                 "period": period,
                 "remaining": remaining,
                 "sold_out": sold_out,
                 "costs": [] if incomplete_cost else costs,
                 "balance_texts": {} if incomplete_cost else balance_texts,
-                "require_chamber_quote": bool(dots),
+                "require_chamber_quote": bool(marks) and not classify_medal,
+                "pending_button_quote": pending_button_quote,
+                "pending_fuming_quote": pending_fuming_quote,
+                "wide_clock": any(abs(name_cy - y) <= 24 for y in wide_clocks),
+                "marquee_label": labels[0] if len(labels) == 1 else None,
+                "button_visible": button_visible,
+                "split_button": split_button,
                 "exchange_point": exchange_btn_pt,
                 "cy": name_cy,
             }
@@ -881,21 +1209,155 @@ def exchange_balance_after(item: dict[str, Any], rows: list[dict[str, Any]], cur
         labels.add(label)
         names.add(row["name"])
     # A sold-out item can vanish. Require two other items to agree then.
-    if len(labels) == 1 and (item["name"] in names or len(names) >= 2):
+    if len(labels) == 1 and (item["name"] in names or item.get("shelf_name") in names or len(names) >= 2):
         return next(iter(labels))
     return None
 
 
-def parse_chamber_minimum(entries: list[dict[str, Any]]) -> int | None:
-    """Read an explicit 1/N after selecting 最少. Never reconstruct a missing slash."""
-    if len(entries) != 1 or not trusted_entry(entries[0]) or float(entries[0].get("score", 0)) < 0.8:
+def exact_exchange_debit(before: str | None, after: str | None) -> int | None:
+    """Shortened labels can remain unchanged or move by more than the bill."""
+    amounts = []
+    for label in (before, after):
+        if not isinstance(label, str) or not re.fullmatch(r"[\d,，\s]+", label):
+            return None
+        amount = parse_compact_amount(label)
+        if amount is None:
+            return None
+        amounts.append(amount)
+    return amounts[0] - amounts[1]
+
+
+def read_shop_quantity(entries: list[dict[str, Any]], *, local: bool = False) -> tuple[int, int] | None:
+    """Read the slider value, never deriving the separator from a cost or shelf count."""
+    if len(entries) > 1 and any(_entry_box(e) is None for e in entries):
         return None
-    pair = parse_fraction(entries[0].get("text"), max_digits=3)
+    result = read_fraction(entries, min_score=.8, max_digits=4, allow_split=True, require_score=local)
+    if result.value and 1 <= result.value[0] <= result.value[1]:
+        return result.value
+    return None
+
+
+def shop_quantity_left_digit(entry: dict[str, Any]) -> bool:
+    """A crop may isolate just the numerator. Keep it only as a veto."""
+    box = _entry_box(entry)
+    if not box or entry_score(entry, require_score=True) is None:
+        return False
+    x, y, w, h = box
+    return bool(617 <= x < x + w <= 635 and 354 <= y < y + h <= 376
+                and w >= 5 and h >= 7 and re.fullmatch("[1-9]", _clean(entry.get("text"))))
+
+
+def shop_quantity_clipped_digits(image: Any, entries: list[dict[str, Any]]) -> bool:
+    """Detect only rejected boxes over the middle of separate slider digits."""
+    if (len(entries) not in (1, 2) or not isinstance(image, np.ndarray)
+            or image.dtype != np.uint8 or image.shape != (720, 1280, 3)):
+        return False
+    slash_rows = np.flatnonzero((image[353:376, 635:645].min(axis=2) >= 140).any(axis=1)) + 353
+    sides = set()
+    for entry in entries:
+        box = _entry_box(entry)
+        score = entry_score(entry, require_score=True)
+        if not box or score is None or score >= .25 or not re.fullmatch("[0-9]", _clean(entry.get("text"))):
+            return False
+        x, y, w, h = box
+        side = 615 if x < 635 else 645
+        if (side in sides or not side <= x < x + w <= side + 20 or not 357 <= y < y + h <= 373
+                or not 6 <= w <= 16 or not 5 <= h <= 11):
+            return False
+        sides.add(side)
+        # Verify real strokes beyond both ends of this box. A complete digit,
+        # two competing reads on the same side, or a broken glyph must veto.
+        ink = image[353:376, side:side+20].min(axis=2) >= 140
+        ys = np.flatnonzero(ink.any(axis=1)) + 353
+        covered = ink[y-353:y+h-353, x-side:x+w-side].sum()
+        if not (14 <= len(ys) <= 16 and np.array_equal(ys, slash_rows) and np.all(np.diff(ys) == 1)
+                and ys[0] < y and ys[-1] >= y + h and h * 4 <= len(ys) * 3
+                and .4 * ink.sum() <= covered <= .9 * ink.sum()):
+            return False
+    # Always retain a lone numerator for the existing numeric veto.
+    return 645 in sides
+
+
+def shop_quantity_fragment(entries: list[dict[str, Any]]) -> int | None:
+    """Identify a faint separator followed by a clear denominator, never a quantity."""
+    if len(entries) != 2:
+        return None
+    marks = []
+    for entry in entries:
+        box = _entry_box(entry)
+        score = entry_score(entry, require_score=True)
+        if not box or score is None:
+            return None
+        x, y, w, h = box
+        if not (620 <= x < x + w <= 665 and 352 <= y < y + h <= 377
+                and 5 <= w <= 21 and 5 <= h <= 21 and 359 <= y + h / 2 <= 370):
+            return None
+        marks.append((x, x + w, x + w / 2, score, _clean(entry.get("text"))))
+    (_, end, cx, score, mark), (x2, _, cx2, score2, mark2) = sorted(marks)
+    if (end <= x2 + 1 and 635 <= cx <= 644 and 648 <= cx2 <= 657
+            and score < .35 and score2 >= .9 and mark == "/" and re.fullmatch("[1-9]", mark2)):
+        return int(mark2)
+    return None
+
+
+def shop_quantity_probe(image: Any, *, mode: str = "binary") -> tuple[np.ndarray, bool] | None:
+    """Verify a visible single-digit fraction before enlarging its original pixels."""
+    if not isinstance(image, np.ndarray) or image.dtype != np.uint8 or image.shape != (720, 1280, 3):
+        return None
+    # PC and MuMu have a one-pixel offset. Inspect the entire quantity line
+    # so a clipped or extra digit cannot turn a larger quantity into a smaller one.
+    gray = image[353:376, 560:720].min(axis=2)
+    ink = gray >= 140
+    spans = np.flatnonzero(np.diff(np.r_[False, ink.any(axis=0), False]))
+    if len(spans) != 6:
+        return None
+    left, left_end, middle, middle_end, right, right_end = spans
+    if not (60 <= left < left_end <= 73 and 75 <= middle < middle_end <= 85
+            and 87 <= right < right_end <= 101 and min(left_end - left, right_end - right) >= 5):
+        return None
+    # Require one unbroken narrow stroke sloping down to the left, not "1",
+    # a bar or stray slider pixels. All three glyphs must share a baseline.
+    slash = ink[:, middle:middle_end]
+    rows = np.flatnonzero(slash.any(axis=1))
+    if not 14 <= len(rows) <= 16 or rows[-1] - rows[0] + 1 != len(rows):
+        return None
+    widths = slash[rows].sum(axis=1)
+    centers = slash[rows] @ np.arange(slash.shape[1]) / widths
+    if (widths.max() > 4 or not 4 <= centers[0] - centers[-1] <= 7
+            or np.max(np.abs(centers - np.linspace(centers[0], centers[-1], len(rows)))) > 1):
+        return None
+    lhs, rhs = ink[:, 55:74], ink[:, 85:104]
+    for glyph in (lhs, rhs):
+        ys = np.flatnonzero(glyph.any(axis=1))
+        if abs(ys[0] - rows[0]) > 1 or abs(ys[-1] - rows[-1]) > 1 or np.any(np.diff(ys) > 1):
+            return None
+    # Equal digits on either side (e.g. 7/7) should also look alike.
+    overlap = max((lhs & np.roll(rhs, shift, axis=1)).sum() for shift in range(1, 6))
+    alike = 2 * overlap >= .85 * (lhs.sum() + rhs.sum())
+    x, y, w, h = SHOP_QUANTITY_GRAY_ROI if mode == "gray" else SHOP_QUANTITY_PROBE_ROI
+    probe = np.zeros_like(image)
+    if mode == "gray":
+        pixels = gray
+    elif mode == "threshold":
+        pixels = (gray >= 130) * 255
+    elif mode == "contrast":
+        pixels = np.clip((gray.astype(np.int16) - 70) * 2, 0, 255).astype(np.uint8)
+    else:
+        pixels = ink * 255
+    scale = h // 23
+    probe[y:y+h, x:x+w] = pixels[:, 55:105, None].repeat(scale, axis=0).repeat(scale, axis=1)
+    return probe, bool(alike)
+
+
+def parse_chamber_minimum(entries: list[dict[str, Any]]) -> int | None:
+    pair = read_shop_quantity(entries, local=True)
     return pair[1] if pair and pair[0] == 1 else None
 
 
-def _chamber_quote(entries: list[dict[str, Any]], item_name: str) -> tuple[int, int] | None:
-    """Cross-check the mileage shown under the input icon and the named output count."""
+def _exchange_quote(
+    entries: list[dict[str, Any]], item_name: str,
+) -> tuple[tuple[int, ...], int] | None:
+    """Read the costs left of the exchange arrow and the named output on the same frame."""
     prices = []
     counts = []
     for entry in entries:
@@ -904,18 +1366,54 @@ def _chamber_quote(entries: list[dict[str, Any]], item_name: str) -> tuple[int, 
             continue
         cx, cy = center
         text = _clean(entry.get("text"))
-        if 430 <= cx <= 545 and 275 <= cy <= 315:
-            if not trusted_entry(entry) or not re.fullmatch(r"[1-9][0-9]{0,7}", text):
+        if "桦石" in text or "充值" in text:
+            return None
+        if (285 <= cx <= 580 and 275 <= cy <= 315
+                and (re.search(r"[\d.,，/]", text) or _PRICE_FRAGMENT.fullmatch(text))):
+            if not trusted_entry(entry, min_score=.8) or not re.fullmatch(r"[1-9][0-9]{0,7}", text):
                 return None
-            prices.append(int(text))
+            prices.append((cx, int(text)))
         if 320 <= cx <= 960 and 410 <= cy <= 475 and "兑换" in text:
-            match = re.fullmatch(r"确认消耗以上素材兑换(.+?)[×xX]([1-9][0-9]{0,3})吗[?？]?", text)
-            if not trusted_entry(entry) or not match or normalize_shop_item_name(match[1]) != item_name:
+            # A particle from the 最少 tap can be joined to the left edge as
+            # a single colon. Keep the entire confirmation sentence mandatory.
+            match = re.fullmatch(r"[:：]?确认消耗以上素材兑换(.+?)[×xX]([1-9][0-9]{0,3})吗[?？]?", text)
+            if not trusted_entry(entry, min_score=.8) or not match or normalize_shop_item_name(match[1]) != item_name:
                 return None
             counts.append(int(match[2]))
-    if len(prices) == len(counts) == 1:
-        return prices[0], counts[0]
-    return None
+    prices.sort()
+    if len(counts) != 1 or not 1 <= len(prices) <= 2:
+        return None
+    if len(prices) == 2 and prices[1][0] - prices[0][0] < 70:
+        return None
+    return tuple(value for _, value in prices), counts[0]
+
+
+def exchange_quote_matches(popup: dict[str, Any], row: dict[str, Any], quantity: int) -> bool:
+    """All input costs must scale with the chosen quantity. No summing across currencies."""
+    expected = tuple(c["unit_cost"] * quantity for c in row["costs"])
+    if len(expected) == 2:
+        medals = tuple(c["medal"] for c in row["costs"])
+        if set(medals) != {"purple_medal", "gold_medal"} or popup.get("exchange_medals") != medals:
+            return False
+    if len(expected) == 1 and row["costs"][0]["medal"] in ("purple_medal", "gold_medal"):
+        if popup.get("exchange_medal") != row["costs"][0]["medal"]:
+            return False
+    return bool(expected and popup.get("exchange_quote") == (expected, quantity * row.get("output_per_exchange", 1)))
+
+
+def _exchange_medal(image: Any, center_x: int = 483) -> str:
+    """The medal body is yellow on both items. Identify the ribbon above it."""
+    ribbon = _slice_720(image, center_x - 31, 197, center_x + 31, 214)
+    if ribbon is None or ribbon.ndim != 3 or ribbon.shape[2] < 3:
+        return "unknown"
+    b, g, r = ribbon[:, :, :3].astype(np.int16).transpose(2, 0, 1)
+    blue = ((b > 140) & (r < 115) & (b > r + 35)).mean()
+    orange = ((r > 185) & (g > 95) & (g < 185) & (b < 85)).mean()
+    if blue >= .22 and orange < .05:
+        return "purple_medal"
+    if orange >= .22 and blue < .05:
+        return "gold_medal"
+    return "unknown"
 
 
 def parse_shop_confirm_popup(
@@ -938,7 +1436,7 @@ def parse_shop_confirm_popup(
     item_name: str = ""
     hq_name_candidates: list[str] = []
     invalid_price = False
-    invalid_qty = False
+    quantity_entries = []
 
     for entry in entries:
         if not isinstance(entry, dict):
@@ -951,48 +1449,47 @@ def parse_shop_confirm_popup(
         cleaned = _clean(entry.get("text"))
         if not cleaned:
             continue
+        # The slider thumb at y=389 can look like a bracket or digit.
+        # Keep it out of the number above it, including after a quantity change.
+        if 480 <= cx <= 800 and 345 <= cy <= 380:
+            quantity_entries.append(entry)
+            continue
         if not trusted_entry(entry):
-            if 480 <= cx <= 800 and 345 <= cy <= 405 and re.search(r"[\d/]", cleaned):
-                invalid_qty = True
-            if 625 <= cx <= 860 and 425 <= cy <= 475 and re.search(r"[\d.,，kKmMwW万]", cleaned):
+            if 625 <= cx <= 860 and 425 <= cy <= 475 and _PRICE_FRAGMENT.search(cleaned):
                 invalid_price = True
             continue
 
         if 495 <= cy <= 565:
-            if "取消" in cleaned and cx < 640:
+            if cleaned == "取消" and 300 <= cx <= 395 and trusted_entry(entry, min_score=.8):
+                if cancel_pt is not None:
+                    return None
                 cancel_pt = center
                 continue
-            if "确定" in cleaned and cx >= 640:
+            if cleaned == "确定" and 930 <= cx <= 1030 and trusted_entry(entry, min_score=.8):
+                if confirm_pt is not None:
+                    return None
                 confirm_pt = center
                 continue
 
         if 345 <= cy <= 405:
-            if cleaned == "最少":
+            if cleaned == "最少" and 350 <= cx <= 425 and trusted_entry(entry, min_score=.8):
                 min_pt = center
                 continue
-            if cleaned in ("-1", "一1", "-I"):
+            if cleaned in ("-1", "一1", "-I") and 425 <= cx < 480:
                 dec_pt = center
                 continue
-            if cleaned in ("+1", "+I", "十1"):
+            if cleaned in ("+1", "+I", "十1") and 800 < cx <= 855:
                 inc_pt = center
                 continue
-            if cleaned == "最多":
+            if cleaned == "最多" and 855 <= cx <= 930:
                 max_pt = center
                 continue
-            qty = parse_fraction(cleaned.translate(_DIGIT_CONFUSIONS))
-            if qty and 480 <= cx <= 800:
-                if cur_qty is not None:
-                    invalid_qty = True
-                cur_qty, max_qty = qty
-                continue
-            if 480 <= cx <= 800 and re.search(r"[/／]", cleaned):
-                invalid_qty = True
 
         if shop_kind == "hq":
             if 420 <= cx <= 860 and 285 <= cy <= 340 and re.search(r"[\u4e00-\u9fff]", cleaned):
                 hq_name_candidates.append(normalize_shop_item_name(cleaned))
             if 625 <= cx <= 860 and 425 <= cy <= 475:
-                if re.search(r"[\d.,，kKmMwW万]", cleaned):
+                if _PRICE_FRAGMENT.search(cleaned):
                     if price is not None:
                         invalid_price = True
                     price = parse_compact_number(entry["text"])
@@ -1007,6 +1504,15 @@ def parse_shop_confirm_popup(
 
     if cancel_pt is None or confirm_pt is None:
         return None
+
+    pair = read_shop_quantity(quantity_entries)
+    if pair:
+        cur_qty, max_qty = pair
+    # A single bare OCR number (e.g. 114) has no quantity meaning. Allow
+    # focused rereading, but never override a conflicting or malformed ratio.
+    missing_separator = (len(quantity_entries) == 1
+                         and re.fullmatch(r"\d+", _clean(quantity_entries[0]["text"])) is not None)
+    invalid_qty = bool(quantity_entries and not pair and not missing_separator)
 
     if shop_kind == "hq" and hq_name_candidates:
         item_name = "".join(hq_name_candidates)
@@ -1035,7 +1541,9 @@ def parse_shop_confirm_popup(
 
     popup = {
         "item_name": item_name,
-        "cur_qty": None if invalid_qty else cur_qty,
+        "cur_qty": cur_qty,
+        "invalid_quantity": invalid_qty,
+        "minimum_visible": min_pt is not None,
         "max_qty": max_qty,
         "price": None if invalid_price else price,
         "currency": currency,
@@ -1046,11 +1554,48 @@ def parse_shop_confirm_popup(
         "cancel_pt": cancel_pt or SHOP_POPUP_CANCEL_FALLBACK,
         "confirm_pt": confirm_pt or SHOP_POPUP_CONFIRM_FALLBACK,
     }
-    if shop_kind == "chamber":
-        popup["chamber_quote"] = _chamber_quote(entries, item_name)
-        popup["invalid_quantity"] = invalid_qty
-        popup["minimum_visible"] = min_pt is not None and 350 <= min_pt[0] <= 425
+    if shop_kind == "hq" and missing_separator:
+        popup["quantity_bare"] = _clean(quantity_entries[0]["text"])
+        popup["quantity_bare_score"] = entry_score(quantity_entries[0], require_score=True)
+    if shop_kind == "hq" and invalid_qty:
+        popup["quantity_fragment"] = shop_quantity_fragment(quantity_entries)
+    if shop_kind in ("chamber", "fuming"):
+        popup["exchange_quote"] = _exchange_quote(entries, item_name)
+        if shop_kind == "fuming":
+            quote = popup["exchange_quote"]
+            if quote and len(quote[0]) == 2:
+                # Each amount is right-aligned in its icon. Locate each ribbon
+                # independently, in the same left-to-right order as the costs.
+                centers = []
+                for entry in entries:
+                    center = _entry_center(entry)
+                    box = _entry_box(entry)
+                    if (center and box and 285 <= center[0] <= 580 and 275 <= center[1] <= 315
+                            and _clean(entry.get("text")).isdigit()):
+                        centers.append(box[0] + box[2] - 58)
+                popup["exchange_medals"] = tuple(_exchange_medal(bgr_image, x) for x in sorted(centers))
+            else:
+                popup["exchange_medal"] = _exchange_medal(bgr_image)
     return popup
+
+
+def hq_quote_consistent(
+    quantity: int, total: int, unit_cost: int, previous: tuple[int, int] | None = None,
+) -> bool:
+    """HQ tiers can raise the price. A quote must still cover every unit."""
+    if any(type(n) is not int or n <= 0 for n in (quantity, total, unit_cost)):
+        return False
+    if total < quantity * unit_cost:
+        return False
+    if previous is None:
+        return True
+    old_qty, old_total = previous
+    # A stale total can be above the floor, especially after a decrement.
+    if quantity == old_qty:
+        return total == old_total
+    if quantity > old_qty:
+        return total - old_total >= (quantity - old_qty) * unit_cost
+    return old_total - total >= (old_qty - quantity) * unit_cost
 
 
 def plan_affordable_quantity(balance: int, reserve: int, unit_cost: int, max_qty: int) -> int:
@@ -1070,16 +1615,17 @@ def affordable_exchange_quantity(
     shop_kind: str,
     allow_gold_medal: bool,
     balance_texts: dict[str, str | None] | None = None,
+    available: dict[str, int] | None = None,
 ) -> int | None:
-    """Return None for an unreadable quote, zero for a verified policy or budget limit."""
+    """Validate a quote, updating only the caller's provisional balance copy."""
     known = {"mileage"} if shop_kind == "chamber" else {"purple_medal", "gold_medal"}
     limits: list[int] = []
-    seen: set[str] = set()
+    balances: dict[str, int] = {}
     for slot in costs:
         medal = slot.get("medal")
         balance = slot.get("balance")
         unit_cost = slot.get("unit_cost")
-        if medal not in known or medal in seen or type(balance) is not int or balance < 0:
+        if medal not in known or medal in balances or type(balance) is not int or balance < 0:
             return None
         if type(unit_cost) is not int or unit_cost <= 0:
             return None
@@ -1090,12 +1636,18 @@ def affordable_exchange_quantity(
             balance = parse_compact_number(label, balance_floor=True)
             if balance is None:
                 return None
-        seen.add(medal)
+        if available is not None:
+            # A delayed or rounded label must not restore already spent funds.
+            balance = min(balance, available.get(medal, balance))
+        balances[medal] = balance
         keep = 0 if medal == "gold_medal" else reserve
         limits.append(max(0, balance - keep) // unit_cost)
-    if "gold_medal" in seen and not allow_gold_medal:
+    if "gold_medal" in balances and not allow_gold_medal:
         return 0
-    return min(limits, default=None)
+    quantity = min(limits, default=None)
+    if quantity and available is not None:
+        available.update(balances)
+    return quantity
 
 
 # ---------------------------------------------------------------------------

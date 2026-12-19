@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from maa_resonance.logic.page_evidence import landmarks
+
 LOBBY_ACTIVITY_ICON_POINT: tuple[int, int] = (797, 48)
 ACTIVITY_HUB_SIDEBAR_ROI: tuple[int, int, int, int] = (10, 65, 250, 640)
 ACTIVITY_HUB_SCROLL_SWIPE: tuple[int, int, int, int] = (110, 460, 110, 210)
@@ -48,9 +50,8 @@ def _entry_center(entry: dict[str, Any]) -> tuple[int, int] | None:
 
 def is_activity_hub_entries(sidebar_entries: list[dict[str, Any]]) -> bool:
     """Return True when the left accordion sidebar of Activity Hub is visible."""
-    cleaned_texts = [_clean(e.get("text")) for e in sidebar_entries if isinstance(e, dict)]
-    cat_hits = sum(1 for cat in ACTIVITY_CATEGORIES if any(cat in t for t in cleaned_texts))
-    return cat_hits >= 2
+    categories = tuple((cat,) for cat in ACTIVITY_CATEGORIES)
+    return len(landmarks(sidebar_entries, ACTIVITY_HUB_SIDEBAR_ROI, categories)) >= 2
 
 
 def find_activity_category_point(

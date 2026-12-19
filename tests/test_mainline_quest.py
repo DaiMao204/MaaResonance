@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -148,6 +149,32 @@ class MainlineQuestLogicTest(unittest.TestCase):
         self.assertEqual(pipeline["MainlineInLobbyCheckByTemplate"]["threshold"], 0.88)
         self.assertNotIn("MainlineBattleAutoOptMinCost", pipeline)
 
+    def test_mainline_no_new_chapter_requires_both_lines_on_a_confirmed_lobby(self):
+        nodes = json.loads(MAINLINE_PIPELINE_PATH.read_text(encoding="utf-8"))
+        name = "MainlineNoNewChapter"
+        for source in ("MainlineAdvanceLoop", "MainlineAgencyHome",
+                       "MainlineMapTapGoHome", "MainlineMapTapGoHomeFallback"):
+            self.assertEqual(nodes[source]["next"][-3:], [
+                name, "MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"])
+        node = nodes[name]
+        self.assertEqual(node["action"], "DoNothing")
+        self.assertNotIn("next", node)
+        self.assertEqual(node["recognition"], "And")
+        self.assertEqual(node["all_of"], ["MainlineInLobbyCheckByTemplate", "MainlineInLobbyCheckByOcr",
+                                          "MainlineNoNewChapterNotice", "MainlineNoNewChapterTail"])
+        notice, tail = (nodes[k] for k in node["all_of"][2:])
+        self.assertEqual(notice["roi"], [950, 100, 310, 90])
+        self.assertEqual(tail["roi"], [1010, 160, 270, 66])
+        for first, second, expected in (
+            ("主线尚未完结，支线任务等", "您探索。", True),
+            ("主线尚未完结,支线任务等", "您探索", True),
+            ("主线尚未完结，支线任务等", "前往对话", False),
+            ("在7号自由港与伊卡菈对话", "您探索。", False),
+            ("主线尚未完结", "您探索。", False),
+        ):
+            self.assertEqual(bool(re.search(notice["expected"][0], first)
+                                  and re.search(tail["expected"][0], second)), expected)
+
     def test_mainline_task_manifest_exposes_all_controllers_and_options(self) -> None:
         manifest = json.loads(MAINLINE_TASK_PATH.read_text(encoding="utf-8"))
         task = next(item for item in manifest["task"] if item["name"] == "MainlineAdvance")
@@ -180,6 +207,73 @@ class MainlineQuestLogicTest(unittest.TestCase):
 class MainlineNavigationActionTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(offline_agent_import())
+
+    def test_same_lobby_frame_recovers_remote_heading_and_verifies_actual_tracking(self):
+        from agent import mainline_quest_action as mainline
+
+        lobby = np.full((720, 1280, 3), 60, dtype=np.uint8)
+        panel = lobby.copy()
+        panel[15:55, 20:145] = 240
+        panel[31:39, 70:95] = 10
+        after = lobby.copy()
+        missed = [dict(text="出", score=.3734, box=[1046, 142, 32, 15]),
+                  dict(text="中", score=.4897, box=[1103, 172, 49, 7]),
+                  dict(text="NEW", score=.9945, box=[1104, 140, 35, 10])]
+        pc = dict(text="任务", score=.9992, box=[1044, 133, 42, 25])
+        mumu = dict(text="任务", score=.9991, box=[1043, 130, 45, 30])
+        for narrow, wide, point in (
+            (missed, [mumu], (1066, 145)), ([pc], [], (1065, 146)),
+            ([dict(pc, box=[1041, 132, 42, 26])], [dict(mumu, score=.4849)], (1062, 145)),
+        ):
+            def read(_ctx, frame, tag, roi):
+                if "TaskTitle" in tag:
+                    self.assertIs(frame, lobby)
+                    if tag.endswith("Wide"):
+                        self.assertEqual(roi, [950, 100, 310, 90])
+                        return wide
+                    self.assertEqual(roi, [990, 112, 220, 69])
+                    return narrow
+                self.assertIs(frame, panel)
+                return {
+                    "TestCategory": [dict(text="主线任务", box=[892, 110, 95, 30], score=.99),
+                                     dict(text="10-18副本区", box=[867, 195, 117, 23], score=.99)],
+                    "TestSelectedTask": [dict(text="10-18副本区", box=[82, 118, 204, 37], score=.99)],
+                    "TestTracking": [dict(text="取消追踪", box=[368, 621, 110, 31], score=.98)],
+                }[tag]
+
+            with (self.subTest(point=point), patch.object(mainline, "_ocr_roi", side_effect=read) as ocr,
+                  patch.object(mainline, "safe_screencap", side_effect=[panel, after]),
+                  patch.object(mainline, "sleep_with_stop", return_value=True),
+                  patch.object(mainline, "_matches_scene", return_value=True),
+                  patch.object(mainline, "tap_point", return_value=True) as tap):
+                self.assertIs(mainline._verify_tracked_mainline(None, "Test", lobby), after)
+                self.assertEqual([call.args[-1] for call in tap.call_args_list], [point, (83, 35)])
+                self.assertEqual(ocr.call_count, 5 if narrow == missed else 4)
+
+        for narrow, wide, calls in (([pc, mumu], [pc], 1), (missed, [pc, mumu], 2),
+                                    (missed, [dict(pc, score=.69)], 2), (missed, missed, 2)):
+            with (patch.object(mainline, "_ocr_roi", side_effect=[narrow, wide]) as ocr,
+                  patch.object(mainline, "tap_point") as tap):
+                self.assertIsNone(mainline._verify_tracked_mainline(None, "Test", lobby))
+                self.assertEqual(ocr.call_count, calls)
+                tap.assert_not_called()
+
+    def test_travel_continue_rechecks_event_and_avoids_power_dial(self):
+        nodes = json.loads(MAINLINE_PIPELINE_PATH.read_text(encoding="utf-8"))
+        event = nodes["MainlineTravelRouteEventContinue"]
+        self.assertEqual(event["action"], "DoNothing")
+        self.assertEqual(event["next"], ["MainlineTravelRouteEventContinueTap", "MainlineAdvanceLoop"])
+        tap = nodes[event["next"][0]]
+        self.assertEqual(tap["recognition"], "OCR")
+        self.assertIn("经过了一番休整之后", tap["expected"])
+        self.assertEqual(tap["pre_delay"], 0)
+        self.assertEqual(tap["expected"], event["expected"])
+        left, top, width, height = tap.get("roi", [0, 0, 1280, 720])
+        for x, y, w, h in ((540, 385, 197, 30), (542, 387, 191, 27)):
+            self.assertTrue(left <= x and x + w <= left + width and top <= y and y + h <= top + height)
+        self.assertEqual(tap["custom_action"], "guarded_click")
+        self.assertEqual(tap["custom_action_param"]["target"], [640, 520, 1, 1])
+        self.assertEqual(tap["next"], ["MainlineAdvanceLoop"])
 
     def test_after_10_3_agency_menu_only_returns_to_verified_lobby(self):
         from agent import mainline_quest_action as mainline
@@ -225,9 +319,9 @@ class MainlineNavigationActionTest(unittest.TestCase):
         home = nodes["MainlineAgencyHome"]
         self.assertEqual(home["custom_recognition"], "mainline_agency_home")
         self.assertEqual(home["custom_action"], "guarded_click")
-        self.assertEqual(home["next"], ["MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"])
+        self.assertEqual(home["next"], ["MainlineNoNewChapter", "MainlineInLobbyCheckByOcr", "MainlineInLobbyCheckByTemplate"])
         self.assertEqual(home["on_error"], ["MainlineAdvanceUnknownStop"])
-        self.assertTrue(all(nodes[n]["custom_action"] == "mainline_lobby_advance_action" for n in home["next"]))
+        self.assertTrue(all(nodes[n]["custom_action"] == "mainline_lobby_advance_action" for n in home["next"][1:]))
 
     def test_pc_preflight_uses_shared_frame_check(self):
         from agent import mainline_quest_action as mainline

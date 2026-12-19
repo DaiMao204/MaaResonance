@@ -64,6 +64,14 @@ def order_stock_one():
     ))
 
 
+def pc_order_stock_zero():
+    # #63 PC 真丝睡衣和雪金锦袍的 60×16 库存条经 min(RGB)>135 后逐像素相同。
+    return white_strip(814, 640, 60, (
+        0, 0, 4026531840, 8321499136, 15435038720, 13287555072, 13287555072, 13287555072,
+        13287555072, 13287555072, 13287555072, 13287555072, 8321499136, 3758096384, 0, 0,
+    ))
+
+
 TOP = [
     row("帮助", 299, 36), row("Lv60", 461, 26), row("19951/2170", 553, 30),
     row("88/216", 961, 35), row("41000/67000", 1163, 36),
@@ -376,6 +384,112 @@ class PrisonLiveRegressionTests(unittest.TestCase):
             self.assertEqual(verified["stock_owned"], int(stock[0]))
             self.assertTrue(verified["stock_for_planning_only"])
             self.assertIsNone(read(None, samples, stock=stock))
+
+    def test_pc63_zero_needs_four_crops_and_independent_box_on_both_scans(self):
+        # 第 5 行的右侧笔画向内多占一列，严格的双列留白检查不通过。
+        zero = pc_order_stock_zero()
+        multi = np.maximum(np.roll(order_stock_one(), -6, axis=1), np.roll(zero, 4, axis=1))
+        eight = zero.copy()
+        eight[646:648, 840:848] = 255
+
+        def scan(idx, name, scores, *, after_name=None, other=None, extra="", retry=zero, support=True):
+            ctx = Mock()
+            def probe(node, frame, config):
+                items = [row("0", 844, 646, scores[int(node[-1])])]
+                if extra and "Retry" in node and node.endswith("_2"):
+                    items.append(row(extra, 844, 646, .25))
+                return {"all": items}
+            ctx.run_recognition.side_effect = probe
+            def read(_, img, node, roi, **kwargs):
+                if "Body" in node:
+                    title = after_name if after_name and "Retry" in node else name
+                    fields = [row(title, 643, 181), row("120", 967, 288)]
+                    if idx and support:
+                        fields.append(flat("0", 840, 641, 9, 10, .854118))
+                    if other:
+                        fields.append(row(other, 844, 646, .36))
+                    return fields
+                buttons = [row("物资不足", 968, 622)]
+                if not idx and support:
+                    buttons.append(flat("0", 838, 641, 9, 10, .745609))
+                if idx:
+                    buttons.append(flat("C", 840, 643, 6, 8, .297404))
+                return buttons
+            with (patch.object(action, "ocr_roi", side_effect=read),
+                  patch.object(action, "is_stopping", return_value=False),
+                  patch.object(action, "tap_point", return_value=True),
+                  patch.object(action, "sleep_with_stop", return_value=True),
+                  patch.object(action, "safe_screencap", side_effect=([zero] if idx else []) + [retry])):
+                items = action._scan_daily_orders_slots(ctx, zero, "T", slot_points=[(idx, action.ORDERS_SLOT_POINTS[idx])])
+                return items[0][2]
+
+        for idx, name, scores in (
+            (0, "真丝睡衣", (.630232, .779469, .782450, .626676)),
+            (7, "雪金锦袍", (.648129, .816943, .774217, .674417)),
+        ):
+            card = scan(idx, name, scores)
+            self.assertEqual(card["stock_owned"], 0)
+            self.assertTrue(card["stock_for_planning_only"])
+            self.assertFalse(card["deliverable"])
+            self.assertNotIn("_retry_zero", card)
+            for changed in (dict(after_name="冲锋衣"), dict(other="10"), dict(extra="10"), dict(support=False),
+                            dict(retry=None), dict(retry=multi), dict(retry=eight), dict(retry=order_stock_one()),
+                            dict(retry=np.zeros_like(zero))):
+                self.assertIsNone(scan(idx, name, scores, **changed)["stock_owned"])
+            self.assertIsNone(scan(idx, name, (.52, *scores[1:]))["stock_owned"])
+            if idx:
+                self._assert_planning_stock_cannot_act(card, zero, idx)
+
+    def test_pc66_zero_combines_two_independent_boxes_only_for_planning(self):
+        # #66 PC 第 8 槽两帧的原生 OCR。沿用 #63 同卡像素，不把裁剪的 0 当独立框。
+        zero = pc_order_stock_zero()
+        strong = {"text": "0", "box": [840, 641, 9, 10], "score": .854118}
+        weak = {"text": "0", "box": [837, 638, 12, 13], "score": .128807}
+        scores = (.648129, .816943, .774217, .674417)
+
+        def scan(first, second, *, quantity="120", button="物资不足", extra=False):
+            ctx = Mock()
+
+            def recognize(node, img, config):
+                retry = "Retry" in node
+                if "Body" in node:
+                    entry = second if retry else first
+                    items = [row("雪金锦袍", 664, 181), row(quantity if retry else "120", 967, 288)]
+                    if entry:
+                        items.append(entry)
+                    if extra and retry:
+                        items.append(row("10", 844, 646, .15))
+                elif "Btn" in node:
+                    items = [row("C", 843, 647, .297404), row(button if retry else "物资不足", 969, 622)]
+                else:
+                    items = [row("0", 844, 646, scores[int(node[-1])])]
+                return SimpleNamespace(all_results=items)
+
+            ctx.run_recognition.side_effect = recognize
+            with (patch.object(action, "is_stopping", return_value=False),
+                  patch.object(action, "tap_point", return_value=True),
+                  patch.object(action, "sleep_with_stop", return_value=True),
+                  patch.object(action, "safe_screencap", side_effect=[zero, zero.copy()])):
+                cards = action._scan_daily_orders_slots(ctx, zero, "T", slot_points=[(7, action.ORDERS_SLOT_POINTS[7])])
+            self.assertEqual(ctx.run_recognition.call_count, 12)
+            card = cards[0][2]
+            self.assertNotIn("_retry_zero", card)
+            self.assertFalse(card["deliverable"])
+            return card
+
+        for a, b in ((strong, weak), (weak, strong)):
+            card = scan(a, b)
+            self.assertTrue(card["stock_known"])
+            self.assertEqual(card["stock_owned"], 0)
+            self.assertTrue(card["stock_for_planning_only"])
+            self._assert_planning_stock_cannot_act(card, zero, 7)
+        for bad in (None, dict(weak, text="10"), dict(weak, box=[820, 638, 12, 13]),
+                    dict(weak, score=None), dict(weak, score=0), {"text": "0", "box": weak["box"]}):
+            self.assertIsNone(scan(strong, bad)["stock_owned"])
+            self.assertIsNone(scan(bad, strong)["stock_owned"])
+        self.assertIsNone(scan(weak, weak)["stock_owned"])
+        for kwargs in (dict(quantity="60"), dict(button="交付订单"), dict(extra=True)):
+            self.assertIsNone(scan(strong, weak, **kwargs)["stock_owned"])
 
     def test_slot_five_insufficient_stock_replays_four_real_crops_without_enabling_actions(self):
         # 第 34 包首扫及执行帧，保留库存条白字像素和同帧 OCR，去掉其余画面。
@@ -962,8 +1076,9 @@ class PrisonLiveRegressionTests(unittest.TestCase):
         self.assertFalse(is_warehouse_purchase_exhausted(cards[:2] + [row("0", 792, 520)]))
         self.assertFalse(is_warehouse_purchase_exhausted(cards + [row("30", 535, 520)]))
 
-        def read(_, frame, name, roi):
+        def read(_, frame, name, roi, *, include_score=False):
             if "WhCards" in name:
+                self.assertTrue(include_score)
                 return cards
             if "ExecWhChk" in name:
                 return [row("原料仓库"), row("成品仓库")]

@@ -91,7 +91,13 @@ class PrisonRunReceipt(BaseModel):
     guard_aborts: List[PrisonActionOutcome] = Field(default_factory=list)
     upgraded_buildings: dict[str, int] = Field(default_factory=dict)
     observed_raw_levels: dict[str, int] = Field(default_factory=dict)
+    # Last matching pair of unobstructed production-panel readings, after a claim or cancellation.
+    observed_raw_warehouse: tuple[int, int] | None = None
+    raw_warehouse_unverified: bool = False
     deposit_auto_refill_verified: Optional[bool] = None
+    # Absolute headcount from the check-in page plus the confirmed intake.
+    # A release bulletin may have changed the count since the initial scan.
+    roster_after_checkin: tuple[int, int] | None = None
     exhausted_warehouses: list[str] = Field(default_factory=list)
     predeposit_balances: dict[str, int | None] = Field(default_factory=dict)
     semi_auto_guides: List[SemiAutoGuideItem] = Field(default_factory=list)
@@ -264,7 +270,7 @@ def build_prison_execution_plan(
                 target="电力中心",
                 allowed=can_power,
                 priority=22,
-                reason=f"当前余电 {power_free:,}，防止后续原料/阶梯扩建缺电；严禁切到安装电机页。",
+                reason=f"{prison_report.power_label} {power_free:,}，防止后续原料/阶梯扩建缺电；严禁切到安装电机页。",
                 blocked_reason="" if can_power else f"当前铁盟币未超过安全底线（{reserve:,}），暂缓投入。",
             ),
         )
@@ -998,7 +1004,7 @@ def build_semi_auto_guidance(
         abort_desc = (
             f"本次护栏已拦截：{', '.join(g.target for g in huashi_guards)}"
             if huashi_guards
-            else f"当前余电仅 {int(prison_report.power_free):,}，已屏蔽 3,500 桦石安装电机选项"
+            else f"{prison_report.power_label}仅 {int(prison_report.power_free):,}，已屏蔽 3,500 桦石安装电机选项"
         )
         guides.append(
             SemiAutoGuideItem(

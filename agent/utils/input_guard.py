@@ -22,6 +22,10 @@ WIN32_BG_MOUSE_METHODS = WIN32_CURSOR_POS_MOUSE_METHODS | WIN32_WINDOW_POS_MOUSE
 WIN32_BG_CLICK_DURATION_MS = 160
 WIN32_CURSOR_PRE_HOVER_SEC = 0.045
 WIN32_CURSOR_POST_UP_SETTLE_SEC = 0.075
+# Unity can block its message loop for more than 1.4 s when opening an event.
+# This budget is for WM_NULL only, never for submitting input or waiting on it.
+_WINDOW_PROBE_TIMEOUT_MS = 350
+_WINDOW_PROBE_LIMIT = 10
 
 _CONTROLLER_LOCK = threading.RLock()
 _LAST_CONTROLLER_INFO: dict[str, Any] | None = None
@@ -405,6 +409,10 @@ class _WindowPlacement:
     def same_target(self, other: "_WindowPlacement") -> bool:
         return (self.hwnd, self.pid, self.client[2:]) == (other.hwnd, other.pid, other.client[2:])
 
+    def same_placement(self, other: "_WindowPlacement") -> bool:
+        return (self.same_target(other) and self.window == other.window and self.client == other.client
+                and self.monitor == other.monitor and self.desktop == other.desktop)
+
     def aligned(self, point: tuple[int, int]) -> bool:
         x, y, width, height = self.client
         offset = logical_point_to_client_point(*point, width, height)
@@ -455,26 +463,112 @@ def _game_window_placement(info: dict[str, Any] | None) -> _WindowPlacement | No
             set_dpi(old_dpi)
 
 
-def _release_window_position(controller: Any, current: _WindowPlacement, *, before: _WindowPlacement | None = None) -> bool:
+def _window_responsive(hwnd: int) -> bool:
+    """Probe the game's message loop before moving or restoring the window."""
+    if sys.platform != "win32":
+        return True
+    try:
+        # WM_NULL, SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT.
+        # A slow/hung game cannot safely accept another synchronous move.
+        return bool(_USER32.SendMessageTimeoutW(
+            wintypes.HWND(hwnd), 0, 0, 0, 0x23, _WINDOW_PROBE_TIMEOUT_MS, None,
+        ))
+    except (AttributeError, OSError, OverflowError):
+        return False
+
+
+class _WindowJobTimeout(RuntimeError):
+    pass
+
+
+def _window_response_attempt(context: Any, hwnd: int) -> int:
+    """Return 1 for an immediate reply, >1 for recovery, 0 for cancellation."""
+    tasker = getattr(context, "tasker", None)
+    if _window_responsive(hwnd):
+        return 1
+    if tasker is None:
+        return 0
+    for attempt in range(2, _WINDOW_PROBE_LIMIT + 1):
+        if context.tasker is not tasker or _is_stopping(context):
+            return 0
+        if _window_responsive(hwnd):
+            if context.tasker is not tasker or _is_stopping(context):
+                return 0
+            return attempt
+    if context.tasker is not tasker or _is_stopping(context):
+        return 0
+    raise _WindowJobTimeout("游戏窗口持续未响应，取消释放")
+
+
+def _wait_window_job(job: Any, seconds: float) -> Any:
+    # Do not start a background thread holding a borrowed RemoteController.
+    # Poll the native status on this thread without fetching another proxy.
+    deadline = time.monotonic() + seconds
+    done = getattr(job, "done", None)
+    if not isinstance(done, bool):
+        return job.wait()  # Synchronous controller adapters without a status API.
+    while not done:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _WindowJobTimeout
+        time.sleep(min(remaining, 0.025))
+        done = job.done
+    return job
+
+
+def _stop_window_task(context: Any, reason: str) -> None:
+    print(f"[WindowPos] {reason}，停止当前任务。请检查游戏窗口是否正常响应。", flush=True)
+    stop = getattr(getattr(context, "tasker", None), "post_stop", None)
+    if callable(stop) and not _is_stopping(context):
+        try:
+            stop()
+        except (OSError, RuntimeError, AttributeError):
+            pass
+
+
+def _release_window_position(
+    controller: Any, current: _WindowPlacement, *, before: _WindowPlacement | None = None,
+    settled_move: bool = False, expected_method: int | None = None, context: Any = None,
+) -> bool:
     """Ask the original Maa controller to release its own temporary move. Never set coordinates ourselves."""
     try:
         info = controller.info
-        if _win32_mouse_method(info) not in WIN32_WINDOW_POS_MOUSE_METHODS or parse_hwnd(info.get("hwnd")) != current.hwnd:
+        method = _win32_mouse_method(info)
+        if (method not in WIN32_WINDOW_POS_MOUSE_METHODS or parse_hwnd(info.get("hwnd")) != current.hwnd
+                or (expected_method is not None and method != expected_method)):
             print("[WindowPos] 控制器或目标句柄已变化，跳过释放。", flush=True)
             return False
         latest = _game_window_placement(info)
-        if latest is None or not current.same_target(latest) or latest.window != current.window:
+        if latest is None or not current.same_placement(latest) or (before and latest.cursor != current.cursor):
             print("[WindowPos] 游戏窗口位置或身份已变化，跳过释放。", flush=True)
             return False
         if is_physical_mouse_button_down():
             print("[WindowPos] 鼠标按键尚未松开，跳过释放。", flush=True)
             return False
-        # A title-bar drag never places the pointer inside the client area.
+        # Never release over a title bar or resizing border. A native capture
+        # has no input history and still requires the cursor inside the client.
         x, y, width, height = latest.client
         if not (x <= latest.cursor[0] < x + width and y <= latest.cursor[1] < y + height):
-            print("[WindowPos] 光标在客户区外，跳过释放。", flush=True)
+            left, top, right, bottom = latest.window
+            if not (settled_move and before) or (left <= latest.cursor[0] < right and top <= latest.cursor[1] < bottom):
+                print("[WindowPos] 光标在客户区外，跳过释放。", flush=True)
+                return False
+        probe = _window_response_attempt(context, latest.hwnd)
+        if not probe:
             return False
-        ok = controller.post_inactive().wait().succeeded
+        if probe > 1:
+            print(f"[WindowPos] 第 {probe} 次探测确认窗口已恢复响应，重新核对位置。", flush=True)
+            # After a delayed reply, the old placement no longer authorizes
+            # a move. Reuse the borrowed proxy and check its target again.
+            current_info = controller.info
+            if (_win32_mouse_method(current_info) != method
+                    or parse_hwnd(current_info.get("hwnd")) != latest.hwnd):
+                return False
+            now = _game_window_placement(current_info)
+            if (now is None or not latest.same_placement(now) or now.cursor != latest.cursor
+                    or is_physical_mouse_button_down() or _is_stopping(context)):
+                return False
+        ok = _wait_window_job(controller.post_inactive(), 1.0).succeeded
         restored = _game_window_placement(info)
         released = bool(ok and restored and current.same_target(restored))
         at_origin = bool(before and restored and before.window == restored.window and before.client == restored.client)
@@ -489,9 +583,35 @@ def _release_window_position(controller: Any, current: _WindowPlacement, *, befo
         print(f"[WindowPos] 输入前 {before.describe() if before else '未记录'}，移窗后 {current.describe()}，"
               f"释放后 {restored.describe() if restored else '未读到目标窗口'}，{status}。", flush=True)
         return released and (before is None or at_origin)
+    except _WindowJobTimeout:
+        if context is None:
+            return False
+        raise
     except (OSError, AttributeError, RuntimeError, ValueError) as exc:
         print(f"[WindowPos] 释放临时移窗失败（{type(exc).__name__}）。", flush=True)
         return False
+
+
+def _settled_window_move(
+    context: Any, info: dict[str, Any] | None, moved: _WindowPlacement,
+) -> _WindowPlacement | None:
+    """Wait once per guarded input, never once per screenshot. Discard any user relocation."""
+    deadline = time.monotonic() + 1.2
+    idle = 0
+    previous = moved
+    for _ in range(16):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not sleep_with_stop(context, min(.075, remaining)):
+            return None
+        current = _game_window_placement(info)
+        if (current is None or not moved.same_placement(current)
+                or _is_stopping(context) or time.monotonic() >= deadline):
+            return None
+        idle = idle + 1 if previous.cursor == current.cursor and not is_physical_mouse_button_down() else 0
+        if idle >= 3:
+            return current
+        previous = current
+    return None
 
 
 @contextmanager
@@ -499,18 +619,46 @@ def _guard_window_position(
     context: Any, info: dict[str, Any] | None, *targets: tuple[int, int],
 ) -> Iterator[None]:
     before = _game_window_placement(info)
+    # RemoteTasker::controller() replaces the previous RemoteController on
+    # every access. Never invalidate a direct click/swipe's borrowed proxy
+    # before it is used, or compare proxy addresses for controller identity.
+    tasker = context.tasker if before is not None else None
+    method = _win32_mouse_method(info)
     try:
         yield
     finally:
         if before is not None:
+            # Record the target alignment at button-up. During the game settle
+            # delay the user can already have moved to a different monitor.
+            at_up = _game_window_placement(info)
             # The game consumes posted button-up messages asynchronously. Give
             # them a short settle time even on cancellation, then release once.
             time.sleep(WIN32_CURSOR_POST_UP_SETTLE_SEC)
             after = _game_window_placement(info)
             if after is not None and before.same_target(after) and before.window != after.window:
-                if any(after.aligned(target) for target in targets):
+                # The pointer can move between button-down and button-up. Only
+                # trust the initial pointer when the exact translation fits
+                # and the pointer is still inside the translated client.
+                x, y, w, h = after.client
+                initial_alignment = any(
+                    (offset := logical_point_to_client_point(*target, w, h)) is not None
+                    and (x + offset[0], y + offset[1]) == before.cursor
+                    for target in targets
+                )
+                aligned = at_up is not None and any(at_up.aligned(target) for target in targets)
+                if (at_up is not None and at_up.same_placement(after)
+                        and (aligned or (initial_alignment and x <= after.cursor[0] < x + w
+                                         and y <= after.cursor[1] < y + h))):
                     try:
-                        _release_window_position(context.tasker.controller, after, before=before)
+                        busy = not aligned or after.cursor != at_up.cursor or is_physical_mouse_button_down()
+                        current = _settled_window_move(context, info, after) if busy else after
+                        if current is None:
+                            print("[WindowPos] 鼠标仍在操作或窗口已变化，跳过释放。", flush=True)
+                        elif context.tasker is tasker and not (busy and _is_stopping(context)):
+                            _release_window_position(tasker.controller, current, before=before,
+                                                     settled_move=busy, expected_method=method, context=context)
+                    except _WindowJobTimeout as exc:
+                        _stop_window_task(context, str(exc) or "释放临时移窗超时")
                     except (OSError, AttributeError, RuntimeError):
                         pass
                 else:
@@ -544,6 +692,8 @@ def run_guarded_click(
     if _is_stopping(context):
         return False
 
+    if wait_release and _win32_mouse_method(info) in WIN32_WINDOW_POS_MOUSE_METHODS and is_physical_mouse_button_down():
+        return False
     if not _allow_frame_input(context, info):
         return False
     is_win32_bg = is_win32_bg_controller_info(info)
@@ -622,11 +772,14 @@ def run_controller_click_guarded(
         return False
     if _is_stopping(context):
         return False
+    if wait_release and _win32_mouse_method(info) in WIN32_WINDOW_POS_MOUSE_METHODS and is_physical_mouse_button_down():
+        return False
+    if not _allow_frame_input(context, info):
+        return False
+    # Frame validation also obtains a controller. Borrow the input proxy last.
     tasker = getattr(context, "tasker", None)
     controller = getattr(tasker, "controller", None)
     if controller is None:
-        return False
-    if not _allow_frame_input(context, info):
         return False
     with _guard_window_position(context, info, (px_i, py_i)):
         job = controller.post_click(px_i, py_i).wait()
@@ -662,6 +815,8 @@ def run_guarded_swipe(
         return False
 
     info = get_effective_controller_info(context)
+    if wait_release and _win32_mouse_method(info) in WIN32_WINDOW_POS_MOUSE_METHODS and is_physical_mouse_button_down():
+        return False
     if not _allow_frame_input(context, info):
         return False
     if use_controller_post_swipe or not callable(getattr(context, "run_action", None)):
@@ -740,6 +895,16 @@ def _allow_frame_input(context: Any, info: dict[str, Any] | None) -> bool:
             or image.shape[2] < 3 or not image[:, :, :3].any()):
         print("[FramePool] 未能核实 1280×720 的有效画面，已取消本次输入。", flush=True)
         return False
+    hwnd = parse_hwnd(info.get("hwnd"))
+    if hwnd:
+        try:
+            # Even a successful late probe invalidates this cached frame.
+            # The caller must recognize the page again before sending input.
+            if _window_response_attempt(context, hwnd) != 1:
+                return False
+        except _WindowJobTimeout:
+            _stop_window_task(context, "游戏窗口未响应，取消本次输入")
+            return False
     side = cropped_pc_edge(image)
     if side:
         print(f"[FramePool] {side}侧画面被裁切，已取消本次输入。可改用后台-移光标。"
@@ -755,10 +920,9 @@ def check_pc_game_frame(context: Any) -> tuple[bool, str]:
         for attempt in range(1, max_captures + 1):
             if context.tasker.stopping:
                 return False, ""
-            job = context.tasker.controller.post_screencap().wait()
+            image = _raw_screencap(context)
             if context.tasker.stopping:
                 return False, ""
-            image = job.get() if job.succeeded else None
             if image is None:
                 return False, "未能获取游戏窗口截图"
             height, width = image.shape[:2]
@@ -788,8 +952,11 @@ def _raw_screencap(context: Any) -> Any | None:
         max_frames = 4
         window_frames = 6
         shifted = None
+        window_mode = _win32_mouse_method(get_effective_controller_info(context, controller=controller)) in WIN32_WINDOW_POS_MOUSE_METHODS
+        started = time.monotonic()
         for attempt in range(1, window_frames + 1):
-            job = controller.post_screencap().wait()
+            capture = controller.post_screencap()
+            job = _wait_window_job(capture, 3.0) if window_mode else capture.wait()
             if _is_stopping(context) or job is None or getattr(job, "succeeded", None) is False:
                 return None
             if callable(getattr(job, "get", None)):
@@ -807,10 +974,16 @@ def _raw_screencap(context: Any) -> Any | None:
             info = get_effective_controller_info(context, controller=controller)
             if _win32_mouse_method(info) is None or image is None:
                 return image
+            # FramePool can also return a complete but stale frame after
+            # waiting about two seconds, even when the window was restored.
+            window_mode = _win32_mouse_method(info) in WIN32_WINDOW_POS_MOUSE_METHODS
+            if window_mode and time.monotonic() - started >= 1.8:
+                _stop_window_task(context, "移窗截图超时，已丢弃本次画面")
+                return None
             side = cropped_pc_edge(image)
             if not side:
                 return image
-            if attempt == 1 and _win32_mouse_method(info) in WIN32_WINDOW_POS_MOUSE_METHODS:
+            if attempt == 1 and window_mode:
                 # A native click or a busy mouse can leave the controller
                 # shifted. Preserve the first placement across retries so a
                 # manually moved window never becomes the new release target.
@@ -821,11 +994,20 @@ def _raw_screencap(context: Any) -> Any | None:
                 action = "等待窗口复位" if attempt == 1 else "放弃残帧，建议改用后台-移光标"
                 print(f"[FramePool] {side}侧画面被裁切（{attempt}/{max_frames}），{action}。{_window_geometry(info)}", flush=True)
             if attempt == max_frames:
+                if window_mode:
+                    _stop_window_task(context, "连续截图裁切，窗口未恢复")
                 return None
-            if shifted is not None and _release_window_position(controller, shifted):
+            if shifted is not None and _release_window_position(controller, shifted, context=context):
                 shifted = None
+                # A successful release invalidates the clipped capture. Keep
+                # the full stale-frame check on the new capture, excluding
+                # time waiting for the game to resume before it was requested.
+                started = time.monotonic()
             if not sleep_with_stop(context, 0.18):
                 return None
+    except _WindowJobTimeout:
+        _stop_window_task(context, "等待截图或移窗释放超时")
+        return None
     except (OSError, RuntimeError, AttributeError) as exc:
         print(f"[Screencap] 截图失败（{type(exc).__name__}）", flush=True)
     return None

@@ -19,6 +19,7 @@
             ],
             "option": [
                 "AutoBattleFromFormation",
+                "AutoBattleUseClarityMedicine",
                 "AutoBattlePlayMode",
                 "AutoBattlePreferNativeAuto",
                 "AutoBattleAutoSettle",
@@ -55,6 +56,86 @@
                     }
                 }
             ]
+        },
+        "AutoBattleUseClarityMedicine": {
+            "type": "switch",
+            "label": "使用体力药或桦石",
+            "description": "从编队开始作战且澄明度不足时，按设定额度补充一次，并核实是否进入战斗。默认关闭，不自动兑换桦石。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoBattleClarityRecovery": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "option": [
+                        "AutoBattleClarityLimits"
+                    ],
+                    "pipeline_override": {
+                        "AutoBattleClarityRecovery": {
+                            "enabled": true
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoBattleClarityLimits": {
+            "type": "input",
+            "label": "体力药和桦石使用次数",
+            "description": "0 表示不使用。正数或 -1 允许使用该物品。独立作战每次任务合计最多补充一份。",
+            "inputs": [
+                {
+                    "name": "lollipop_use_limit",
+                    "label": "仙人掌能量棒棒糖使用次数",
+                    "description": "默认不使用。正数或 -1 允许使用一份。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "roll_use_limit",
+                    "label": "仙人掌跳跳卷使用次数",
+                    "description": "默认不使用。正数或 -1 允许使用一份。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "candy_use_limit",
+                    "label": "仙人掌能量跳糖使用次数",
+                    "description": "默认不使用。正数或 -1 允许使用一份。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "huashi_use_limit",
+                    "label": "桦石使用次数",
+                    "description": "默认不使用。填 1 至 8 或 -1 允许使用一次，不自动兑换桦石。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|[0-8])$",
+                    "pattern_msg": "请输入 -1 或 0-8。"
+                }
+            ],
+            "pipeline_override": {
+                "AutoBattleClarityRecovery": {
+                    "custom_action_param": {
+                        "lollipop_use_limit": "{lollipop_use_limit}",
+                        "roll_use_limit": "{roll_use_limit}",
+                        "candy_use_limit": "{candy_use_limit}",
+                        "huashi_use_limit": "{huashi_use_limit}"
+                    }
+                }
+            }
         },
         "AutoBattlePlayMode": {
             "type": "select",

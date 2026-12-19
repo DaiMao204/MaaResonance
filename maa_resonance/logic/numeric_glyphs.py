@@ -65,3 +65,52 @@ def matches_numeric_strip(strip: np.ndarray, expected: str) -> bool:
         if len(errors) == len(expected) and max(errors) < 0.39 and np.mean(errors) < 0.22:
             return True
     return False
+
+
+def verify_drink_counter(image: np.ndarray, observed: int) -> int | None:
+    """Check the gold N/6 in the rest tooltip against its own denominator.
+
+    The OCR field to the left is an ingredient count. A zero in this field
+    can otherwise suppress all free drinks until the next daily reset.
+    """
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3):
+        return None
+    b, g, r = image[215:278, 933:1022].astype(np.int16).transpose(2, 0, 1)
+    mask = (r > 170) & (g > 108) & (b < 100) & (r - g > 22) & (g - b > 70)
+    edges = np.flatnonzero(np.diff(np.r_[0, mask.any(axis=0), 0]))
+    if len(edges) != 6:
+        return None
+    glyphs = []
+    for pos, (left, right) in enumerate(edges.reshape(-1, 2)):
+        strip = mask[:, left:right]
+        top, bottom = np.flatnonzero(strip.any(axis=1))[[0, -1]]
+        h, w = bottom - top + 1, right - left
+        if (not 36 <= h <= 47 or not 8 <= w <= 24 or abs(top - 11) > 5
+                or abs((left + right) / 2 - (20, 45, 69)[pos]) > 5):
+            return None
+        crop = strip[top:bottom+1]
+        glyphs.append(crop[((np.arange(41) + .5) * h / 41).astype(int)[:, None],
+                           ((np.arange(18) + .5) * w / 18).astype(int)])
+    digit, slash, six = glyphs
+    if (not .13 < slash.mean() < .34 or slash[:6, 12:].mean() < .32
+            or slash[-6:, :6].mean() < .32 or slash[:6, :6].any() or slash[-6:, 12:].any()):
+        return None
+
+    def loop_and_stem(a: np.ndarray) -> bool:
+        return (a[1:5, 5:13].mean() > .62 and a[11:28, :5].mean() > .66
+                and a[25:32, 13:].mean() > .66 and a[24:32, 7:11].mean() < .19
+                and a[36:40, 5:13].mean() > .66)
+
+    def is_six(a: np.ndarray) -> bool:
+        return (loop_and_stem(a) and a[11:16, 13:].mean() < .19
+                and a[17:22, 7:12].mean() > .54)
+
+    if not is_six(six):
+        return None
+    if loop_and_stem(digit) and digit[11:16, 13:].mean() > .68 and digit[12:28, 7:11].mean() < .19:
+        return 0
+    if observed in (0, 6):
+        # Require the whole title digit, including the open upper right,
+        # crossbar and lower hole. A clipped 0 or a 5 cannot become a 6.
+        return 6 if is_six(digit) and (digit != six).mean() <= .13 else None
+    return observed

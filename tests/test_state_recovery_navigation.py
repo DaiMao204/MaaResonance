@@ -84,6 +84,30 @@ class StateRecoveryNavigationTest(unittest.TestCase):
         self.controller.post_screencap.assert_called_once()
         self.controller.post_click.assert_called_once_with(197, 36)
 
+    def test_exchange_menu_prefers_verified_back_but_buy_sell_tabs_do_not(self):
+        self.home_visible()
+        self.hits["StateRecoveryNavigationBackProbe"] = [16, 14, 134, 45]
+        for y1, y2, score, point in ((307, 391, .99, (83, 36)), (656, 657, .99, (197, 36)),
+                                     (307, 391, .2, (197, 36)), (391, 307, .99, (197, 36))):
+            self.controller.post_click.reset_mock()
+            def recognize(name, image, override=None):
+                if name == "StateRecoveryNavigationExchangeMenu":
+                    self.assertIs(image, self.image)
+                    return types.SimpleNamespace(hit=True, all_results=[
+                        {"text": "我要买", "score": .99, "box": [781, y1, 76, 33]},
+                        {"text": "我要卖", "score": score, "box": [786, y2, 70, 29]},
+                    ])
+                return self.recognize(name, image, override)
+
+            self.context.run_recognition.side_effect = recognize
+            self.assertTrue(self.navigate()["clicked"])
+            self.controller.post_click.assert_called_once_with(*point)
+        del self.hits["StateRecoveryNavigationBackProbe"]
+        y1, y2 = 307, 391
+        self.controller.post_click.reset_mock()
+        self.assertEqual(self.navigate()["reason"], "button_absent")
+        self.controller.post_click.assert_not_called()
+
     def test_already_home_does_not_click_even_when_home_template_also_matches(self):
         for main_probe in (
             "StateRecoveryNavigationMainMapTemplateProbe",

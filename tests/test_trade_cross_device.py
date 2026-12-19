@@ -588,6 +588,81 @@ class CrossDeviceTradeTests(unittest.TestCase):
                 self.assertFalse(probed)
                 self.assertEqual(result["used"], used)
 
+    def test_mixed_scores_never_promote_cart_suffix_to_opening_inventory(self):
+        # MuMu overlapping 703/3 and PC 1096-capacity layouts. Change
+        # confidence only on the detached piece, including absent metadata.
+        for left, right in (("5+703", "3/1170"), ("1+", "941/1096"),
+                            ("１＋", "９４１／１０９６"), ("1", "941/1096"), ("1+942", "2/1096")):
+            for score in (.65, .2, None, float("nan")):
+                fields = [box(left, 1140, 395, score), box(right, 1205, 395)]
+                self.context.run_recognition.reset_mock()
+                self.context.run_recognition.return_value = page(*reversed(fields)).reco_detail
+                self.state.update(market_replan_failed=False)
+                with self.subTest(left=left, score=score), patch.object(trade, "_manual_two_city_cleanup_switch") as switch:
+                    self.assertFalse(trade.ManualTwoCityBusinessBuyPageReadyAction().run(self.context, page(*fields)))
+                    self.context.run_recognition.assert_called_once()
+                    self.assertNotIn("buy_selection_initial_cargo_load", self.state)
+                    self.assertNotIn("pre_buy_cleanup", self.state)
+                    switch.assert_not_called()
+        self.click.assert_not_called()
+
+    def test_only_clean_new_counter_can_resolve_a_partial_opening_load(self):
+        mixed = page(box("1+", 1140, 395, .65), box("941/1096", 1205, 395))
+        clean = page(box("5/1096", 1205, 395))
+        for drawer in (False, True):
+            self.context.run_recognition.reset_mock()
+            self.context.run_recognition.side_effect = ([mixed.reco_detail] if drawer else []) + [clean.reco_detail]
+            with self.subTest(drawer=drawer), patch.object(
+                trade, "_manual_two_city_close_buy_book_menu", return_value=(True, []),
+            ), patch.object(trade, "_manual_two_city_cleanup_switch") as switch:
+                opening = page(*self.book_drawer) if drawer else mixed
+                self.assertTrue(trade.ManualTwoCityBusinessBuyPageReadyAction().run(self.context, opening))
+                self.assertEqual(self.context.run_recognition.call_count, 1 + int(drawer))
+                self.assertEqual(self.state["buy_selection_initial_cargo_load"]["used"], 5)
+                switch.assert_not_called()
+        self.click.assert_not_called()
+
+    def test_transfer_checkout_and_sell_receipt_cannot_drop_a_weak_numeric_fragment(self):
+        self.state.update(initial_transfer_pending=True, buy_selection_initial_cargo_load={"used": 0, "capacity": 1096})
+        for left, right in (("1+", "941/1096"), ("3", "0+941/1096")):
+            self.context.run_recognition.return_value = page(
+                box("全部取消", 1190, 102), box("买入", 1074, 647), box("790988", 1212, 548),
+                box(left, 1140, 395, .65), box(right, 1205, 395),
+            ).reco_detail
+            with self.subTest(left=left):
+                preview = trade._manual_two_city_trade_preview(self.context, "buy")
+                self.assertIsNone(preview["load"])
+        for score in (None, .65, .99):
+            for prefix in ("1096-", "１０９６－", "9"):
+                entries = [dict(entry(prefix, 1137, 395), score=score), entry("0/1096", 1206, 395)]
+                with self.subTest(prefix=prefix, score=score):
+                    self.assertIsNone(trade._manual_two_city_sell_inventory(entries, 1096))
+        self.click.assert_not_called()
+
+    def test_exchange_field_ignores_the_other_rows_and_weak_isolated_symbols(self):
+        # PC #61 had a weak 3 at y=360 above the cargo row.
+        sample = page(box("3", 1179, 360, .19), box("-", 1140, 395, .18), box("0/1096", 1210, 395))
+        self.assertTrue(trade.ManualTwoCityBusinessBuyPageReadyAction().run(self.context, sample))
+        self.assertEqual(self.state["buy_selection_initial_cargo_load"]["used"], 0)
+        self.context.run_recognition.assert_not_called()
+        self.click.assert_not_called()
+
+    def test_mid_selection_crop_requires_the_entire_delta_or_a_clean_second_crop(self):
+        for prefix in ("1+", "１＋", "1", "＋"):
+            fields = page(box(prefix, 1140, 395), box("941/1096", 1205, 395)).reco_detail
+            raw = trade._ocr_entries_from_detail(fields, include_score=True)
+            with self.subTest(prefix=prefix):
+                self.assertIsNone(trade._manual_two_city_parse_buy_page_cargo_load(raw))
+                self.context.run_recognition.side_effect = [
+                    fields, page(box("1+941/1096", 1190, 395)).reco_detail,
+                ]
+                cargo, _ = trade._manual_two_city_probe_buy_page_cargo_load(self.context, "Check", 1096)
+                self.assertEqual((cargo["used"], cargo["capacity"]), (942, 1096))
+        for left, right, total in (("1+1095", "5/1096", 1096), ("5+703", "3/1170", 708)):
+            fields = page(box(left, 1140, 395), box(right, 1205, 395)).reco_detail
+            raw = trade._ocr_entries_from_detail(fields, include_score=True)
+            self.assertEqual(trade._manual_two_city_parse_buy_page_cargo_load(raw)["used"], total)
+
     def test_opening_cart_detection_recovers_only_the_same_load(self):
         self.assertTrue(self.transfer(row=[box("1+942/1217", 1190, 395)], glyph=False))
         self.capture.assert_called_once()
@@ -671,7 +746,8 @@ class CrossDeviceTradeTests(unittest.TestCase):
 
     def cleanup_request(self, frames):
         argv = page(box("预计买入", 924, 103), box("修格里城", 238, 612), box("941/1096", 1196, 395))
-        with patch.object(trade, "_manual_two_city_click_ocr_text", return_value=(True, ["我要卖"])) as click, \
+        with patch.object(trade, "_manual_two_city_check_stock_before_cleanup", return_value=True), \
+                patch.object(trade, "_manual_two_city_click_ocr_text", return_value=(True, ["我要卖"])) as click, \
                 patch.object(trade, "_manual_two_city_ocr_entries", side_effect=frames):
             result = trade.ManualTwoCityBusinessBuyPageReadyAction().run(None, argv)
         return result, click.call_count

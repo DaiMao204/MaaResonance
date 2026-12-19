@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import time
 from types import SimpleNamespace
 import traceback
 from typing import Any
@@ -21,7 +22,9 @@ from agent.planning_lobby import wait_for_planning_lobby
 from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
-from agent.utils.lobby_nav import dismiss_reward_popup_if_present, is_stopping, open_drawer, return_to_lobby
+from agent.utils.lobby_nav import (
+    dismiss_reward_popup_if_present, is_stopping, open_drawer, return_to_lobby, unobstructed_lobby,
+)
 from agent.utils.mall_nav import read_drawer_uid
 from maa_resonance.logic.activity_hub import ACTIVITY_HUB_SIDEBAR_ROI, is_activity_hub_entries
 from maa_resonance.logic.daily_routine import (
@@ -33,8 +36,9 @@ from maa_resonance.logic.daily_routine import (
 from maa_resonance.logic.numeric_ocr import parse_fraction, parse_integer, unique_value
 from maa_resonance.logic.planning.ocr_amounts import entry_score
 from maa_resonance.logic.planning.island_scanner import (
-    ISLAND_TRASH_COLUMNS_ROI, ISLAND_TRASH_FEEDBACK_ROI, _entry_center,
-    has_visible_island_zero_revenue,
+    ISLAND_TRASH_COLUMNS_ROI, ISLAND_TRASH_FEEDBACK_ROI, _entry_box, _entry_center,
+    has_visible_island_zero_revenue, island_footer_zero_candidate,
+    island_todo_has_pending, island_todo_resolved_rows,
     is_island_expand_limit, is_island_invest_result_entries, island_invest_confirm_point,
     island_trash_blocked_notice, island_visitor_bonus, reconcile_island_visitors,
 )
@@ -102,7 +106,6 @@ from maa_resonance.logic.planning import (
     ISLAND_TODO_BUTTONS_ROI,
     ISLAND_TODO_HEADER_ROI,
     ISLAND_TODO_LEVEL_ROI,
-    ISLAND_TODO_TITLES_ROI,
     ISLAND_TOP_BAR_ROI,
     ISLAND_TRASH_ACTIONS_ROI,
     ISLAND_TRASH_HEADER_ROI,
@@ -177,6 +180,8 @@ class _IslandExecState:
     trash_blocks_collected: int = 0
     own_monsters_cleared: int = 0
     todo_rewards_claimed: int = 0
+    todo_state: str = "unchecked"
+    zero_footer_candidate: bool = False
     friend_visits: int = 0
     friend_trash_cleaned: int = 0
     friend_clean_attempts: int = 0
@@ -439,7 +444,20 @@ def _read_live_own_monster_count(context: Context, frame: Any, prefix: str) -> i
     return parsed.get("active_monsters") if "visitors_current" in parsed else None
 
 
+def _island_loading_bar(frame: Any) -> bool:
+    """The thin white progress bar is separate from the changing loading caption."""
+    if getattr(frame, "shape", ()) != (720, 1280, 3):
+        return False
+    # The filled line starts at x=40, y=666 on the normalized screen. Require
+    # contrast on both sides so a white panel or a flash cannot prolong a wait.
+    band = frame[660:676, 48:240].min(axis=2)
+    return bool((band[6:9] >= 230).mean() > .94 and (band[:3] >= 230).mean() < .5
+                and (band[-3:] >= 230).mean() < .5)
+
+
 def _can_return_from_island(context: Context, prefix: str, frame: Any) -> bool:
+    if _island_loading_bar(frame):
+        return False
     if _is_on_island_main(context, frame, f"{prefix}Main"):
         return True
     sidebar = ocr_roi(context, frame, f"{prefix}Activity", ACTIVITY_HUB_SIDEBAR_ROI)
@@ -453,7 +471,29 @@ def _can_return_from_island(context: Context, prefix: str, frame: Any) -> bool:
 
 def _return_to_lobby_from_island(context: Context, prefix: str) -> bool:
     returned = return_to_lobby(context, prefix, back_from=_can_return_from_island)
-    return returned or wait_for_planning_lobby(context, prefix)
+    if returned or wait_for_planning_lobby(context, prefix):
+        return True
+    # MuMu can still be at 89% after the usual five observations. Only an
+    # actual loading frame extends the wait. Never navigate a second time.
+    deadline = time.monotonic() + 120
+    settling = 0
+    for attempt in range(81):
+        if is_stopping(context) or time.monotonic() > deadline:
+            return False
+        frame = safe_screencap(context)
+        if frame is None or is_stopping(context):
+            return False
+        if _island_loading_bar(frame):
+            settling = 3
+        else:
+            if unobstructed_lobby(context, f"{prefix}Loaded{attempt}", frame):
+                return not is_stopping(context)
+            if not settling:
+                return False
+            settling -= 1
+        if attempt == 80 or not sleep_with_stop(context, 1.5):
+            return False
+    return False
 
 
 def _navigate_lobby_to_island(context: Context, prefix: str) -> tuple[bool, str, dict[str, int], str]:
@@ -735,7 +775,8 @@ def _maybe_exec_island_invest(
         # 直扣卡可能立即弹出专属结算层，也可能在付款确认后才出现。
         result_visible = is_island_invest_result_entries(conf_e)
         if not result_visible:
-            dismiss_reward_popup_if_present(context, f"{prefix}InvReward{step}")
+            if not dismiss_reward_popup_if_present(context, f"{prefix}InvReward{step}"):
+                break
             after_img = safe_screencap(context)
             if after_img is None:
                 break
@@ -823,6 +864,98 @@ def _maybe_exec_island_invest(
             break
 
 
+def _ops_coin_visible(image: Any, cx: int) -> bool:
+    """The coin has a filled, shaded interior. A gold leading digit has thin strokes."""
+    import numpy as np
+
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.dtype != np.uint8:
+        return False
+    h, w, channels = image.shape
+    if h < 720 or w * 9 != h * 16 or channels < 3:
+        return False
+    ys = np.arange(630, 651) * h // 720
+    xs = np.arange(cx - 10, cx + 11) * w // 1280
+    b, g, r = image[ys[:, None], xs, :3].astype(np.int16).transpose(2, 0, 1)
+    gold = (r > 95) & (r - b > 70) & (g - b > 44)
+    return bool(315 <= gold.sum() <= 395 and gold[4:17, 4:17].sum() >= 165
+                and gold[7:14].sum(axis=1).min() >= 17
+                and r[3:7, 4:-4].mean() - r[-7:-3, 4:-4].mean() >= 35)
+
+
+def _ops_coin_boundary(image: Any, x: int) -> bool:
+    """The OCR boxes may overlap, but the coin and the first digit must be separate."""
+    import numpy as np
+
+    if not _ops_coin_visible(image, x - 9):
+        return False
+    h, w = image.shape[:2]
+    ys = np.arange(629, 652) * h // 720
+    xs = np.arange(x, x + 22) * w // 1280
+    b, g, r = image[ys[:, None], xs, :3].astype(np.int16).transpose(2, 0, 1)
+    ink = (r > 95) & (r - b > 70) & (g - b > 44)
+    # The right edge of the solid icon ends inside the OCR box. Require
+    # empty columns before the next glyph, without trimming the OCR crop.
+    columns = ink.sum(axis=0)
+    return bool(columns[0] >= 10 and any(
+        not columns[i:i+3].any() and columns[i+3:].max() >= 8 for i in range(1, 8)
+    ))
+
+
+def _reread_ops_revenue(
+    context: Context, image: Any, prefix: str, footer: list[dict[str, Any]],
+) -> int | None:
+    """Recheck a right-aligned amount when the adjacent coin looks like a small digit."""
+    anchors = {"当前收益": (723, 644), "税后分成": (1033, 660), "收钱": (1169, 646)}
+    amounts = []
+    for entry in footer:
+        text = str(entry.get("text") or "").strip()
+        anchor = anchors.pop(text.strip("（）()"), None)
+        if "score" not in entry:
+            return None
+        if anchor:
+            center = _entry_center(entry)
+            if (not center or entry_score(entry) < .8
+                    or abs(center[0] - anchor[0]) > 15 or abs(center[1] - anchor[1]) > 8):
+                return None
+            continue
+        box = _entry_box(entry)
+        if not box or not text.isascii() or not (text.isdigit() or text in ("x", "X")):
+            return None
+        amounts.append((box, text, entry_score(entry)))
+    if anchors or len(amounts) not in (2, 3):
+        return None
+    *fragments, ((x, y, w, h), digits, score) = sorted(amounts)
+    if not (digits.isdigit() and score >= .8 and 900 <= x < 1060 and 1066 <= x + w <= 1076
+            and 623 <= y <= 631 and 20 <= h <= 30 and y + h <= 655):
+        return None
+    # One icon can appear as "3" or as two small boxes ("x", "1").
+    # Both must fit the icon. Never remove a full-height leading digit.
+    for (sx, sy, sw, sh), tiny, weak in fragments:
+        if not (0 < weak < .5 and len(tiny) == 1 and 5 <= sw <= 20 and 5 <= sh <= 15
+                and abs(sy + sh / 2 - 640) <= 5):
+            return None
+    value = parse_integer(digits)
+    if not value:
+        return None
+    (sx, _, sw, _), tiny, _ = fragments[0]
+    if len(fragments) == 1 and tiny.isdigit() and 0 <= x - (sx + sw) <= 9:
+        if not _ops_coin_visible(image, round(sx + sw / 2)):
+            return None
+    else:
+        if not (12 <= x - sx <= 20 and all(box[0] + box[2] <= x + 5 for box, _, _ in fragments)
+                and _ops_coin_boundary(image, x)):
+            return None
+    # Use this very frame. A weak, split, conflicting or clipped reread cannot
+    # authorize collection. This recovery is never used as proof of a deposit.
+    narrow = _spending_ocr(context, image, f"{prefix}OpsRevenueDigits", (x, 621, 1082 - x, 33))
+    if len(narrow) != 1 or entry_score(narrow[0]) < .8:
+        return None
+    center = _entry_center(narrow[0])
+    if not center or abs(center[0] - (x + w / 2)) > 6 or abs(center[1] - 640) > 5:
+        return None
+    return value if str(narrow[0].get("text") or "").strip() == digits else None
+
+
 def _scan_and_maybe_claim_ops(
     context: Context,
     prefix: str,
@@ -860,8 +993,13 @@ def _scan_and_maybe_claim_ops(
     met_e = _spending_ocr(context, img, f"{prefix}OpsMetrics", ISLAND_OPS_METRICS_ROI)
     foot_e = _spending_ocr(context, img, f"{prefix}OpsFooter", ISLAND_OPS_FOOTER_ROI)
     ops_data = parse_island_ops_overview(stay_e, met_e, foot_e)
-    if "pending_revenue_coins" not in ops_data and has_visible_island_zero_revenue(img, foot_e):
-        ops_data["pending_revenue_coins"] = 0
+    if "pending_revenue_coins" not in ops_data:
+        if has_visible_island_zero_revenue(img, foot_e):
+            ops_data["pending_revenue_coins"] = 0
+        elif (pending_check := _reread_ops_revenue(context, img, prefix, foot_e)) is not None:
+            ops_data["pending_revenue_coins"] = pending_check
+    state.zero_footer_candidate = ("pending_revenue_coins" not in ops_data
+                                   and island_footer_zero_candidate(foot_e))
     visitor_readings = [ops_data["total_visitors"]] if "total_visitors" in ops_data else []
 
     pending = ops_data.get("pending_revenue_coins")
@@ -872,8 +1010,8 @@ def _scan_and_maybe_claim_ops(
         if tap_point(context, f"{prefix}ClaimRev", collect_pt):
             claim_submitted = True
             sleep_with_stop(context, 1.1)
-            dismiss_reward_popup_if_present(context, f"{prefix}ClaimRevReward")
-            after_img = safe_screencap(context)
+            cleared = dismiss_reward_popup_if_present(context, f"{prefix}ClaimRevReward")
+            after_img = safe_screencap(context) if cleared else None
             if after_img is not None:
                 after_foot = _spending_ocr(context, after_img, f"{prefix}OpsAfterFoot", ISLAND_OPS_FOOTER_ROI)
                 after_stay = ocr_roi(context, after_img, f"{prefix}OpsAfterStay", ISLAND_OPS_STAY_DAYS_ROI)
@@ -1013,12 +1151,16 @@ def _scan_exchange_shop_readonly(
         else None,
         initial_delay=1.0,
         interval=0.45,
-        max_checks=4,
+        # The exchange header can first appear on the fifth frame. Observe
+        # without tapping the underlying island or any exchange button.
+        max_checks=12,
         screencap_fn=safe_screencap,
         sleep_fn=sleep_with_stop,
     )
-    if aborted or not ok or img is None:
-        _record_diag(diag, "scan", "exchange_shop_miss", "未能打开海岛兑换处界面（已安全返回）", level="WARNING")
+    if aborted:
+        return {}
+    if not ok or img is None:
+        _record_diag(diag, "scan", "exchange_shop_miss", "未能确认海岛兑换处界面，跳过本次读取。", level="WARNING")
         _ensure_on_island_main(context, f"{prefix}ExchMissBack")
         return {}
     cur_e = ocr_roi(context, img, f"{prefix}ExchCur", ISLAND_EXCHANGE_CURRENCIES_ROI)
@@ -1255,8 +1397,8 @@ def _scan_and_maybe_expand_island(
     if tap_point(context, f"{prefix}ExpConfirm", confirm_pt):
         state.expansion_submitted = True
         sleep_with_stop(context, 1.4)
-        dismiss_reward_popup_if_present(context, f"{prefix}ExpReward")
-        after_img = safe_screencap(context)
+        cleared = dismiss_reward_popup_if_present(context, f"{prefix}ExpReward")
+        after_img = safe_screencap(context) if cleared else None
         still_open = bool(
             after_img is not None
             and is_island_expand_modal_entries(
@@ -1398,11 +1540,11 @@ def _scan_and_maybe_collect_trash(
                 if notice:
                     trash_info["collection_blocked"] = True
         sleep_with_stop(context, 0.85)
-        dismiss_reward_popup_if_present(context, f"{prefix}TrashReward")
+        cleared = dismiss_reward_popup_if_present(context, f"{prefix}TrashReward")
         stored_after = stored_before
         confirmed = False
         # 收取会直接把垃圾转移到列车压缩区，不一定有奖励弹窗。只等待回读，不重复点击。
-        for attempt in range(3):
+        for attempt in range(3 if cleared else 0):
             if attempt and not sleep_with_stop(context, 0.55):
                 break
             after_img = safe_screencap(context)
@@ -1465,6 +1607,7 @@ def _exec_claim_todo_rewards(
     state: _IslandExecState,
     diag: IslandDiagnosticRecorder | None = None,
 ) -> int:
+    state.todo_state = "unverified"
     if not tap_point(context, f"{prefix}OpenTodo", ISLAND_TODO_BTN_POINT):
         state.skipped.append(IslandActionOutcome(
             stage="claim_todo", action_type="claim_todo", target="事项一览",
@@ -1500,21 +1643,15 @@ def _exec_claim_todo_rewards(
         _ensure_on_island_main(context, f"{prefix}TodoMissBack")
         return 0
 
-    def _read_todo_state(frame: Any, tag: str) -> tuple[list[tuple[int, int]], tuple[int, int, str], list[dict[str, Any]]]:
-        btn_entries = ocr_roi(context, frame, f"{prefix}TodoBtns{tag}", ISLAND_TODO_BUTTONS_ROI)
-        title_entries = ocr_roi(context, frame, f"{prefix}TodoTitles{tag}", ISLAND_TODO_TITLES_ROI)
+    def _read_todo_state(frame: Any, tag: str) -> tuple[list[tuple[int, int]], tuple[int, int], list[dict[str, Any]]]:
+        btn_entries = ocr_roi(context, frame, f"{prefix}TodoBtns{tag}", ISLAND_TODO_BUTTONS_ROI, include_score=True)
         pts = find_island_todo_claim_points(btn_entries)
-        titles_key = "".join(
-            str(e.get("text") or "").replace(" ", "")
-            for e in title_entries
-            if isinstance(e, dict)
-        )[:120]
-        sig = (len(pts), pts[0][1] // 12 if pts else -1, titles_key)
+        sig = (len(pts), pts[0][1] // 12 if pts else -1)
         return pts, sig, btn_entries
 
     claimed = 0
     cur = img
-    unchanged_sig: tuple[int, int, str] | None = None
+    unchanged_sig: tuple[int, int] | None = None
     tried_alt_y = False
     stopped_unchanged = False
 
@@ -1525,8 +1662,10 @@ def _exec_claim_todo_rewards(
             cur = safe_screencap(context)
         if cur is None:
             break
-        claim_pts, before_sig, _ = _read_todo_state(cur, f"{step}")
+        claim_pts, before_sig, buttons = _read_todo_state(cur, f"{step}")
         if not claim_pts:
+            if island_todo_resolved_rows(buttons) and not island_todo_has_pending(buttons):
+                state.todo_state = "clear"
             break
 
         if before_sig == unchanged_sig:
@@ -1580,7 +1719,11 @@ def _exec_claim_todo_rewards(
         after_lvl = ocr_roi(context, after_img, f"{prefix}TodoLvlAfter{step}", ISLAND_TODO_LEVEL_ROI)
         still_on_todo = is_island_todo_entries(after_btns + after_lvl)
 
-        if popup_seen or (still_on_todo and after_sig != before_sig):
+        # OCR title jitter alone cannot confirm a reward or reset the tap limit.
+        resolved = island_todo_resolved_rows(after_btns)
+        if popup_seen or (still_on_todo and len(after_pts) < len(claim_pts)
+                          and not island_todo_has_pending(after_btns, claim_pts[0][1])
+                          and any(abs(y - claim_pts[0][1]) <= 24 for y in resolved)):
             claimed += 1
             unchanged_sig = None
             tried_alt_y = False
@@ -1591,7 +1734,7 @@ def _exec_claim_todo_rewards(
                 f"成功领取第 {claimed} 项任务奖励（tap={tap_xy}, popup={popup_seen}）",
             )
         else:
-            unchanged_sig = before_sig
+            unchanged_sig = after_sig if after_pts and abs(after_pts[0][1] - claim_pts[0][1]) <= 16 else before_sig
             _record_diag(
                 diag,
                 "claim_todo",
@@ -1608,6 +1751,9 @@ def _exec_claim_todo_rewards(
                     "点击领取后界面已离开事项一览，停止继续领取并准备返回",
                     level="WARNING",
                 )
+            break
+        if not after_pts and resolved and not island_todo_has_pending(after_btns):
+            state.todo_state = "clear"
             break
         cur = after_img
 
@@ -1628,7 +1774,8 @@ def _exec_claim_todo_rewards(
         detail = (
             "检测到【领取】但点击圆钮与文字区均未触发领奖，已安全停止重复点击"
             if stopped_unchanged
-            else "已进入事项一览，当前画面未识别到可领取按钮，已跳过【追踪】及不完整标签。"
+            else "已进入事项一览，本屏未发现可领取按钮。" if state.todo_state == "clear"
+            else "已进入事项一览，未核实本屏领奖状态，未计入领取。"
         )
         state.skipped.append(
             IslandActionOutcome(
@@ -1665,6 +1812,40 @@ def _read_battle_result(context: Context, frame: Any, prefix: str) -> dict[str, 
         if amount:
             result[key] = amount
     return result
+
+
+def _friend_victory_rewards(entries: list[dict[str, Any]]) -> dict[str, int] | None:
+    """Friend victories may show no stability label. Read the entire settled reward row."""
+    anchors = {"作战胜利": (190, 453), "MVP": (123, 504)}
+    slots = (("coins", 722), ("shells", 826), ("tickets", 930))
+    result = {}
+    for entry in entries:
+        text = str(entry.get("text") or "").strip()
+        box = _entry_box(entry)
+        if not box:
+            continue
+        x, y, w, h = box
+        if text in anchors:
+            ax, ay = anchors[text]
+            if ("score" not in entry or entry_score(entry) < .9
+                    or abs(x + w / 2 - ax) > 20 or abs(y + h / 2 - ay) > 12):
+                return None
+            del anchors[text]
+        if x + w <= 722 or x >= 1033 or y + h <= 491 or y >= 527:
+            continue
+        # Right-aligned amounts. A split number, low score, extra symbol
+        # or text straddling adjacent slots invalidates the whole frame.
+        key = next((key for key, left in slots if left <= x and left + 86 <= x + w <= left + 103), None)
+        if (not key or key in result or "score" not in entry or entry_score(entry) < .9
+                or not 491 <= y <= 506 or not 12 <= h <= 25 or y + h > 527
+                or not text.isascii() or not text.isdigit() or text.startswith("0")
+                or not 5 * len(text) <= w <= 14 * len(text)):
+            return None
+        amount = parse_integer(text, max_digits=7)
+        if not amount:
+            return None
+        result[key] = amount
+    return result if not anchors and len(result) == len(slots) else None
 
 
 def _run_zero_cost_monster_battle(
@@ -1721,6 +1902,7 @@ def _run_zero_cost_monster_battle(
     visitor_bonus = None
     next_clicked = False
     reward_waits = 0
+    previous_friend_rewards = None
     for settle_step in range(18):
         frame = safe_screencap(context)
         if frame is None:
@@ -1746,6 +1928,7 @@ def _run_zero_cost_monster_battle(
 
         bonus = island_visitor_bonus(center_e)
         if bonus is not None:
+            previous_friend_rewards = None
             if victory_seen and visitor_bonus is None:
                 if not tap_point(context, f"{prefix}VisitorDismiss", (640, 550)):
                     return True, "visitor_dismiss_failed"
@@ -1754,6 +1937,11 @@ def _run_zero_cost_monster_battle(
                 return False, "stopped"
             continue
 
+        # Only use two independently complete, identical consecutive reads.
+        # Never merge drops across frames or infer the owner's stability.
+        friend_rewards = _friend_victory_rewards(center_e) if is_friend_island and victory_frame else None
+        confirmed_friend = friend_rewards if friend_rewards == previous_friend_rewards else None
+        previous_friend_rewards = friend_rewards
         right_e = ocr_roi(context, frame, f"{prefix}SettleRight{settle_step}", (1020, 500, 260, 220))
         next_pt = None
         for e in right_e:
@@ -1765,9 +1953,16 @@ def _run_zero_cost_monster_battle(
         if next_pt is not None and victory_seen and not next_clicked:
             if state is not None:
                 reward = _read_battle_result(context, frame, prefix)
+                if not reward and confirmed_friend:
+                    reward = confirmed_friend
                 # “下一步”可能早于稳定指数和掉落出现。重取整帧并重新定位按钮，
                 # 不沿用上一帧坐标，也不合并不同帧的奖励。
-                if not reward and reward_waits < 2 and settle_step < 17:
+                # Friend drops appear after the victory banner and can
+                # still be moving on the first full row. Allow two fresh,
+                # agreeing reads after several incomplete frames. This
+                # never sends another battle or settlement input.
+                reward_wait_limit = 5 if is_friend_island else 2
+                if not reward and reward_waits < reward_wait_limit and settle_step < 17:
                     reward_waits += 1
                     if not sleep_with_stop(context, 0.45):
                         return True, "stopped"
@@ -2202,7 +2397,11 @@ def _open_friends_drawer_and_visit_first(
         return failed("拜访前未能确认自家海岛主界面。")
     drawer_opened = False
     for attempt in range(2):
-        if not tap_point(context, f"{prefix}OpenDrawer{attempt}", ISLAND_FRIENDS_BTN_POINT):
+        # PC 偶发两次短按都未切页。仅对复核后的那次重试延长按下时间，不增加点击次数。
+        if is_stopping(context) or not tap_point(
+            context, f"{prefix}OpenDrawer{attempt}", ISLAND_FRIENDS_BTN_POINT,
+            **({"duration_ms": 270} if attempt else {}),
+        ):
             return failed("未能点击好友列表入口。")
         _, open_ok, aborted = poll_screen(
             context,
@@ -2223,6 +2422,7 @@ def _open_friends_drawer_and_visit_first(
         if attempt == 0:
             if check is None or not _is_on_island_main(context, check, f"{prefix}RetryMain"):
                 return failed("未确认好友列表或自家海岛主界面，已停止重试。")
+            _capture_diag(diag, "friends_drawer_retry", check)
             _record_diag(
                 diag,
                 "friends_social",
@@ -2394,8 +2594,8 @@ def _visit_friends_pass(
             if tap_point(context, f"{prefix}Clean{v_idx}", clean_pt):
                 state.friend_clean_attempts += 1
                 sleep_with_stop(context, 1.0)
-                dismiss_reward_popup_if_present(context, f"{prefix}CleanReward{v_idx}")
-                after_img = safe_screencap(context)
+                cleared = dismiss_reward_popup_if_present(context, f"{prefix}CleanReward{v_idx}")
+                after_img = safe_screencap(context) if cleared else None
                 if after_img is None or not _is_on_friend_island(context, after_img, f"{prefix}CleanChk{v_idx}"):
                     if not is_stopping(context):
                         state.fail("friends_social", "friend_clean_trash", "好友清扫", "清扫后未能确认好友海岛页面。")
@@ -2824,7 +3024,7 @@ class IslandPlanScanAction(CustomAction):
                 return CustomAction.RunResult(success=False)
             main_hud = parse_island_main_hud(
                 _spending_ocr(context, main_img, f"{prefix}HudTop", ISLAND_TOP_BAR_ROI),
-                ocr_roi(context, main_img, f"{prefix}HudLeft", ISLAND_LEFT_HUD_ROI),
+                _spending_ocr(context, main_img, f"{prefix}HudLeft", ISLAND_LEFT_HUD_ROI),
                 ocr_roi(context, main_img, f"{prefix}HudCnt", ISLAND_COUNTS_HUD_ROI, include_score=True),
                 ticket_entries=_spending_ocr(context, main_img, f"{prefix}HudTkt", ISLAND_TICKETS_ROI),
                 shell_entries=ocr_roi(context, main_img, f"{prefix}HudShl", ISLAND_SHELLS_ROI),
@@ -2941,7 +3141,7 @@ class IslandPlanScanAction(CustomAction):
                                             include_score=True)
                         post_hud = parse_island_main_hud(
                             _spending_ocr(context, post_img, f"{prefix}PostHudTop", ISLAND_TOP_BAR_ROI),
-                            ocr_roi(context, post_img, f"{prefix}PostHudLeft", ISLAND_LEFT_HUD_ROI),
+                            _spending_ocr(context, post_img, f"{prefix}PostHudLeft", ISLAND_LEFT_HUD_ROI),
                             post_cnt_e,
                             ticket_entries=_spending_ocr(context, post_img, f"{prefix}PostHudTkt", ISLAND_TICKETS_ROI),
                             shell_entries=ocr_roi(context, post_img, f"{prefix}PostHudShl", ISLAND_SHELLS_ROI),
@@ -2963,6 +3163,13 @@ class IslandPlanScanAction(CustomAction):
                                 context, frame, f"{prefix}RecheckTickets{idx}", ISLAND_TICKETS_ROI,
                             )))
                     diag.record("scan", "post_main_hud", "完成执行后主界面 HUD 刷新", data=post_hud)
+            elif (runtime_cfg.exec_mode == "plan_only" and not interrupted_reason and not is_stopping(context)
+                  and exec_state.zero_footer_candidate and main_hud.get("hud_pending_zero")):
+                frame = safe_screencap(context)
+                if frame is not None and _is_on_island_main(context, frame, f"{prefix}PlanPostMain"):
+                    post_hud = parse_island_main_hud((), _spending_ocr(
+                        context, frame, f"{prefix}PlanPostHudLeft", ISLAND_LEFT_HUD_ROI,
+                    ), ())
 
         if is_stopping(context):
             return CustomAction.RunResult(success=False)
@@ -3041,6 +3248,14 @@ class IslandPlanScanAction(CustomAction):
                     island_payload["scores"] = {**island_payload["scores"], **value}
                 elif key in island_payload:
                     island_payload[key] = value
+        # Display only. Never use this reconciliation to click or credit a claim.
+        if (exec_state.zero_footer_candidate and "pending_revenue_coins" not in ops_data
+                and main_hud.get("hud_pending_zero") and post_hud.get("hud_pending_zero")):
+            island_payload["pending_revenue_coins"] = 0
+            for outcome in exec_state.skipped:
+                if outcome.action_type == "collect_revenue":
+                    outcome.detail = "主界面前后两次确认待领收益为 0，未点击收钱。"
+            diag.record("claim_revenue", "zero_verified", "两次主界面读数均为零，仅更新报告。")
         island_count = post_hud.get("unlocked_islands")
         if island_count is None:
             island_count = expand_data.get("unlocked_islands", report_data.get("unlocked_islands", main_hud.get("unlocked_islands")))
@@ -3083,6 +3298,7 @@ class IslandPlanScanAction(CustomAction):
             IslandPlanOptions(
                 reserve_coins=runtime_cfg.reserve_coins,
                 trash_collection_blocked=trash_data.get("collection_blocked", False),
+                todo_state=exec_state.todo_state,
             ),
         )
         if coins_after is None:

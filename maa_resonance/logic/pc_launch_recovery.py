@@ -5,8 +5,10 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from maa_resonance.logic.activity_hub import is_activity_hub_entries
 from maa_resonance.logic.wake_up import (
-    WAKEUP_POPUP_SAFE_POINT, has_promotion, is_login_auth_blocker, is_title_start_screen, promotion_dismiss_point,
+    WAKEUP_POPUP_SAFE_POINT, has_promotion, is_loading_screen, is_login_auth_blocker,
+    is_title_start_screen, promotion_dismiss_point,
 )
 
 
@@ -20,7 +22,8 @@ class LaunchScreen:
 
 _GLYPHS = str.maketrans("資載確認進遊戲碼號帳戶錄實驗證機掃擊點經螢觸區關閉獲勵簽維檔檢準裝緩強製開離訊獎處",
                        "资载确认进游戏码号账户录实验证机扫击点经屏触区关闭获励签维档检准装缓强制开离讯奖处")
-_AUTH = re.compile(r"密码|短信|验证码|实名|手机号|身份证|(?:账号|帐号|账户|帐户|手机|扫码|密码|微信|QQ)(?:登录|登入)|^(?:登录|登入)$", re.I)
+_AUTH = re.compile(r"密码|短信|验证码|实名|手机号|身份证|(?:安全|滑动|人机|身份|请完成|请进行)验证|"
+                   r"(?:账号|帐号|账户|帐户|手机|扫码|密码|微信|QQ)(?:登录|登入)|^(?:登录|登入)$", re.I)
 _MANUAL = re.compile(r"客户端版本过低|下载最新客户端|前往(?:官网|应用商店)|清除.*(?:下载|缓存)|清空.*缓存|"
                      r"退出游戏|系统即将退出|自行重启|(?:下载|安装|校验|连接服务器|请求服务器)失败|校验不通过|"
                      r"网络不可用|边下边玩|完整资源版|下载将消耗流量")
@@ -60,11 +63,26 @@ def _update_progress(texts: list[str]) -> LaunchScreen | None:
     return LaunchScreen("progress", stage=stage, progress=(value, count, size))
 
 
+def _is_exchange_screen(items: list[tuple[str, tuple[int, int]]]) -> bool:
+    # Match separate controls, not a quest mentioning the exchange.
+    tabs = {t for t, (x, y) in items if 10 <= x < 430 and 625 <= y < 715}
+    return ({"我要买", "我要卖"} <= tabs
+            and any(t == "交易所" and 120 <= x < 330 and 510 <= y < 610 for t, (x, y) in items)
+            and any(t in ("预计买入", "预计卖出") and 830 <= x < 1020 and 65 <= y < 140
+                    for t, (x, y) in items))
+
+
 def classify_launch_screen(entries: list[dict[str, Any]]) -> LaunchScreen:
     items = [(re.sub(r"\s+", "", e["text"]).translate(_GLYPHS), (round(e["center_x"]), round(e["center_y"])))
              for e in entries]
     texts = [text for text, _ in items]
-    if is_login_auth_blocker(entries) or any(_AUTH.search(text) for text in texts):
+    exchange = _is_exchange_screen(items)
+    # Only the specific toolbar button is exempt. Credentials over that page
+    # (including a second password label) still take priority.
+    if is_login_auth_blocker(entries) or any(
+        _AUTH.search(text) for text, (x, y) in items
+        if not (exchange and text == "财富密码" and 240 <= x < 420 and 0 <= y < 65)
+    ):
         return LaunchScreen("auth")
     if any(_MANUAL.search(text) for text in texts):
         return LaunchScreen("manual")
@@ -94,9 +112,19 @@ def classify_launch_screen(entries: list[dict[str, Any]]) -> LaunchScreen:
 
     if has_exit_hint or any(t in ("确认", "确定", "取消", "同意", "拒绝", "关闭") for t in texts):
         return LaunchScreen("wait")
-    if any(t.startswith(("列车调度指令传输中", "正在环境中生成", "正在为列车内的乘客")) for t in texts):
+    # Preserve the update high-water timer. During the title fade, loading
+    # evidence takes precedence over an old "enter game" label.
+    progress = _update_progress(texts)
+    if progress:
+        return progress
+    # A lone percentage can also be the train durability meter in the lobby.
+    if is_loading_screen(entries, include_progress=is_title_start_screen(entries)):
         return LaunchScreen("wait")
+    if exchange:
+        return LaunchScreen("exchange")
+    if is_activity_hub_entries(entries):
+        return LaunchScreen("activity")
     for text, (x, y) in items:
         if 250 <= x < 1030 and 430 <= y < 680 and "进入游戏" in text and is_title_start_screen([{"text": text}]):
             return LaunchScreen("title", (x, y))
-    return _update_progress(texts) or LaunchScreen("observe")
+    return LaunchScreen("observe")

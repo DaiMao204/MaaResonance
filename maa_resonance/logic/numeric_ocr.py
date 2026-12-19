@@ -5,24 +5,34 @@ Only the caller knows whether a quantity may exceed its nominal capacity.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
-from typing import Any, Iterable, Mapping, TypeVar
+from typing import Any, Generic, Iterable, Literal, Mapping, TypeVar
 
 _T = TypeVar("_T")
 _WIDTH = str.maketrans("０１２３４５６７８９，／＋－−．％", "0123456789,/+--.%")
+_RATIO_MARKS = "/|｜丨∣Il⁄∕"
+_SCALES = {"": 1, "k": 1_000, "m": 1_000_000, "w": 10_000, "万": 10_000, "亿": 100_000_000, "b": 1_000_000_000}
+
+
+def entry_score(entry: Mapping[str, Any], *, require_score: bool = False) -> float | None:
+    """Absent scores are only valid in legacy offline inputs. Invalid is distinct from 0."""
+    if not isinstance(entry, Mapping):
+        return None
+    raw = entry.get("score", None if require_score else 1)
+    if isinstance(raw, bool):
+        return None
+    try:
+        score = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return score if 0 <= score <= 1 else None
 
 
 def trusted_entry(entry: Mapping[str, Any], *, min_score: float = 0.5) -> bool:
     """Legacy normalized entries have no score. Runtime unknown scores are explicit None."""
-    if not isinstance(entry, Mapping):
-        return False
-    raw = entry.get("score", 1)
-    if isinstance(raw, bool):
-        return False
-    try:
-        return 0 <= min_score <= float(raw) <= 1
-    except (TypeError, ValueError, OverflowError):
-        return False
+    score = entry_score(entry)
+    return score is not None and 0 <= min_score <= score
 
 
 def accepted_entries(
@@ -31,13 +41,18 @@ def accepted_entries(
     return [dict(e) for e in entries if trusted_entry(e, min_score=min_score)]
 
 
+def normalize_number_width(raw: str) -> str:
+    """Preserve spacing so amount parsers can validate thousands grouping."""
+    return raw.translate(_WIDTH) if isinstance(raw, str) else ""
+
+
 def normalize_number(raw: str) -> str:
-    return re.sub(r"\s+", "", raw.translate(_WIDTH)) if isinstance(raw, str) else ""
+    return re.sub(r"\s+", "", normalize_number_width(raw))
 
 
 def normalize_ratio(raw: str) -> str:
     """Normalize a separator between digits only in a known ratio field."""
-    return re.sub(r"(?<=[0-9])[|｜丨∣Il⁄∕](?=[0-9])", "/", normalize_number(raw))
+    return re.sub(rf"(?<=[0-9])[{_RATIO_MARKS}](?=[0-9])", "/", normalize_number(raw))
 
 
 def parse_integer(raw: str, *, max_digits: int = 12) -> int | None:
@@ -48,13 +63,114 @@ def parse_integer(raw: str, *, max_digits: int = 12) -> int | None:
     return int(digits) if len(digits) <= max_digits else None
 
 
-def parse_fraction(raw: str, *, max_digits: int = 8) -> tuple[int, int] | None:
+def parse_fraction(raw: str, *, max_digits: int = 8, allow_zero_total: bool = False) -> tuple[int, int] | None:
     left, slash, right = normalize_ratio(raw).partition("/")
     if not slash:
         return None
     current = parse_integer(left, max_digits=max_digits)
     total = parse_integer(right, max_digits=max_digits)
-    return (current, total) if current is not None and total else None
+    if current is None or total is None or (not total and not allow_zero_total):
+        return None
+    return current, total
+
+
+@dataclass(frozen=True)
+class NumericReading(Generic[_T]):
+    """One local field on one frame. Only 'ok' supplies a usable value."""
+    status: Literal["ok", "missing", "weak", "invalid", "conflict"]
+    value: _T | None = None
+    texts: tuple[str, ...] = ()
+
+
+def _field_box(entry: Mapping[str, Any]) -> tuple[int, int, int, int] | None:
+    box = entry.get("box")
+    if isinstance(box, Mapping) or box is None:
+        source = entry if box is None else box
+        box = [source.get(k) for k in ("x", "y", "w", "h")]
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        return None
+    try:
+        x, y, w, h = map(int, box)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return (x, y, w, h) if x >= 0 and y >= 0 and w > 0 and h > 0 else None
+
+
+def _split_fraction_text(entries: list[Mapping[str, Any]]) -> str:
+    # Only join "1" + "/4", "1/" + "4" or "1" + "/" + "4".
+    # A free digit next to a complete fraction must never extend either side.
+    if len(entries) not in (2, 3):
+        return ""
+    parts = []
+    for entry in entries:
+        box = _field_box(entry)
+        if box is None:
+            return ""
+        parts.append((box, normalize_number(entry["text"])))
+    parts.sort()
+    for ((x, y, w, h), left), ((xx, yy, _, hh), right) in zip(parts, parts[1:]):
+        if (not -3 <= xx - (x + w) <= 14 or abs((y + h / 2) - (yy + hh / 2)) > min(10, min(h, hh) / 2)
+                or (left[-1] not in _RATIO_MARKS and right[0] not in _RATIO_MARKS)):
+            return ""
+    return "".join(text for _, text in parts)
+
+
+def read_fraction(
+    entries: Iterable[Mapping[str, Any]], *, min_score: float = 0.5, max_digits: int = 8,
+    require_score: bool = True, allow_split: bool = False, allow_zero_total: bool = False,
+) -> NumericReading[tuple[int, int]]:
+    """Read one isolated fraction, including rejected boxes for conflict detection.
+
+    Pass only the numeric field, not labels or adjacent controls. A distinct
+    fragment cannot be discarded to make a partial number actionable. Apply
+    bounds such as current <= total in the task, not in the reader.
+    """
+    rows = [e for e in entries if isinstance(e, Mapping) and normalize_number(e.get("text"))]
+    texts = tuple(e["text"] for e in rows)
+    if not rows:
+        return NumericReading("missing")
+    values = {parse_fraction(text, max_digits=max_digits, allow_zero_total=allow_zero_total) for text in texts}
+    if len(values - {None}) > 1:
+        return NumericReading("conflict", texts=texts)
+    if any((score := entry_score(e, require_score=require_score)) is None
+           or not 0 <= min_score <= score for e in rows):
+        return NumericReading("weak", texts=texts)
+    if None not in values:
+        return NumericReading("ok", values.pop(), texts)
+    if len(values) > 1:
+        return NumericReading("conflict", texts=texts)
+    if allow_split:
+        pair = parse_fraction(_split_fraction_text(rows), max_digits=max_digits, allow_zero_total=allow_zero_total)
+        if pair is not None:
+            return NumericReading("ok", pair, texts)
+    return NumericReading("invalid", texts=texts)
+
+
+def parse_compact_amount(
+    raw: str, *, allow_billions: bool = False, balance_floor: bool = False, allow_yi: bool = True,
+) -> int | None:
+    """Parse a complete unsigned amount. A rounded balance is not an exact debit."""
+    if not isinstance(raw, str):
+        return None
+    text = normalize_number_width(raw).strip()
+    match = re.fullmatch(
+        r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:\s+[0-9]{3})+|[0-9]+)(?:(?:\.([0-9]+))?\s*([kKmMwW万亿bB]))?",
+        text,
+    )
+    if not match:
+        return None
+    number, decimal, unit = match.groups("")
+    unit = unit.lower()
+    digits = re.sub(r"[,\s]", "", number) + decimal
+    if len(digits) > 20 or (unit == "亿" and not allow_yi) or (unit == "b" and not allow_billions):
+        return None
+    scale = _SCALES[unit]
+    precision = 10 ** len(decimal)
+    value, rest = divmod(int(digits) * scale, precision)
+    if rest:
+        return None
+    # 12.3k can represent 12,251. Use a conservative lower bound for budget checks only.
+    return max(0, value - scale // (2 * precision)) if balance_floor and unit else value
 
 
 def parse_amount(raw: str) -> int | None:

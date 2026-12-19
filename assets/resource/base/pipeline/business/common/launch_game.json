@@ -12,6 +12,7 @@
         "next": [
             "LaunchGameAlreadyRunningTravelEvent",
             "LaunchGameAlreadyRunningTravelHud",
+            "LaunchGameAlreadyRunningBattleSelector",
             "LaunchGameAlreadyRunningFightActive",
             "LaunchGameAlreadyRunningByTemplate",
             "LaunchGameAlreadyRunningByOcr",
@@ -24,7 +25,6 @@
             "param": {
                 "expected": [
                     "护卫队迎击",
-                    "敌方等级",
                     "诱饵气球",
                     "立即返航"
                 ]
@@ -70,6 +70,76 @@
         },
         "post_delay": 200,
         "next": "LaunchGameComplete"
+    },
+    "LaunchGameAlreadyRunningBattleSelector": {
+        "recognition": "Or",
+        "any_of": ["LaunchGamePollutionView", "LaunchGameBountyView", "LaunchGameEventStageView"],
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "launch_game_already_running",
+                "custom_action_param": {
+                    "source": "battle_selector"
+                }
+            }
+        },
+        "post_delay": 200,
+        "next": "LaunchGameComplete"
+    },
+    "LaunchGamePollutionView": {
+        "recognition": "And",
+        "all_of": [
+            "AutoBattlePollutionTitle",
+            "AutoBattlePollutionThreat",
+            "AutoBattlePollutionEnemyLevel",
+            "AutoBattlePollutionGo"
+        ],
+        "action": "DoNothing"
+    },
+    "LaunchGameBountyView": {
+        "recognition": "And",
+        "all_of": ["SecurityAgencyRemoteTabs", "LaunchGameBountyTitle", "LaunchGameBountyCount"],
+        "action": "DoNothing"
+    },
+    "LaunchGameBountyTitle": {
+        "recognition": "OCR",
+        "expected": ["城市悬赏任务"],
+        "roi": [485, 88, 590, 58],
+        "threshold": 0.85,
+        "action": "DoNothing"
+    },
+    "LaunchGameBountyCount": {
+        "recognition": "OCR",
+        "expected": ["悬赏数量"],
+        "roi": [860, 12, 230, 52],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "LaunchGameEventStageView": {
+        "recognition": "And",
+        "all_of": ["LaunchGameEventStageTitle", "LaunchGameEventStageEnter", "LaunchGameEventStageAuto"],
+        "action": "DoNothing"
+    },
+    "LaunchGameEventStageTitle": {
+        "recognition": "OCR",
+        "expected": ["^调查报告 *0*[1-9][0-9]?$"],
+        "roi": [800, 85, 360, 80],
+        "threshold": 0.85,
+        "action": "DoNothing"
+    },
+    "LaunchGameEventStageEnter": {
+        "recognition": "OCR",
+        "expected": ["^破坏箱庭$"],
+        "roi": [860, 535, 370, 80],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "LaunchGameEventStageAuto": {
+        "recognition": "OCR",
+        "expected": ["^自动战斗$"],
+        "roi": [930, 640, 240, 75],
+        "threshold": 0.8,
+        "action": "DoNothing"
     },
     "LaunchGameAlreadyRunningByTemplate": {
         "recognition": {

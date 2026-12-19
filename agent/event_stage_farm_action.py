@@ -10,10 +10,10 @@ from maa.custom_recognition import CustomRecognition
 
 from agent.utils.action_helpers import ocr_roi, parse_action_param, poll_screen, swipe_points, tap_point
 from agent.utils.activity_hub_nav import open_activity_hub, select_activity_tab
-from agent.utils.input_guard import run_guarded_click, safe_screencap, sleep_with_stop
+from agent.utils.input_guard import resolve_click_target_point, run_guarded_click, safe_screencap, sleep_with_stop
 from agent.utils.lobby_nav import is_stopping, return_to_lobby
 from agent.utils.network_guard import exit_on_network_restart, retry_on_network_restart
-from maa_resonance.logic.daily_routine import REWARD_POPUP_TOP_SAFE_POINT
+from maa_resonance.logic.daily_routine import REWARD_POPUP_TOP_SAFE_POINT, is_top_back_button_visible
 from maa_resonance.logic.event_stage_farm import (
     LOW_CLARITY_CANCEL_POINT,
     LOW_CLARITY_CONFIRM_POINT,
@@ -118,6 +118,19 @@ def _checked_enter_point(context: Context, img: Any, prefix: str, target: str) -
     if not is_stage_detail_open(titles, buttons, target):
         return None
     return find_stage_enter_button_point(buttons)
+
+
+def _stage_formation_visible(context: Context, img: Any, prefix: str) -> bool:
+    """Confirm the formation toolbar and start control on one fresh, unobscured frame."""
+    if not is_top_back_button_visible(img):
+        return False
+    header = _stage_ocr(context, img, f"{prefix}Header", [1000, 15, 270, 90])
+    labels = {"".join(e["text"].split()) for e in header}
+    if not (labels & {"快速编队", "快速编"} and "清空编队" in labels):
+        return False
+    button = _stage_ocr(context, img, f"{prefix}Start", [1100, 230, 180, 360])
+    words = {"".join(e["text"].split()).upper() for e in button}
+    return bool(words & {"STARTBATTLE", "开始作战"} or {"开始", "作战"} <= words)
 
 
 def _turn_off_repeat(context: Context, prefix: str, target: str) -> tuple[int, int] | None:
@@ -287,6 +300,7 @@ class EventStageFarmNavigateAction(CustomAction):
         state["auto_wait_ticks"] = 0
         state["auto_toggle_attempts"] = 0
         state["done"] = False
+        state.pop("pending_formation", None)
 
         prefix = f"{argv.node_name}_Nav"
         params = _resolve_stage_params(context, argv)
@@ -378,6 +392,13 @@ class EventStageFarmDetailStepAction(CustomAction):
         target = _target_stage_name(state, params)
         enter_pt = _checked_enter_point(context, img, prefix, target)
         if enter_pt is None:
+            # The recognizer can still see the old detail after EnterStage,
+            # while this action already sees formation. Yield once without
+            # clicking or skipping the configured formation checks.
+            if (state.pop("pending_formation", None) == (target, state["completed_runs"])
+                    and not state["done"] and not is_stopping(context)
+                    and _stage_formation_visible(context, img, f"{prefix}Transition")):
+                return CustomAction.RunResult(success=not is_stopping(context))
             print(f"[EventStageFarm] 关卡详情或挑战按钮与目标「{target}」不符，停止刷关。", flush=True)
             return CustomAction.RunResult(success=False)
 
@@ -425,8 +446,44 @@ class EventStageFarmDetailStepAction(CustomAction):
 
         if not tap_point(context, f"{prefix}EnterStage", enter_pt):
             return CustomAction.RunResult(success=False)
+        state["pending_formation"] = (target, state["completed_runs"])
         sleep_with_stop(context, 1.2)
         return CustomAction.RunResult(success=not is_stopping(context))
+
+
+@AgentServer.custom_action("event_stage_farm_start_battle")
+class EventStageFarmStartBattleAction(CustomAction):
+    """Bound repeated formation clicks until a new settlement is counted."""
+
+    @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
+    def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+        state = _stage_state(context, argv)
+        params = _resolve_stage_params(context, argv)
+        limit = parse_run_count_limit(params.get("run_count", 0))
+        point = resolve_click_target_point(getattr(argv, "box", None))
+        if (state["done"] or is_stopping(context) or not point
+                or not (1140 <= point[0] <= 1250 and 310 <= point[1] <= 430)
+                or (params.get("run_mode") == "fixed_count" and limit and state["completed_runs"] >= limit)):
+            return CustomAction.RunResult(success=False)
+        attempts = state.get("formation_attempts", 0)
+        if attempts:
+            frame = safe_screencap(context)
+            if frame is None or is_stopping(context):
+                return CustomAction.RunResult(success=False)
+            if not _stage_formation_visible(context, frame, f"{argv.node_name}Recheck"):
+                # A transition to battle can race the pipeline. Return to the
+                # loop once, with no new input or fresh retry budget.
+                if state.get("formation_recheck_missed") or is_stopping(context):
+                    return CustomAction.RunResult(success=False)
+                state["formation_recheck_missed"] = True
+                return CustomAction.RunResult(success=True)
+        if attempts >= 2:
+            print("[EventStageFarm] 已尝试开战两次，仍停留在编队页面，停止刷关。", flush=True)
+            return CustomAction.RunResult(success=False)
+        state.pop("pending_formation", None)
+        state["formation_attempts"] = attempts + 1
+        ok = run_guarded_click(context, f"{argv.node_name}GuardedTap", *point)
+        return CustomAction.RunResult(success=ok)
 
 
 @AgentServer.custom_action("event_stage_farm_settle_next")
@@ -448,6 +505,9 @@ class EventStageFarmSettleNextAction(CustomAction):
         if ok and not state.get("settlement_counted"):
             state["completed_runs"] = int(state["completed_runs"]) + 1
             state["settlement_counted"] = True
+            state.pop("pending_formation", None)
+            state.pop("formation_attempts", None)
+            state.pop("formation_recheck_missed", None)
             state["auto_wait_ticks"] = 0
             state["auto_toggle_attempts"] = 0
             print(f"[EventStageFarm] 本轮已完成第 {state['completed_runs']} 场结算。", flush=True)
