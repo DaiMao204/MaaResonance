@@ -19,38 +19,9 @@
     },
     "AccountProfileCityUnlockMapReady": {
         "recognition": {
-            "type": "OCR",
+            "type": "Custom",
             "param": {
-                "expected": [
-                    "路线图",
-                    "前往目的地",
-                    "当前站点",
-                    "当前城市",
-                    "图示",
-                    "导航至",
-                    "主线任务车站",
-                    "7号自由港",
-                    "武林源",
-                    "阿妮塔战备工厂",
-                    "阿妮塔能源研究所",
-                    "阿妮塔发射中心",
-                    "汇流塔",
-                    "海角城",
-                    "远星大桥",
-                    "贡露城",
-                    "澄明数据中心",
-                    "修格里城",
-                    "铁盟哨站",
-                    "曼德矿场",
-                    "淘金乐园",
-                    "荒原站",
-                    "云岫桥基地",
-                    "栖羽站",
-                    "岚心城",
-                    "黑月游乐城",
-                    "维蒂林场",
-                    "塔图站"
-                ]
+                "custom_recognition": "route_map_zoom_ready"
             }
         },
         "action": {
@@ -62,17 +33,24 @@
     },
     "AccountProfileCityUnlockZoomOut001": {
         "recognition": {
-            "type": "DirectHit"
-        },
-        "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    1152,
-                    584
-                ]
+                "custom_recognition": "route_map_zoom_ready"
             }
         },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target": [
+                        1152,
+                        584
+                    ]
+                }
+            }
+        },
+        "pre_delay": 0,
         "post_delay": 500,
         "next": "AccountProfileCityUnlockProbe001MoveToCity"
     },

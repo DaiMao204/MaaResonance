@@ -28,6 +28,7 @@ COOP_BOSS_SLOT_FALLBACKS: dict[str, tuple[int, int]] = {
     "right": (1045, 260),
 }
 COOP_REWARD_TAB_CENTERS_X = (403, 639, 874)
+COOP_REWARD_ROW_CENTERS_Y = (135, 279, 422)
 
 _DIGIT_CONFUSIONS = str.maketrans({
     "O": "0",
@@ -323,7 +324,7 @@ def choose_coop_difficulty_point(
 
 def is_coop_reward_screen_entries(entries: list[dict[str, Any]]) -> bool:
     """Return True when the ASSAULT REPORT (攻坚战果) modal is open."""
-    texts = [_clean(e.get("text")).upper() for e in entries if isinstance(e, dict)]
+    texts = [_clean(e.get("text")).upper() for e in entries if trusted_entry(e, min_score=.7)]
     return any("BOSS血量降低至" in t or "需要参与挑战次数" in t or "ASSAULTREPORT" in t for t in texts)
 
 
@@ -342,20 +343,86 @@ def parse_coop_reward_tabs(tab_entries: list[dict[str, Any]]) -> list[tuple[str,
         if center is not None and 610 <= center[1] <= 665:
             for x in COOP_REWARD_TAB_CENTERS_X:
                 if abs(center[0] - x) <= 85:
+                    if x in tabs and tabs[x][0] != cleaned:
+                        return []
                     tabs[x] = (cleaned, center)
                     break
-    if len(tabs) != len(COOP_REWARD_TAB_CENTERS_X):
+    if len({label for label, _ in tabs.values()}) != len(COOP_REWARD_TAB_CENTERS_X):
         return []
     return [tabs[x] for x in COOP_REWARD_TAB_CENTERS_X]
 
 
-def coop_reward_status_visible(entries: list[dict[str, Any]]) -> bool:
-    """A report title or decoration alone does not establish reward status."""
-    return any(
-        trusted_entry(e, min_score=.7)
-        and _clean(e.get("text")).upper() in {"已领取", "暂未达成", "未达成", "未解锁", "未开放", "CLAIMD", "CLAIMED"}
-        for e in entries
-    )
+def selected_coop_reward_tab(image: Any) -> int | None:
+    """Require one blue tab and two dark tabs on both sides of the name and HP labels."""
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[:2] != (720, 1280) or image.shape[2] < 3:
+        return None
+    # PC and MuMu show BGR ~235/140/88 when selected, ~35/35/35 otherwise.
+    # Both flanks must agree even if all three bosses have identical rewards.
+    strips = np.array([
+        [image[629:671, x + offset:x + offset + 22, :3] for offset in (-94, 72)]
+        for x in COOP_REWARD_TAB_CENTERS_X
+    ], dtype=np.int16)
+    b, g, r = np.moveaxis(strips, -1, 0)
+    blue = (b >= 165) & (b - g >= 45) & (g - r >= 20)
+    dark = (strips.max(axis=-1) <= 86) & (np.ptp(strips, axis=-1) < 22)
+    selected = (blue.mean(axis=(-2, -1)) >= .75).all(axis=1)
+    inactive = (dark.mean(axis=(-2, -1)) >= .75).all(axis=1)
+    return int(selected.argmax()) if selected.sum() == 1 and inactive.sum() == 2 else None
+
+
+def coop_reward_tiers(header: list[dict[str, Any]]) -> list[tuple[int, int]] | None:
+    """Identify the three visible tiers by boss HP and required participation, not screen position."""
+    health = [set() for _ in COOP_REWARD_ROW_CENTERS_Y]
+    required = [set() for _ in COOP_REWARD_ROW_CENTERS_Y]
+    for entry in header:
+        if not trusted_entry(entry, min_score=.7):
+            continue
+        center = _entry_center(entry)
+        if center is None:
+            continue
+        x, y = center
+        text = _clean(entry.get("text"))
+        for row, cy in enumerate(COOP_REWARD_ROW_CENTERS_Y):
+            if abs(y - cy) > 40:
+                continue
+            if 480 <= x <= 590 and re.fullmatch(r"[0-9]{1,3}[%％]", text):
+                health[row].add(int(text[:-1]))
+            if 520 <= x <= 740 and text.startswith("需要参与挑战次数"):
+                count = parse_fraction(text.removeprefix("需要参与挑战次数"), max_digits=3)
+                if count is not None:
+                    required[row].add(count[1])
+    if any(len(values) != 1 for values in health + required):
+        return None
+    tiers = [(next(iter(hp)), next(iter(goal))) for hp, goal in zip(health, required)]
+    if (any(hp > 100 for hp, _ in tiers) or len({hp for hp, _ in tiers}) != len(tiers)
+            or len({goal for _, goal in tiers}) != len(tiers)):
+        return None
+    return tiers
+
+
+def coop_reward_rows(entries: list[dict[str, Any]]) -> list[tuple[str, tuple[int, int] | None]] | None:
+    """Resolve every reward row. An unrelated claimed row cannot confirm a tap."""
+    rows: list[list[dict[str, Any]]] = [[], [], []]
+    for entry in entries:
+        if not trusted_entry(entry, min_score=.7):
+            continue
+        center = _entry_center(entry)
+        if center is None or not 1060 <= center[0] <= 1250:
+            continue
+        for idx, y in enumerate(COOP_REWARD_ROW_CENTERS_Y):
+            if abs(center[1] - y) <= 40:
+                rows[idx].append(entry)
+                break
+    statuses = []
+    for row in rows:
+        labels = {_clean(e.get("text")).upper() for e in row}
+        point = find_coop_reward_claim_point(row)
+        claimed = bool(labels & {"已领取", "CLAIMD", "CLAIMED"})
+        locked = bool(labels & {"暂未达成", "未达成", "未解锁", "未开放"})
+        if sum((bool(point), claimed, locked)) != 1:
+            return None
+        statuses.append(("available" if point else "claimed" if claimed else "locked", point))
+    return statuses
 
 
 def find_coop_reward_claim_point(claim_entries: list[dict[str, Any]]) -> tuple[int, int] | None:

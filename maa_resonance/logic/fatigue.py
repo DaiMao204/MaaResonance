@@ -115,15 +115,32 @@ def medicine_no_inventory_seen(texts: list[str]) -> bool:
     return any(keyword in joined for keyword in ("无库存", "数量不足", "库存不足", "已用完", "没有可用"))
 
 
+def _huashi_daily_counts(texts: list[str]) -> set[int]:
+    # The refill sheet can split 今日还能 and 消除N次 into separate boxes.
+    # Other numbers (balance, price, restore amount) are not daily quotas.
+    joined = normalize_ratio("".join(clean_text(text) for text in texts))
+    counts = {
+        int(match[1]) if match[2] == "8" else -1
+        for match in re.finditer(r"限购:?(\d+)/(\d+)", joined)
+    }
+    for match in re.finditer(r"(?:剩余次数|剩余可用|剩余|还可|可用|还能):?(?:消除|补充|购买|使用)?(\d+)次", joined):
+        counts.add(int(match[1]))
+    return counts
+
+
+def huashi_daily_evidence(trusted: list[str], raw: list[str]) -> tuple[int | None, bool]:
+    """Return the verified count and whether inconsistent evidence vetoes payment."""
+    counts = _huashi_daily_counts(trusted)
+    if counts != _huashi_daily_counts(raw) or len(counts) > 1:
+        return None, True
+    if not counts:
+        return None, False
+    count = next(iter(counts))
+    return (count, False) if 0 <= count <= 8 else (None, True)
+
+
 def huashi_daily_remaining(texts: list[str]) -> int | None:
-    joined = "".join(clean_text(text).replace("O", "0").replace("o", "0") for text in texts)
-    match = re.search(r"(?:每日)?限购[:：]?\s*(\d{1,2})\s*/\s*8", joined)
-    if match:
-        return int(match.group(1))
-    match = re.search(r"(?:剩余|剩余次数|剩余可用|还可|可用|还能)[^\d]{0,8}(\d{1,2})", joined)
-    if match:
-        return int(match.group(1))
-    return None
+    return huashi_daily_evidence(texts, texts)[0]
 
 
 def huashi_notice_from_texts(texts: list[str]) -> dict[str, Any] | None:

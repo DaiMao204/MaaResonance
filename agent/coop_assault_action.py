@@ -25,11 +25,11 @@ from maa_resonance.logic.coop_assault import (
     COOP_REWARD_TABS_ROI,
     choose_coop_boss_slot,
     choose_coop_difficulty_point,
-    coop_reward_status_visible,
+    coop_reward_rows,
+    coop_reward_tiers,
     detect_unlocked_coop_difficulties,
     find_coop_home_enter_point,
     find_coop_prepare_enter_point,
-    find_coop_reward_claim_point,
     is_coop_boss_map_entries,
     is_coop_home_entries,
     is_coop_prepare_entries,
@@ -37,8 +37,10 @@ from maa_resonance.logic.coop_assault import (
     parse_coop_boss_slots,
     parse_coop_remaining_attempts,
     parse_coop_reward_tabs,
+    selected_coop_reward_tab,
 )
-from maa_resonance.logic.daily_routine import REWARD_POPUP_TOP_SAFE_POINT, TOP_BACK_POINT
+from maa_resonance.logic.daily_routine import REWARD_POPUP_TITLE_ROI, REWARD_POPUP_TOP_SAFE_POINT, TOP_BACK_POINT
+from maa_resonance.logic.numeric_ocr import trusted_entry
 
 COOP_ATTACH_NODES: tuple[str, ...] = (
     "CoopAssaultOptBossPreference",
@@ -353,46 +355,81 @@ class CoopAssaultStartBattleAction(CustomAction):
 class CoopAssaultClaimAndFinishAction(CustomAction):
     """Claim available Assault Report (攻坚战果) rewards across all boss tabs, then return to lobby."""
 
-    def _claim_current_reward_tab(self, context: Context, prefix: str) -> bool:
-        submitted_rows: list[int] = []
+    def _claim_current_reward_tab(
+        self, context: Context, prefix: str, expected_tab: int, labels: list[str],
+    ) -> bool:
+        submitted: set[tuple[int, int]] = set()
+        pending: tuple[int, int] | None = None
+        other_tiers: list[tuple[int, int]] = []
+        saw_popup = False
 
         def read_reward(img, idx):
+            if selected_coop_reward_tab(img) != expected_tab:
+                return None
+            tabs = parse_coop_reward_tabs(ocr_roi(context, img, f"{prefix}Tabs{idx}", COOP_REWARD_TABS_ROI))
+            if [label for label, _ in tabs] != labels:
+                return None
             header = ocr_roi(context, img, f"{prefix}Check{idx}", [300, 20, 960, 480])
             if not is_coop_reward_screen_entries(header):
                 return None
             entries = ocr_roi(context, img, f"{prefix}Claim{idx}", COOP_REWARD_CLAIM_ROI)
-            point = find_coop_reward_claim_point(entries)
-            if point and any(abs(point[1] - y) < 40 for y in submitted_rows):
-                return None  # Wait for the submitted row to change without repeating the tap.
-            if point or coop_reward_status_visible(entries):
-                return (point,)
-            return None
+            rows = coop_reward_rows(entries)
+            if not rows:
+                return None
+            if not submitted and not any(point for _, point in rows):
+                return rows, []
+            tiers = coop_reward_tiers(header)
+            if not tiers:
+                return None
+            for tier, (status, _) in zip(tiers, rows):
+                if tier in submitted and status != "claimed":
+                    return None
+                if any(tier != old and (tier[0] == old[0] or tier[1] == old[1]) for old in submitted):
+                    return None
+            # The five-tier report moves a claimed reward out of view. A different
+            # row at the same position is evidence only with the actual popup and
+            # the other two tiers shifting up in the same order.
+            if pending is not None and pending not in tiers:
+                if not saw_popup or tiers[:2] != other_tiers:
+                    return None
+            return rows, tiers
 
-        for step in range(5):
-            _, status, aborted = poll_screen(
+        # Allow all five rewards, plus a final read that cannot submit another tap.
+        for step in range(6):
+            _, report, aborted = poll_screen(
                 context, read_reward, initial_delay=0, interval=.4, max_checks=3,
                 screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
             )
-            if aborted or not status:
-                print("[CoopAssault] 未能核实当前页的奖励状态，停止领取。", flush=True)
+            if aborted or not report:
+                print(f"[CoopAssault] 未能核实「{labels[expected_tab]}」页签或战果领取状态，停止领取。", flush=True)
                 return False
-            claim_pt, = status
-            if claim_pt is None:
+            rows, tiers = report
+            available = next(((i, point) for i, (_, point) in enumerate(rows) if point), None)
+            if available is None:
                 return True
-            if step == 4:
+            if step == 5:
                 return False
+            row, claim_pt = available
             if not tap_point(context, f"{prefix}TapClaim{step}", claim_pt):
                 return False
-            submitted_rows.append(claim_pt[1])
+            pending = tiers[row]
+            submitted.add(pending)
+            other_tiers = tiers[:row] + tiers[row + 1:]
             if not sleep_with_stop(context, 0.85):
                 return False
+            frame = safe_screencap(context)
+            if frame is None or is_stopping(context):
+                return False
+            title = ocr_roi(context, frame, f"{prefix}Receipt{step}", REWARD_POPUP_TITLE_ROI)
+            saw_popup = any(trusted_entry(e, min_score=.7) and "获得物品" in str(e.get("text")) for e in title)
             if not dismiss_reward_popup_if_present(
                 context,
                 f"{prefix}Dismiss{step}",
+                image=frame,
                 dismiss_point=REWARD_POPUP_TOP_SAFE_POINT,
             ):
                 return False
-        return True
+        return False
 
     @exit_on_network_restart(return_value=CustomAction.RunResult(success=True))
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
@@ -434,12 +471,13 @@ class CoopAssaultClaimAndFinishAction(CustomAction):
             if aborted or not tabs:
                 print("[CoopAssault] 未完整识别攻坚战果的三个页签，停止检查。", flush=True)
                 return CustomAction.RunResult(success=False)
+            labels = [label for label, _ in tabs]
             for idx, (label, tab_pt) in enumerate(tabs):
                 if not tap_point(context, f"{prefix}Tab{idx}_{label}", tab_pt):
                     return CustomAction.RunResult(success=False)
                 if not sleep_with_stop(context, 0.75):
                     return CustomAction.RunResult(success=False)
-                if not self._claim_current_reward_tab(context, f"{prefix}T{idx}"):
+                if not self._claim_current_reward_tab(context, f"{prefix}T{idx}", idx, labels):
                     return CustomAction.RunResult(success=False)
             if not tap_point(context, f"{prefix}RewardBack", TOP_BACK_POINT) or not sleep_with_stop(context, 0.85):
                 return CustomAction.RunResult(success=False)

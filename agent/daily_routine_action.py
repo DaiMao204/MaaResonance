@@ -72,15 +72,11 @@ from maa_resonance.logic.daily_routine import (
     MAIL_STATUS_ROI,
     PASS_BOTTOM_TABS_ROI,
     PASS_CLAIM_ALL_ROI,
-    PASS_DAILY_TAB_FALLBACK,
     PASS_HEADER_ROI,
-    PASS_REWARDS_TAB_FALLBACK,
     PASS_SIDEBAR_ROI,
     PASS_SLOT_POINTS,
-    PASS_TASKS_TAB_FALLBACK,
     PASS_TASK_SUBTABS_ROI,
     PASS_TITLE_ROI,
-    PASS_WEEKLY_TAB_FALLBACK,
     REVENUE_ALL_PLAYERS_TAB_FALLBACK,
     REVENUE_BOTTOM_TABS_ROI,
     REVENUE_LIKE_BADGE_ROI,
@@ -100,12 +96,10 @@ from maa_resonance.logic.daily_routine import (
     dispatch_team_count,
     drawer_mail_badge,
     find_all_players_tab_point,
-    find_battle_pass_claim_all_point,
-    find_battle_pass_daily_tab_point,
-    find_battle_pass_rewards_tab_point,
+    PassTab,
+    battle_pass_claim_state,
+    read_battle_pass_tab,
     find_battle_pass_sidebar_cards,
-    find_battle_pass_tasks_tab_point,
-    find_battle_pass_weekly_tab_point,
     classify_activity_chest,
     find_claimable_activity_chests,
     find_completed_dispatch_card_point,
@@ -129,12 +123,9 @@ from maa_resonance.logic.daily_routine import (
     has_reward_popup_entries,
     images_differ_in_roi,
     is_all_players_tab_selected,
-    is_battle_pass_daily_tab_selected,
-    is_battle_pass_rewards_tab_selected,
     is_battle_pass_screen_entries,
-    is_battle_pass_tasks_tab_selected,
     is_battle_pass_title_visited,
-    is_battle_pass_weekly_tab_selected,
+    selected_battle_pass_tab,
     is_daily_activity_tab_active,
     is_dispatch_report_entries,
     is_dispatch_screen_entries,
@@ -181,7 +172,8 @@ def _ocr_roi(
     if roi in (CHECKIN_HEADER_ROI, CHECKIN_CARDS_ROI, CHECKIN_RIBBON_DAY_ROI, CHECKIN_RIBBON_STATUS_ROI,
                CHECKIN_GENERIC_BTN_ROI, REVENUE_LIKE_BADGE_ROI, REVENUE_LIMIT_TOAST_ROI):
         return [e for e in ocr_roi(context, image, node_name, roi, include_score=True) if trusted_entry(e)]
-    if roi in (PASS_TITLE_ROI, MAIL_BOTTOM_ROI, MAIL_CLAIM_ALL_ROI, MAIL_STATUS_ROI,
+    if roi in (PASS_TITLE_ROI, PASS_BOTTOM_TABS_ROI, PASS_TASK_SUBTABS_ROI, PASS_HEADER_ROI, PASS_CLAIM_ALL_ROI,
+               MAIL_BOTTOM_ROI, MAIL_CLAIM_ALL_ROI, MAIL_STATUS_ROI,
                DISPATCH_HEADER_ROI, DISPATCH_CARD_STRIP_ROI, DISPATCH_CLAIM_BTN_ROI, DISPATCH_REPORT_BTN_ROI,
                MALL_WIDE_BAR_ROI, ETERNAL_SUPPLY_HEADER_ROI, ETERNAL_SUPPLY_GRID_ROI, ETERNAL_SUPPLY_STATUS_ROI,
                REWARD_POPUP_TITLE_ROI, REWARD_POPUP_HINT_ROI):
@@ -986,17 +978,68 @@ class DailyRoutineBattlePassAction(CustomAction):
                 return image, title
         return image, ""
 
-    def _claim_pass_reward(self, context: Context, prefix: str) -> bool:
-        """Submit this tab once and wait for the result before switching tabs."""
-        frame = safe_screencap(context)
-        if frame is None or _is_stopping(context):
+    def _read_tab(self, context: Context, tag: str, frame: Any, *, overlay_checked: bool = False) -> PassTab | None:
+        tab = selected_battle_pass_tab(frame)
+        if not tab or _is_stopping(context):
+            return None
+        if not overlay_checked:
+            title = _ocr_roi(context, frame, f"{tag}RewardTitle", REWARD_POPUP_TITLE_ROI)
+            hints = _ocr_roi(context, frame, f"{tag}RewardHint", REWARD_POPUP_HINT_ROI)
+            if reward_overlay_state(title, hints) or has_reward_popup_entries(title, hints):
+                return None
+        bottom = _ocr_roi(context, frame, f"{tag}Bot", PASS_BOTTOM_TABS_ROI)
+        content_roi = PASS_HEADER_ROI if tab == "rewards" else PASS_TASK_SUBTABS_ROI
+        content = _ocr_roi(context, frame, f"{tag}Panel", content_roi)
+        return read_battle_pass_tab(tab, bottom, content)
+
+    def _select_tab(self, context: Context, prefix: str, target: str) -> bool:
+        """Resolve source and destination independently. Never retry a stale coordinate."""
+        def arrived(img, _, i):
+            observed = self._read_tab(context, f"{prefix}Check{i}", img)
+            return observed and observed.matches(target)
+
+        _, current, aborted = _poll_screen(
+            context, lambda img, i: self._read_tab(context, f"{prefix}Source{i}", img),
+            initial_delay=0, interval=.3, max_checks=4,
+        )
+        if aborted or not current or _is_stopping(context):
             return False
-        entries = _ocr_roi(context, frame, f"{prefix}ClaimAll0", PASS_CLAIM_ALL_ROI)
-        point = find_battle_pass_claim_all_point(entries)
+        if current.matches(target):
+            return True
+        point = current.locate(target)
+        if point is None:
+            return False
+        return navigate(
+            context, prefix, point,
+            send=lambda pt, _: _tap_point(context, f"{prefix}Tap", pt),
+            detect=arrived,
+            initial_delay=.45, interval=.35, max_checks=7,
+            screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+        ).confirmed
+
+    def _claim_pass_reward(self, context: Context, prefix: str, tab: str) -> bool:
+        """Require a stable target tab before treating a missing button as no work."""
+        previous = None
+
+        def observe(frame, idx):
+            nonlocal previous
+            observed = self._read_tab(context, f"{prefix}Ready{idx}", frame)
+            if not observed or observed.name != tab:
+                previous = None
+                return None
+            entries = _ocr_roi(context, frame, f"{prefix}ClaimAll{idx}", PASS_CLAIM_ALL_ROI)
+            # Empty, ambiguous and late-appearing buttons are different states.
+            state = battle_pass_claim_state(entries)
+            stable = state == previous
+            previous = state
+            return state if stable else None
+
+        _, result, aborted = _poll_screen(context, observe, initial_delay=0, interval=.35, max_checks=6)
+        if aborted or not result or _is_stopping(context):
+            return False
+        point = result.point
         if point is None:
             return True
-        if _reward_overlay(context, frame, f"{prefix}BeforeClaim"):
-            return False
         if not _tap_point(context, f"{prefix}ClaimAllTap0", point):
             return False
 
@@ -1013,7 +1056,7 @@ class DailyRoutineBattlePassAction(CustomAction):
             tag = f"{prefix}ClaimAllWait{idx}"
             title = _ocr_roi(context, frame, f"{tag}RewardTitle", REWARD_POPUP_TITLE_ROI)
             hints = _ocr_roi(context, frame, f"{tag}RewardHint", REWARD_POPUP_HINT_ROI)
-            if reward_overlay_state(title, hints):
+            if reward_overlay_state(title, hints) or has_reward_popup_entries(title, hints):
                 clear_reads = 0
                 # A clipped title blocks tab navigation, but only a full
                 # reward title or explicit exit hint authorizes dismissal.
@@ -1025,72 +1068,35 @@ class DailyRoutineBattlePassAction(CustomAction):
                     dismissed = True
                 continue
             # A disappearing button alone is not a receipt. If the overlay
-            # was missed, only continue from a stable, empty pass tab.
+            # was missed, only continue from the same stable, empty pass tab.
             if not dismissed and idx < 6:
                 continue
-            if not self._is_on_pass_screen(context, tag, frame):
+            observed = self._read_tab(context, tag, frame, overlay_checked=True)
+            if not observed or observed.name != tab:
                 clear_reads = 0
                 continue
             current = _ocr_roi(context, frame, f"{tag}Button", PASS_CLAIM_ALL_ROI)
-            clear_reads = clear_reads + 1 if find_battle_pass_claim_all_point(current) is None else 0
+            state = battle_pass_claim_state(current)
+            clear_reads = clear_reads + 1 if state and state.point is None else 0
             if clear_reads >= 2:
                 return True
-        print("[DailyRoutine] 通行证领取后未确认返回手册，未重复领取。", flush=True)
+        print("[DailyRoutine] 通行证领取后未确认返回原页签，未重复领取。", flush=True)
         return False
 
-    def _claim_task_subtab(self, context: Context, prefix: str, *, tab: str) -> bool:
-        """Switch to 'daily' or 'weekly' sub-tab under 任务列表 and click bottom-right 一键领取."""
-        img = safe_screencap(context)
-        if img is None:
-            return False
-
-        is_selected = is_battle_pass_daily_tab_selected if tab == "daily" else is_battle_pass_weekly_tab_selected
-        if not is_selected(img):
-            subtab_entries = _ocr_roi(context, img, f"{prefix}SubTabs", PASS_TASK_SUBTABS_ROI)
-            if tab == "daily":
-                tab_pt = find_battle_pass_daily_tab_point(subtab_entries) or PASS_DAILY_TAB_FALLBACK
-            else:
-                tab_pt = find_battle_pass_weekly_tab_point(subtab_entries) or PASS_WEEKLY_TAB_FALLBACK
-            if not _tap_point(context, f"{prefix}SubTabTap", tab_pt):
-                return False
-            if not sleep_with_stop(context, 0.9):
-                return False
-
-        return self._claim_pass_reward(context, f"{prefix}All")
-
     def _claim_current_pass(self, context: Context, prefix: str, pass_label: str) -> bool:
-        """For the currently selected pass: claim 每日任务, 每周任务, and 环游手册 tier rewards."""
-        img = safe_screencap(context)
-        if img is None:
-            return False
-
-        if not is_battle_pass_tasks_tab_selected(img):
-            bottom_entries = _ocr_roi(context, img, f"{prefix}ToTasksBot", PASS_BOTTOM_TABS_ROI)
-            tasks_pt = find_battle_pass_tasks_tab_point(bottom_entries) or PASS_TASKS_TAB_FALLBACK
-            if not _tap_point(context, f"{prefix}ToTasks", tasks_pt):
+        for tab, suffix, label in (
+            ("tasks", "ToTasks", "任务列表"),
+            ("daily", "_Daily", "每日任务"),
+            ("weekly", "_Weekly", "每周任务"),
+            ("rewards", "_Rewards", "等级奖励"),
+        ):
+            tag = f"{prefix}{suffix}"
+            if not self._select_tab(context, tag, tab):
+                print(f"[DailyRoutine] 通行证「{pass_label}」未核实「{label}」选中，停止切页。", flush=True)
                 return False
-            if not sleep_with_stop(context, 0.95):
+            if tab != "tasks" and not self._claim_pass_reward(context, tag, tab):
+                print(f"[DailyRoutine] 通行证「{pass_label}」未核实「{label}」奖励状态。", flush=True)
                 return False
-
-        if not self._claim_task_subtab(context, f"{prefix}_Daily", tab="daily"):
-            return False
-        if not self._claim_task_subtab(context, f"{prefix}_Weekly", tab="weekly"):
-            return False
-
-        img = safe_screencap(context)
-        if img is None:
-            return False
-        if not is_battle_pass_rewards_tab_selected(img):
-            bottom_entries = _ocr_roi(context, img, f"{prefix}ToRewBot", PASS_BOTTOM_TABS_ROI)
-            rew_pt = find_battle_pass_rewards_tab_point(bottom_entries) or PASS_REWARDS_TAB_FALLBACK
-            if not _tap_point(context, f"{prefix}ToRew", rew_pt):
-                return False
-            if not sleep_with_stop(context, 0.95):
-                return False
-
-        if not self._claim_pass_reward(context, f"{prefix}_Rewards"):
-            return False
-
         print(f"[DailyRoutine] 通行证「{pass_label}」每日/每周任务与等级奖励检查完毕。", flush=True)
         return True
 
@@ -1159,6 +1165,9 @@ class DailyRoutineBattlePassAction(CustomAction):
         ]
 
         for loop_idx in range(3):
+            source = self._read_tab(context, f"{prefix}BeforeSlot{loop_idx}", prev_img)
+            if not source or source.name != "rewards":
+                return CustomAction.RunResult(success=False)
             if loop_idx == 0:
                 sidebar_cards = init_cards
             else:
@@ -1178,89 +1187,56 @@ class DailyRoutineBattlePassAction(CustomAction):
 
             if next_ocr_card is not None:
                 target_label = next_ocr_card["label"]
-                card_x, card_y = next_ocr_card["card_point"]
-                text_x, text_y = next_ocr_card["text_point"]
-                tap_candidates = [
-                    (card_x, card_y),
-                    (max(60, text_x + 15), max(125, text_y - 4)),
-                    (145, card_y),
-                ]
-                is_ocr_target = True
+                point = next_ocr_card["card_point"]
             else:
                 slot_skip_ys = visited_card_ys or [PASS_SLOT_POINTS[0][1]]
-                slot_pt = next(
-                    (
-                        pt
-                        for pt in PASS_SLOT_POINTS
-                        if all(abs(pt[1] - vy) >= 35 for vy in slot_skip_ys)
-                    ),
+                point = next(
+                    (pt for pt in PASS_SLOT_POINTS if all(abs(pt[1] - vy) >= 35 for vy in slot_skip_ys)),
                     None,
                 )
-                if slot_pt is None:
+                if point is None:
                     break
-                target_label = f"Slot{loop_idx + 2}"
-                card_y = slot_pt[1]
-                tap_candidates = [slot_pt] if sidebar_cards else [slot_pt, (85, slot_pt[1] + 10)]
-                is_ocr_target = False
+                target_label = ""
 
-            switched = False
-            left_pass_screen = False
-            new_img = None
-            new_title = ""
-            for attempt_idx, tap_pt in enumerate(tap_candidates):
-                if not _tap_point(context, f"{prefix}Slot{loop_idx}_{attempt_idx}", tap_pt):
-                    return CustomAction.RunResult(success=False)
-                if not sleep_with_stop(context, 1.0):
-                    return CustomAction.RunResult(success=False)
-                if not _dismiss_reward_popup_if_present(context, f"{prefix}SlotDismiss{loop_idx}_{attempt_idx}"):
-                    return CustomAction.RunResult(success=False)
+            def changed(frame, _, idx):
+                tag = f"{prefix}Check{loop_idx}_{idx}"
+                if not self._read_tab(context, tag, frame):
+                    return None
+                # The last slot can be empty. OCR occasionally invents a title
+                # on an unchanged page, so the title region must change too.
+                if not images_differ_in_roi(prev_img, frame, PASS_TITLE_ROI, threshold=8.0):
+                    return None
+                title = parse_battle_pass_title(_ocr_roi(context, frame, f"{tag}Title", PASS_TITLE_ROI))
+                if not title or is_battle_pass_title_visited(title, visited_titles):
+                    return None
+                if target_label and not is_battle_pass_title_visited(title, {target_label}):
+                    return None
+                return title
 
-                new_img, on_pass, aborted = _poll_screen(
-                    context,
-                    lambda frame, idx, _li=loop_idx, _ai=attempt_idx: self._is_on_pass_screen(
-                        context,
-                        f"{prefix}Check{_li}_{_ai}_{idx}",
-                        frame,
-                    ),
-                    initial_delay=0.0,
-                    interval=0.45,
-                    max_checks=3,
-                )
-                if aborted:
-                    return CustomAction.RunResult(success=False)
-                if not on_pass:
-                    left_pass_screen = True
-                    break
+            transition = navigate(
+                context, f"{prefix}Slot{loop_idx}", point,
+                send=lambda pt, attempt: _tap_point(context, f"{prefix}Slot{loop_idx}_{attempt}", pt),
+                detect=changed, initial_delay=.7, interval=.45, max_checks=5,
+                screencap_fn=safe_screencap, sleep_fn=sleep_with_stop,
+            )
+            if not transition.confirmed:
+                # Only a speculative probe which left the verified page unchanged
+                # may finish normally. A visible but unreachable pass is unfinished.
+                if not target_label and transition.state == "unverified":
+                    last = self._read_tab(context, f"{prefix}LastSlot", transition.frame)
+                    if last and last.name == "rewards" and not images_differ_in_roi(
+                        prev_img, transition.frame, PASS_TITLE_ROI, threshold=8.0,
+                    ):
+                        break
+                print(f"[DailyRoutine] 未确认切换到通行证「{target_label or '下一本'}」，停止领取。", flush=True)
+                return CustomAction.RunResult(success=False)
 
-                new_img, new_title = self._read_pass_title(
-                    context, f"{prefix}Title{loop_idx}_{attempt_idx}", new_img
-                )
-                if new_img is None:
-                    return CustomAction.RunResult(success=False)
-                # A tap on the last card can leave the page unchanged even when
-                # OCR invents another title. Require a visual change as well.
-                switched = not is_battle_pass_title_visited(new_title, visited_titles) and images_differ_in_roi(
-                    prev_img, new_img, PASS_TITLE_ROI, threshold=8.0 if new_title else 15.0
-                )
-                if switched:
-                    break
-
-            if left_pass_screen:
-                break
-            if not switched:
-                if is_ocr_target:
-                    print(
-                        f"[DailyRoutine] 尝试切换通行证「{target_label}」{len(tap_candidates)}次均未生效，结束通行证遍历。",
-                        flush=True,
-                    )
-                break
-
-            if new_title:
-                visited_titles.add(new_title)
-            if is_ocr_target:
+            new_title = transition.value
+            visited_titles.add(new_title)
+            if target_label:
                 visited_titles.add(target_label)
-            visited_card_ys.append(card_y)
-            if not self._claim_current_pass(context, f"{prefix}_P{loop_idx + 1}", new_title or target_label):
+            visited_card_ys.append(point[1])
+            if not self._claim_current_pass(context, f"{prefix}_P{loop_idx + 1}", new_title):
                 return CustomAction.RunResult(success=False)
             prev_img = safe_screencap(context)
             if prev_img is None:

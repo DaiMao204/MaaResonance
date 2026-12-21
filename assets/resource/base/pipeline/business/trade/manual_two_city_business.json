@@ -218,7 +218,7 @@
             "param": {
                 "custom_action": "manual_two_city_business_config",
                 "custom_action_param": {
-                    "run_mode": "until_fatigue_exhausted"
+                    "run_mode": "one_round"
                 }
             }
         },
@@ -2425,20 +2425,16 @@
         },
         "timeout": 3500,
         "next": [
+            "ManualTwoCityBusinessStrengthPageReadyForDrink",
             "ManualTwoCityBusinessSellPageReady",
             "ManualTwoCityBusinessBuyPageReady"
         ]
     },
     "ManualTwoCityBusinessStrengthPageReadyForDrink": {
         "recognition": {
-            "type": "OCR",
+            "type": "Custom",
             "param": {
-                "expected": [
-                    "FATIGUE",
-                    "疲劳值",
-                    "请选择恢复疲劳值方式",
-                    "前往便当柜"
-                ]
+                "custom_recognition": "manual_two_city_strength_picker"
             }
         },
         "action": {
@@ -2791,14 +2787,9 @@
     },
     "ManualTwoCityBusinessStrengthPageReadyForRecovery": {
         "recognition": {
-            "type": "OCR",
+            "type": "Custom",
             "param": {
-                "expected": [
-                    "FATIGUE",
-                    "疲劳值",
-                    "请选择恢复疲劳值方式",
-                    "前往便当柜"
-                ]
+                "custom_recognition": "manual_two_city_strength_picker"
             }
         },
         "action": {
@@ -3950,12 +3941,11 @@
             "type": "OCR",
             "param": {
                 "expected": [
-                    "每日签到奖励",
-                    "DAILY CHECK-IN CALENDAR",
-                    "今日奖励",
-                    "本月累计签到",
-                    "已领取"
+                    "^每日签到奖励$",
+                    "^DAILY\\s*CHECK-IN\\s*CALENDAR$",
+                    "^本月累计签到$"
                 ],
+                "threshold": 0.65,
                 "roi": [
                     120,
                     40,
@@ -4025,7 +4015,10 @@
     },
     "ManualTwoCityBusinessRouteMapZoomOut001": {
         "recognition": {
-            "type": "DirectHit"
+            "type": "Custom",
+            "param": {
+                "custom_recognition": "route_map_zoom_ready"
+            }
         },
         "action": {
             "type": "Custom",
@@ -4039,6 +4032,7 @@
                 }
             }
         },
+        "pre_delay": 0,
         "post_delay": 500,
         "next": "ManualTwoCityBusinessMoveToDestination"
     },
@@ -4129,12 +4123,11 @@
             "type": "OCR",
             "param": {
                 "expected": [
-                    "每日签到奖励",
-                    "DAILY CHECK-IN CALENDAR",
-                    "今日奖励",
-                    "本月累计签到",
-                    "已领取"
+                    "^每日签到奖励$",
+                    "^DAILY\\s*CHECK-IN\\s*CALENDAR$",
+                    "^本月累计签到$"
                 ],
+                "threshold": 0.65,
                 "roi": [
                     120,
                     40,
@@ -4465,18 +4458,28 @@
     },
     "ManualTwoCityBusinessTrainManageScreenRecovery": {
         "recognition": {
-            "type": "OCR",
+            "type": "And",
             "param": {
-                "expected": [
-                    "建造车厢",
-                    "列车总览",
-                    "车库容量"
-                ],
-                "roi": [
-                    700,
-                    80,
-                    560,
-                    500
+                "all_of": [
+                    {
+                        "sub_name": "TrainManageLabel",
+                        "recognition": "OCR",
+                        "order_by": "Horizontal",
+                        "index": -1,
+                        "expected": [
+                            "建造车厢",
+                            "列车总览",
+                            "车库容量"
+                        ]
+                    },
+                    {
+                        "recognition": "Custom",
+                        "custom_recognition": "travel_region_ocr",
+                        "roi": "TrainManageLabel",
+                        "custom_recognition_param": {
+                            "region": [700, 80, 560, 500]
+                        }
+                    }
                 ]
             }
         },
@@ -5046,17 +5049,27 @@
     },
     "ManualTwoCityBusinessWaitImpactDrillWindow": {
         "recognition": {
-            "type": "OCR",
+            "type": "And",
             "param": {
-                "expected": [
-                    "撞击[脱脫][离離]",
-                    "撞击准备"
-                ],
-                "roi": [
-                    820,
-                    250,
-                    460,
-                    300
+                "all_of": [
+                    {
+                        "sub_name": "ImpactDrillLabel",
+                        "recognition": "OCR",
+                        "order_by": "Horizontal",
+                        "index": -1,
+                        "expected": [
+                            "撞击[脱脫][离離]",
+                            "撞击准备"
+                        ]
+                    },
+                    {
+                        "recognition": "Custom",
+                        "custom_recognition": "travel_region_ocr",
+                        "roi": "ImpactDrillLabel",
+                        "custom_recognition_param": {
+                            "region": [820, 250, 460, 300]
+                        }
+                    }
                 ]
             }
         },
@@ -5074,17 +5087,27 @@
     },
     "ManualTwoCityBusinessImpactDrillWindowClosed": {
         "recognition": {
-            "type": "OCR",
+            "type": "And",
             "param": {
-                "expected": [
-                    "撞击[脱脫][离離]",
-                    "撞击准备"
-                ],
-                "roi": [
-                    820,
-                    250,
-                    460,
-                    300
+                "all_of": [
+                    {
+                        "sub_name": "ImpactDrillLabel",
+                        "recognition": "OCR",
+                        "order_by": "Horizontal",
+                        "index": -1,
+                        "expected": [
+                            "撞击[脱脫][离離]",
+                            "撞击准备"
+                        ]
+                    },
+                    {
+                        "recognition": "Custom",
+                        "custom_recognition": "travel_region_ocr",
+                        "roi": "ImpactDrillLabel",
+                        "custom_recognition_param": {
+                            "region": [820, 250, 460, 300]
+                        }
+                    }
                 ]
             }
         },
@@ -5393,7 +5416,7 @@
     },
     "ManualTwoCityBusinessFightRoadblockMismatch": {
         "recognition": {
-            "type": "OCR",
+            "type": "Custom",
             "param": {
                 "roi": [
                     315,
@@ -5401,10 +5424,13 @@
                     650,
                     73
                 ],
-                "expected": [
-                    "^\\s*拦路怪不匹配\\s*$",
-                    "^\\s*(?:拦路怪不匹配\\s*)?method\\s*=\\s*battle\\.start_battle\\s*rc\\s*=\\s*2\\.2\\.3\\s*$"
-                ]
+                "custom_recognition": "travel_battle_error_ocr",
+                "custom_recognition_param": {
+                    "expected": [
+                        "^\\s*拦路怪不匹配\\s*$",
+                        "^\\s*(?:拦路怪不匹配\\s*)?method\\s*=\\s*battle\\.start_battle\\s*rc\\s*=\\s*2\\.2\\.3\\s*$"
+                    ]
+                }
             }
         },
         "action": {
@@ -5466,19 +5492,28 @@
     },
     "ManualTwoCityBusinessFightFormationReady": {
         "recognition": {
-            "type": "OCR",
+            "type": "And",
             "param": {
-                "expected": [
-                    "快速编队",
-                    "清空编队",
-                    "^队伍[0-9一二三四五六七八九十]*$",
-                    "^出战$"
-                ],
-                "roi": [
-                    0,
-                    0,
-                    1280,
-                    155
+                "all_of": [
+                    {
+                        "sub_name": "FormationLabel",
+                        "recognition": "OCR",
+                        "order_by": "Vertical",
+                        "expected": [
+                            "快速编队",
+                            "清空编队",
+                            "^队伍[0-9一二三四五六七八九十]*$",
+                            "^出战$"
+                        ]
+                    },
+                    {
+                        "recognition": "Custom",
+                        "custom_recognition": "travel_region_ocr",
+                        "roi": "FormationLabel",
+                        "custom_recognition_param": {
+                            "region": [0, 0, 1280, 155]
+                        }
+                    }
                 ]
             }
         },

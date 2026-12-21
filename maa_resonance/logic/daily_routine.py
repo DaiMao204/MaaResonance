@@ -1,6 +1,7 @@
 """Pure logic and pixel/OCR helpers for Auto Daily (自动日常)."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 from typing import Any
 
@@ -696,13 +697,31 @@ def find_battle_pass_weekly_tab_point(subtab_entries: list[dict[str, Any]]) -> t
     return _find_entry_center(subtab_entries, ("每周任务",))
 
 
+@dataclass(frozen=True)
+class PassClaim:
+    """A readable tab's claim control. A missing point means no active claim."""
+    point: tuple[int, int] | None
+
+
+def battle_pass_claim_state(entries: list[dict[str, Any]]) -> PassClaim | None:
+    """An illegible or contradictory claim control cannot prove an empty tab."""
+    x, y, w, h = PASS_CLAIM_ALL_ROI
+    point = None
+    for entry in entries:
+        if _clean(entry.get("text")) not in ("一键领取", "键领取", "全部领取", "部领取", "一键领", "键领", "领取"):
+            continue
+        center = _entry_center(entry)
+        if not trusted_entry(entry) or not center or not (x <= center[0] < x + w and y <= center[1] < y + h):
+            return None
+        if point and (abs(center[0] - point[0]) > 12 or abs(center[1] - point[1]) > 12):
+            return None
+        point = center
+    return PassClaim(point)
+
+
 def find_battle_pass_claim_all_point(claim_all_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """Find bottom-right '一键领取' / '全部领取' button (tolerating missing '一'); excludes purchase/upgrade."""
-    return _find_entry_center(
-        claim_all_entries,
-        ("一键领取", "键领取", "全部领取", "部领取", "一键领", "键领", "领取"),
-        exact=True,
-    )
+    state = battle_pass_claim_state(claim_all_entries)
+    return state.point if state else None
 
 
 def find_battle_pass_single_claim_point(card_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
@@ -882,6 +901,59 @@ def is_battle_pass_daily_tab_selected(image: Any) -> bool:
 def is_battle_pass_weekly_tab_selected(image: Any) -> bool:
     """Return True when the '每周任务' sub-tab is highlighted in light cream."""
     return _cream_ratio_in_720(image, 820, 135, 880, 175) >= 0.50
+
+
+def selected_battle_pass_tab(image: Any) -> str | None:
+    """Read both levels of the tab bar. A transition can highlight both or neither."""
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] < 3:
+        return None
+    tasks = is_battle_pass_tasks_tab_selected(image)
+    rewards = is_battle_pass_rewards_tab_selected(image)
+    if tasks == rewards:
+        return None
+    if rewards:
+        return "rewards"
+    daily = is_battle_pass_daily_tab_selected(image)
+    weekly = is_battle_pass_weekly_tab_selected(image)
+    if daily == weekly:
+        return None
+    return "daily" if daily else "weekly"
+
+
+@dataclass(frozen=True)
+class PassTab:
+    name: str
+    bottom: list[dict[str, Any]]
+    content: list[dict[str, Any]]
+
+    def matches(self, target: str) -> bool:
+        return self.name in ("daily", "weekly") if target == "tasks" else self.name == target
+
+    def locate(self, target: str) -> tuple[int, int] | None:
+        """Use the very same OCR boxes that identified this panel."""
+        if target in ("daily", "weekly") and self.name == "rewards":
+            return None
+        roi, rows, find = {
+            "daily": (PASS_TASK_SUBTABS_ROI, self.content, find_battle_pass_daily_tab_point),
+            "weekly": (PASS_TASK_SUBTABS_ROI, self.content, find_battle_pass_weekly_tab_point),
+            "tasks": (PASS_BOTTOM_TABS_ROI, self.bottom, find_battle_pass_tasks_tab_point),
+            "rewards": (PASS_BOTTOM_TABS_ROI, self.bottom, find_battle_pass_rewards_tab_point),
+        }[target]
+        pos = find([e for e in rows if trusted_entry(e, min_score=.65)])
+        x, y, w, h = roi
+        return pos if pos and x <= pos[0] < x + w and y <= pos[1] < y + h else None
+
+
+def read_battle_pass_tab(tab: str, bottom: list[dict[str, Any]], content: list[dict[str, Any]]) -> PassTab | None:
+    """The selected highlight alone can appear before the corresponding panel."""
+    if len(landmarks(bottom, PASS_BOTTOM_TABS_ROI, (("手册",), ("任务列表",)))) != 2:
+        return None
+    if tab == "rewards":
+        if not landmarks(content, PASS_HEADER_ROI, (("手册等级",),)):
+            return None
+    elif len(landmarks(content, PASS_TASK_SUBTABS_ROI, (("每日任务",), ("每周任务",)))) != 2:
+        return None
+    return PassTab(tab, bottom, content)
 
 
 def images_differ_in_roi(

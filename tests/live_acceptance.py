@@ -89,6 +89,11 @@ def evaluate(task: str, success: bool, nodes: list[str], log: str) -> tuple[str,
     if re.search(r"(?m)^\[WindowPos\] [^\n]*停止当前任务", log):
         return "failed", "移窗主动停止，须复核已执行步骤和窗口状态"
     if not success:
+        if task in ("ManualTwoCityBusiness", "AutoTwoCityBusiness"):
+            guard = re.search(r"剩余疲劳 (\d+) 低于安全需求 (\d+)，且恢复手段不可用，已阻止本次买入/抬砍", log)
+            if (guard and int(guard[1]) < int(guard[2])
+                    and not re.search(r"待核实|未核实|未确认成交|重复扣|交易状态异常", log)):
+                return "blocked", f"剩余疲劳 {guard[1]} 低于需求 {guard[2]}，已阻止本次买入，此前的交易需另核"
         if (task in ("ManualTwoCityBusiness", "AutoTwoCityBusiness")
                 and "进店时已有商品售罄，初始库存为 0，停止本次跑商" in log):
             return "sold_out", "本次跑商因初始售罄结束，此前的交易需另核"
@@ -226,6 +231,9 @@ def audit(folder: Path):
             if not result["issues"]:
                 state = "confirmed"
                 reason = reason.replace("选货待独立核对", "选货已逐笔核对")
+                for leg in result["legs"]:
+                    if leg.get("near_full_skipped"):
+                        reason += f"。{leg['city']} 达到 99.5% 停选阈值，跳过{'、'.join(leg['near_full_skipped'])}"
             else:
                 reason += "。" + "，".join(result["issues"])
         yield dict(batch=folder.name, label=row["label"], framework=row["success"], state=state, detail=reason, **extra)

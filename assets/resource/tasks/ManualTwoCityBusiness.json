@@ -708,7 +708,7 @@
         "ManualTwoCityRunMode": {
             "type": "select",
             "label": "跑商执行方式",
-            "default_case": "until_fatigue_exhausted",
+            "default_case": "one_round",
             "cases": [
                 {
                     "name": "one_round",

@@ -79,7 +79,7 @@ from maa_resonance.logic.security_agency import (
 )
 
 _ALL_100_VERIFIED_TASKS: set[int] = set()
-_EXPULSION_COMPLETE_TASKS: set[int] = set()
+_EXPULSION_COMPLETE_TASKS: dict[int, bool] = {}
 _EXCLUDED_CITIES_BY_TASK: dict[int, set[str]] = {}
 _BOUNTY_STATE_BY_TASK: dict[int, dict[str, Any]] = {}
 
@@ -94,6 +94,14 @@ _SECURITY_ATTACH_NODES: tuple[str, ...] = (
     "SecurityAgencyOptReturnLobby",
     "SecurityAgencyOptUseMedicine",
 )
+
+
+def _record_expulsion_complete(key: int) -> None:
+    # Cancellation can skip the recognition that consumes this task's receipt.
+    _EXPULSION_COMPLETE_TASKS.pop(key, None)
+    _EXPULSION_COMPLETE_TASKS[key] = True
+    if len(_EXPULSION_COMPLETE_TASKS) > 64:
+        del _EXPULSION_COMPLETE_TASKS[next(iter(_EXPULSION_COMPLETE_TASKS))]
 
 
 def _task_key(context: Context, argv: Any) -> int:
@@ -372,7 +380,7 @@ class SecurityAgencySwitchTabAction(CustomAction):
         _ALL_100_VERIFIED_TASKS.add(tkey)
         if stop_when_all_complete:
             print("[SecurityAgency] 所有可切换关卡驱逐进度均已达 100%，按配置停止刷取。", flush=True)
-            _EXPULSION_COMPLETE_TASKS.add(tkey)
+            _record_expulsion_complete(tkey)
             return True
 
         print(
@@ -597,7 +605,7 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
             return False
 
         print("[SecurityAgency] 所有已解锁城市的驱逐进度均已达到 100%，全自动铁安局任务完成！", flush=True)
-        _EXPULSION_COMPLETE_TASKS.add(tkey)
+        _record_expulsion_complete(tkey)
         return True
 
 
@@ -605,8 +613,7 @@ class SecurityAgencyRemoteAdvanceAction(CustomAction):
 class SecurityAgencyExpulsionCompleteRecognition(CustomRecognition):
     def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult | None:
         key = _task_key(context, argv)
-        if key in _EXPULSION_COMPLETE_TASKS:
-            _EXPULSION_COMPLETE_TASKS.discard(key)
+        if _EXPULSION_COMPLETE_TASKS.pop(key, False):
             return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1), detail={"verified": True})
         return None
 

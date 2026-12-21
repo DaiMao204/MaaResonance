@@ -15,8 +15,10 @@ class RoadblockMismatchTests(unittest.TestCase):
     def test_only_this_battle_error_stops_the_trade(self):
         stop = PIPE[STOP]
         ocr = stop["recognition"]
-        self.assertEqual(ocr["type"], "OCR")
+        self.assertEqual(ocr["type"], "Custom")
+        self.assertEqual(ocr["param"]["custom_recognition"], "travel_battle_error_ocr")
         self.assertEqual(ocr["param"]["roi"], [315, 324, 650, 73])
+        patterns = ocr["param"]["custom_recognition_param"]["expected"]
         for value, accepted in (
             ("拦路怪不匹配 method=battle.start_battle rc=2.2.3", True),
             ("拦路怪不匹配method=battle.start_battlerc=2.2.3", True),
@@ -32,7 +34,7 @@ class RoadblockMismatchTests(unittest.TestCase):
             ("开始战斗", False), ("START BATTLE", False), ("", False),
         ):
             with self.subTest(value=value):
-                self.assertEqual(any(re.search(p, value) for p in ocr["param"]["expected"]), accepted)
+                self.assertEqual(any(re.search(p, value) for p in patterns), accepted)
         self.assertEqual(stop["action"]["type"], "Custom")
         action = stop["action"]["param"]
         self.assertEqual(action["custom_action"], "manual_two_city_business_stage")

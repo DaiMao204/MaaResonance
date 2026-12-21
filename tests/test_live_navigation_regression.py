@@ -95,9 +95,12 @@ class LiveNavigationRegressionTest(unittest.TestCase):
         path = ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json"
         nodes = json.loads(path.read_text(encoding="utf8"))
         param = nodes["ManualTwoCityBusinessFightFormationReady"]["recognition"]["param"]
-        self.assertLess(sum(param["roi"][1::2]), 346)
-        self.assertFalse(any(re.search(p, "委派队伍空闲") for p in param["expected"]))
-        self.assertTrue(any(re.search(p, "快速编队") for p in param["expected"]))
+        text, region = param["all_of"]
+        self.assertLess(sum(region["custom_recognition_param"]["region"][1::2]), 346)
+        self.assertEqual(region["custom_recognition"], "travel_region_ocr")
+        patterns = text["expected"]
+        self.assertFalse(any(re.search(p, "委派队伍空闲") for p in patterns))
+        self.assertTrue(any(re.search(p, "快速编队") for p in patterns))
         self.assertEqual(nodes["ManualTwoCityBusinessDestinationCityReadyByOcr"]["on_error"],
                          "ManualTwoCityBusinessTravelFailed")
 
@@ -170,7 +173,9 @@ class LiveNavigationRegressionTest(unittest.TestCase):
         for locate in [probe.destination_map_coordinate_probe, probe.destination_map_vicinity_probe]:
             ctx = Mock()
             ctx.tasker.stopping = False
-            ctx.run_recognition.return_value.hit = True
+            ctx.run_recognition.return_value.filtered_results = [
+                dict(text="图示", box=[340, 23, 82, 36], score=.998707),
+            ]
             controller = ctx.tasker.controller
             controller.post_swipe.return_value.wait.return_value.succeeded = True
             with (
@@ -197,8 +202,11 @@ class LiveNavigationRegressionTest(unittest.TestCase):
         for stop, panel, legend, previous in [(False, True, True, []), (True, False, True, []),
                                                (False, False, False, []), (False, False, True, [[-510, -330]])]:
             ctx.tasker.stopping = stop
-            ctx.run_recognition.return_value.hit = legend
+            rows = [dict(text="图示", box=[340, 23, 82, 36], score=.998707)] if legend else []
+            if panel:
+                rows.append(dict(text="前往目的地", box=[1013, 623, 124, 32], score=.99))
+            ctx.run_recognition.return_value.filtered_results = rows
             attempts = [{"step": 1, "edge_pan": p} for p in previous] + [{"step": 2}]
-            with patch.object(probe, "destination_detail_panel_hit", return_value=panel):
+            with self.subTest(stop=stop, panel=panel, legend=legend, previous=previous):
                 self.assertFalse(probe._recover_sparse_view(ctx, object(), [(290, 231), (706, 248)], attempts, 4))
         ctx.tasker.controller.post_swipe.assert_not_called()

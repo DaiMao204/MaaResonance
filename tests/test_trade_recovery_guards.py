@@ -362,7 +362,7 @@ class TradeRecoveryGuardsTest(unittest.TestCase):
         self.state.update(options)
         self.debit.reset_mock()
 
-    def run_recovery(self, ctx):
+    def run_recovery(self, ctx, *, exhausted=False):
         action = trade.ManualTwoCityBusinessRecoverStrengthOnceAction()
         self.assertTrue(action.run(ctx, None))
         if self.state.get("strength_recovery_stop_pending"):
@@ -371,7 +371,7 @@ class TradeRecoveryGuardsTest(unittest.TestCase):
             self.assertEqual(ctx.tasker.controller.post_click.call_count, sent)
             self.assertTrue(trade.ManualTwoCityBusinessAfterStrengthRecoveryAction().run(None, None))
             self.assertTrue(trade.ManualTwoCityBusinessStopIfFatigueExhaustedAction().run(None, None))
-            self.assertFalse(trade.ManualTwoCityBusinessDoneAction().run(None, None))
+            self.assertEqual(trade.ManualTwoCityBusinessDoneAction().run(None, None), exhausted)
         return [c.args for c in ctx.tasker.controller.post_click.call_args_list]
 
     def test_missing_or_stale_bento_status_must_refresh_before_more_spending(self):
@@ -511,6 +511,96 @@ class TradeRecoveryGuardsTest(unittest.TestCase):
             self.assertFalse(trade.ManualTwoCityBusinessDoneAction().run(ctx, None))
             self.assertEqual(self.state["terminal_status"], trade.MANUAL_TWO_CITY_TERMINAL_FAILED)
             self.debit.assert_not_called()
+
+    def test_empty_medicine_popup_invalidates_picker_budget_before_huashi(self):
+        # A 135-point leg plus the 50-point safety buffer needs 185. Only 15
+        # remain, so an empty lollipop inventory makes one 150 refill useless.
+        def rows(roi, clicks):
+            if clicks == 0:
+                if roi in trade.FATIGUE_MEDICINE_COUNT_ROIS["提神棒棒糖"]:
+                    return [(card, 710, 267)] if card else []
+                if roi == trade.FATIGUE_MEDICINE_POPUP_ROI:
+                    return [("提神棒棒糖", 638, 315)]
+                if roi == [790, 385, 230, 90]:
+                    return [("每日限购8/8", 900, 410)]
+                return [("905/920", 1010, 32)]
+            if clicks == 1:
+                return [("持有数量0", 654, 251), ("库存不足", 640, 286)]
+            if clicks == 2:
+                return [("桦石", 900, 613)]
+            if clicks == 3:
+                return [("消耗60桦石，消除150点疲劳值", 620, 353), ("补充", 982, 582)]
+            return [("755/920", 1010, 32)]
+
+        for mode in ("one_round", "until_fatigue_exhausted"):
+            for card in ("1", ""):
+                for tired in (135, 115):
+                    with self.subTest(mode=mode, card=card, tired=tired):
+                        self.prepare_recovery(lollipop_use_limit=1, run_mode=mode, strength_recovery_required=None,
+                                              result={"summary": {"legs": [{"tired": tired}]}})
+                        ctx = controller(rows)
+                        self.assertTrue(trade.ManualTwoCityBusinessShouldRecoverStrengthAction().run(ctx, None))
+                        self.assertEqual(self.state["strength_recovery_required"], tired + 50)
+                        clicks = self.run_recovery(ctx, exhausted=mode == "until_fatigue_exhausted" and tired == 135)
+                        self.assertEqual(clicks[:2], [(638, 315), trade.FATIGUE_MEDICINE_CANCEL_TARGET])
+                        if tired == 115:
+                            self.assertEqual(clicks[2:], [(900, 613), (982, 582)])
+                            self.assertEqual(self.state["huashi_use_limit"], 0)
+                            self.assertEqual(self.debit.call_count, 1)
+                        else:
+                            self.assertEqual(len(clicks), 2)
+                            self.assertEqual(self.state["huashi_use_limit"], 1)
+                            self.assertEqual(self.state["strength_recovery_stop_reason"], "actual_budget_insufficient")
+                            self.assertEqual(self.state["terminal_status"], "failed" if mode == "one_round"
+                                             else trade.MANUAL_TWO_CITY_TERMINAL_FATIGUE_EXHAUSTED)
+                            self.debit.assert_not_called()
+
+    def test_huashi_needs_consistent_daily_quota_and_enough_remaining_uses(self):
+        def rows(roi, clicks):
+            if not clicks:
+                if roi == [790, 385, 230, 90]:
+                    return [(text, 900, 410) for text in picker]
+                if roi == trade.FATIGUE_HUASHI_ROI:
+                    return [("桦石", 900, 613)]
+                return []
+            if clicks == 1:
+                return ([("消耗60桦石，消除150点疲劳值", 620, 353), ("补充", 982, 582)]
+                        + [(text, 620, 374) for text in popup])
+            return [("755/920", 1010, 32)]
+
+        two = ["每日限购2/8"]
+        one = ["今日还能消除1次"]
+        for picker, popup, weak, required, used, limit, expected in (
+            ([], one, [], 185, 0, 2, "actual_budget_insufficient"),
+            ([], one, [], 166, 0, 2, "actual_budget_insufficient"),
+            ([], one, [], 165, 0, 2, "paid"),
+            ([], ["今日还能", "消除2次"], [], 185, 1, 2, "paid"),
+            (two, [], [], 185, 1, 2, "paid"),
+            (two, one, [], 165, 0, 2, "huashi_unverified"),
+            (two, one + ["今日还能消除2次"], one, 165, 0, 2, "huashi_unverified"),
+            (two + ["限购1/8"], [], [], 165, 0, 2, "huashi_unverified"),
+            ([], [], [], 165, 0, 2, "huashi_unverified"),
+            ([], ["今日还能消除9次"], [], 165, 0, 2, "huashi_unverified"),
+            ([], one, one, 165, 0, 2, "huashi_unverified"),
+            (two, [], [], 185, 7, -1, "configured_budget_insufficient"),
+            (two, [], [], 165, 7, -1, "paid"),
+        ):
+            with self.subTest(picker=picker, popup=popup, weak=weak, required=required, used=used, limit=limit):
+                self.prepare_recovery(run_mode="one_round", strength_recovery_required=required, huashi_use_limit=limit,
+                                      strength_recovery={"used": {"桦石": used}})
+                ctx = controller(rows, weak=weak)
+                clicks = self.run_recovery(ctx)
+                paid = expected == "paid"
+                self.assertEqual(clicks.count((982, 582)), int(paid))
+                self.assertEqual(self.debit.call_count, int(paid))
+                self.assertEqual(self.state["huashi_use_limit"], limit - int(paid) if limit > 0 else limit)
+                self.assertEqual(self.state["strength_recovery"]["used"]["桦石"], used + int(paid))
+                if not paid:
+                    self.assertEqual(self.state["strength_recovery_stop_reason"], expected)
+                elif required == 165:
+                    self.assertTrue(trade.ManualTwoCityBusinessRecoverStrengthOnceAction().run(ctx, None))
+                    self.assertEqual(ctx.tasker.controller.post_click.call_count, len(clicks))
+                    self.assertEqual(self.debit.call_count, 1)
 
     def drink_steps(self, screens, weak=()):
         self.state.update(trade_phase="buy", drink_info_observed={"remaining": 6, "total": 6},

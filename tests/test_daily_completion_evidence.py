@@ -395,6 +395,30 @@ class DailyCompletionEvidenceTest(unittest.TestCase):
         self.assertIsNotNone(check.analyze(self.ctx,self.argv))
         self.assertIsNone(check.analyze(self.ctx,self.argv))
 
+    def test_cancelled_expulsion_results_expire_without_consuming_recent_receipts(self):
+        self.mocks.enter_context(patch.object(security, "_ALL_100_VERIFIED_TASKS", set()))
+        self.mocks.enter_context(patch.object(security, "_EXPULSION_COMPLETE_TASKS", {}))
+        self.mocks.enter_context(patch.object(security, "_BOUNTY_STATE_BY_TASK", {}))
+        self.mocks.enter_context(patch.object(security, "_EXCLUDED_CITIES_BY_TASK", {}))
+        self.mocks.enter_context(patch("builtins.print"))
+        self.argv.custom_action_param = {"stop_when_all_complete": True}
+        self.stub(security, safe_screencap=object(), _ocr_roi=[{"text": "100%", "box": [750, 630, 55, 28]}],
+                  _swipe_points=True, sleep_with_stop=True)
+        action = security.SecurityAgencySwitchTabAction()
+        check = security.SecurityAgencyExpulsionCompleteRecognition()
+        # Simulate cancellation between recording the receipt and consuming it.
+        for task_id in range(1, 70):
+            self.argv.task_detail.task_id = task_id
+            self.assertTrue(action.run(self.ctx, self.argv))
+        self.assertEqual(len(security._EXPULSION_COMPLETE_TASKS), 64)
+        for task_id in (1, 5, 70):
+            self.argv.task_detail.task_id = task_id
+            self.assertIsNone(check.analyze(self.ctx, self.argv))
+        for task_id in (6, 69):
+            self.argv.task_detail.task_id = task_id
+            self.assertIsNotNone(check.analyze(self.ctx, self.argv))
+            self.assertIsNone(check.analyze(self.ctx, self.argv))
+
     def test_only_verified_quota_exhaustion_takes_normal_stage_exit(self):
         picker = [{"text":"请选择恢复方式","center_x":450,"center_y":360}]
         self.stub(clarity, safe_screencap=object(), ocr_roi=picker)

@@ -26,6 +26,7 @@ class TradeClickTests(unittest.TestCase):
         self.context = SimpleNamespace(tasker=SimpleNamespace(controller=self.controller, stopping=False),
                                        run_action=Mock(return_value=SimpleNamespace(success=True)))
         self.enterContext(patch.object(trade, "_MANUAL_TWO_CITY_STATE", self.state))
+        self.enterContext(patch.object(trade, "_append_user_log"))
         self.enterContext(patch.object(input_guard, "_LAST_CONTROLLER_INFO", None))
         self.enterContext(patch.object(trade.time, "sleep"))
         self.release = self.enterContext(patch.object(input_guard, "wait_mouse_button_released", return_value=True))
@@ -65,6 +66,96 @@ class TradeClickTests(unittest.TestCase):
                 self.assertFalse(act.run(self.context, params(mode="recover", step="skip")))
         self.assertEqual(self.context.run_action.call_count, 5)
 
+    def test_open_strength_cannot_use_stale_retry_after_abort_or_pending_trade(self):
+        action = trade.ManualTwoCityBusinessOpenStrengthAction()
+        for mode in ("drink", "recover"):
+            for phase, pending, stop in (("buy", True, False), (None, False, False), ("sell", False, True)):
+                with self.subTest(mode=mode, phase=phase, pending=pending, stop=stop):
+                    self.state.update(drink_resume_phase=phase, strength_recovery_phase=phase,
+                                      transaction_verification_required=pending,
+                                      strength_entry_sent=(mode, "open", phase))
+                    with patch.object(trade, "_manual_two_city_bento_stopping", return_value=stop):
+                        self.assertFalse(action.run(self.context, params(mode=mode, step="open")))
+                    self.assertNotIn("strength_entry_sent", self.state)
+        self.context.run_action.assert_not_called()
+        self.controller.post_click.assert_not_called()
+
+    def test_late_picker_after_entry_timeout_continues_without_new_input(self):
+        # MuMu 119, 01:43:06. The 3.5 s timeout had expired on the old trade
+        # frame. Recheck 1 already showed the destination. Keep only landmarks.
+        picker = frame(entry("FATIGUE", 239, 151), entry("列车长疲劳值", 163, 259),
+                       entry("请选择恢复疲劳值方式", 680, 126), entry("前往便当柜", 1115, 605))
+        for mode in ("recover", "drink"):
+            for sequence in ([picker], [self._strength_frame(), picker]):
+                with self.subTest(mode=mode, reads=len(sequence)):
+                    self.state.update(current_city="7号自由港", strength_recovery_phase="buy",
+                                      drink_resume_phase="buy", strength_entry_sent=(mode, "open", "buy"))
+                    action = trade.ManualTwoCityBusinessOpenStrengthAction()
+                    with patch.object(trade, "_manual_two_city_ocr_entries", side_effect=sequence), \
+                            patch.object(trade, "sleep_with_stop", return_value=True):
+                        self.assertTrue(action.run(self.context, params(mode=mode, step="retry")))
+                    self.assertNotIn("strength_entry_sent", self.state)
+                    self.assertFalse(self.state.get("skip_next_drink_check"))
+        self.context.run_action.assert_not_called()
+        self.controller.post_click.assert_not_called()
+
+    def test_picker_needs_independent_controls_and_no_conflicting_evidence(self):
+        title = entry("FATIGUE", 239, 151)
+        prompt = entry("请选择恢复疲劳值方式", 680, 126)
+        for obs in (frame(title), frame(prompt, prompt), frame(title, entry("前往便当柜", 100, 100)),
+                    frame(title, prompt, entry("支付", 750, 530)),
+                    frame(title, prompt, entry("预计买入", 932, 109)),
+                    (True, [], ["FATIGUE", "请选择恢复疲劳值方式", "前往便当柜"])):
+            self.state.update(strength_recovery_phase="sell", strength_entry_sent=("recover", "open", "sell"))
+            with patch.object(trade, "_manual_two_city_ocr_entries", return_value=obs):
+                self.assertFalse(trade.ManualTwoCityBusinessOpenStrengthAction().run(
+                    self.context, params(mode="recover", step="retry")))
+        self.context.run_action.assert_not_called()
+        self.controller.post_click.assert_not_called()
+
+    def test_drink_last_recheck_can_arrive_but_must_not_open_or_skip_twice(self):
+        self.state.update(drink_resume_phase="sell", strength_entry_sent=("drink", "retry", "sell"))
+        late = frame(entry("列车长疲劳值", 163, 260), entry("前往便当柜", 1110, 605))
+        action = trade.ManualTwoCityBusinessOpenStrengthAction()
+        with patch.object(trade, "_manual_two_city_ocr_entries", return_value=late) as read:
+            self.assertTrue(action.run(self.context, params(mode="drink", step="skip")))
+            self.assertFalse(action.run(self.context, params(mode="drink", step="skip")))
+            self.assertEqual(read.call_count, 1)
+        self.assertFalse(self.state.get("skip_next_drink_check"))
+        self.context.run_action.assert_not_called()
+
+    def test_stop_on_second_observation_cannot_authorize_retry(self):
+        self.state.update(current_city="7号自由港", strength_recovery_phase="buy",
+                          strength_entry_sent=("recover", "open", "buy"))
+        def read(_ctx, name, *_args, **_kwargs):
+            if name.endswith("2"):
+                self.context.tasker.stopping = True
+            return self._strength_frame()
+
+        with patch.object(trade, "_manual_two_city_ocr_entries", side_effect=read), \
+                patch.object(trade, "sleep_with_stop", return_value=True):
+            self.assertFalse(trade.ManualTwoCityBusinessOpenStrengthAction().run(
+                self.context, params(mode="recover", step="retry")))
+        self.context.run_action.assert_not_called()
+        self.controller.post_click.assert_not_called()
+
+    def test_picker_recognition_uses_supplied_frame_and_scored_landmarks(self):
+        # PC 119 bridgeauto. The English heading and the label below it
+        # belong to the same panel. A repeated heading alone cannot pass.
+        heading = dict(text="FATIGUE", box=[90, 116, 299, 73], score=.992372)
+        label = dict(text="列车长疲劳值", box=[101, 248, 124, 23], score=.998645)
+        title = dict(text="请选择恢复疲劳值方式", box=[572, 115, 222, 22], score=.99614)
+        overlay = dict(text="确认", box=[834, 511, 55, 24], score=.3)
+        image = object()
+        for extra, expected in (([], False), ([title], True), ([dict(title, score=.4)], False),
+                                ([title, overlay], False), ([dict(title, box=[62, 90, 200, 22])], False)):
+            boxes = [heading, label, *extra]
+            ctx = SimpleNamespace(run_recognition=Mock(return_value=SimpleNamespace(
+                hit=True, all_results=boxes, filtered_results=boxes)))
+            result = trade.ManualTwoCityStrengthPickerRecognition().analyze(ctx, SimpleNamespace(image=image))
+            self.assertIs(result.box is not None, expected)
+            self.assertIs(ctx.run_recognition.call_args.args[1], image)
+
     def test_strength_retry_is_bound_to_open_node_not_the_unreached_ready_node(self):
         graph = json.loads((ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json").read_text("utf8"))
         prefix = "ManualTwoCityBusiness"
@@ -72,6 +163,8 @@ class TradeClickTests(unittest.TestCase):
             node = graph[prefix + "OpenStrengthFor" + purpose]
             retry = graph[node["on_error"]]
             self.assertEqual(node["next"], retry["next"])
+            ready = graph[node["next"]]["recognition"]
+            self.assertEqual(ready["param"]["custom_recognition"], "manual_two_city_strength_picker")
             for branch in (node, retry):
                 self.assertLessEqual(branch["timeout"], 4000)
                 self.assertEqual(branch["action"]["param"]["custom_action"], "manual_two_city_business_open_strength")
@@ -80,6 +173,7 @@ class TradeClickTests(unittest.TestCase):
             else:
                 fallback = graph[retry["on_error"]]
                 self.assertEqual(fallback["action"]["param"]["custom_action_param"]["step"], "skip")
+                self.assertEqual(fallback["next"][0], node["next"])
         for suffix in ("CloseDailyCheckInForRouteMapReady", "CloseGenericPopupForRouteMapReady",
                        "CloseDailyCheckInForTapGoDestination", "CloseGenericPopupForTapGoDestination",
                        "TapHighLevelDepartDoNotRemind", "TapDepartDoNotRemindWeekly"):

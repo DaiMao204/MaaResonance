@@ -6,26 +6,33 @@ on:
       - "**"
     paths:
       - ".github/workflows/check.yml"
+      - ".github/workflows/install.yml"
       - "maatools.config.mts"
       - "package*.json"
       - "requirements.txt"
       - "tools/requirements.txt"
+      - "tools/maafw/**"
       - "assets/**"
       - "resources/**"
+      - "tests/**"
       - "**.py"
   pull_request:
     branches:
       - "**"
     paths:
       - ".github/workflows/check.yml"
+      - ".github/workflows/install.yml"
       - "maatools.config.mts"
       - "package*.json"
       - "requirements.txt"
       - "tools/requirements.txt"
+      - "tools/maafw/**"
       - "assets/**"
       - "resources/**"
+      - "tests/**"
       - "**.py"
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   resource:

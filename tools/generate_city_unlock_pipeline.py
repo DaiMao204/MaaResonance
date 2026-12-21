@@ -62,7 +62,6 @@ CITY_ORDER = [
     {"city": "塔图站", "aliases": ["塔图站"]},
 ]
 
-ROUTE_MAP_TEXTS = ["路线图", "前往目的地", "当前站点", "当前城市", "图示", "导航至", "主线任务车站"]
 PANEL_TEXTS = [
     "前往目的地",
     "立即出发",
@@ -114,6 +113,7 @@ def node(
     next_node: str | list[str] | None = None,
     on_error: str | list[str] | None = None,
     read_only: bool = False,
+    pre_delay: int | None = None,
     post_delay: int | None = None,
     timeout: int | None = None,
 ) -> dict[str, Any]:
@@ -124,6 +124,8 @@ def node(
     # No UI transition to settle when only consuming the recognition result.
     if read_only:
         result.update(pre_delay=0, post_delay=0)
+    if pre_delay is not None:
+        result["pre_delay"] = pre_delay
     if post_delay is not None:
         result["post_delay"] = post_delay
     if timeout is not None:
@@ -145,14 +147,17 @@ def generate_pipeline() -> dict[str, Any]:
         on_error="StateRecoveryStart",
     )
     pipeline["AccountProfileCityUnlockMapReady"] = node(
-        reco("OCR", {"expected": [*ROUTE_MAP_TEXTS, *[item["city"] for item in CITY_ORDER]]}),
+        reco("Custom", {"custom_recognition": "route_map_zoom_ready"}),
         action("DoNothing"),
         read_only=True,
         next_node="AccountProfileCityUnlockZoomOut001",
     )
+    # Smart mode overrides this node's successor. Keep the node, but require
+    # the controls on the actual input frame even after MapReady succeeded.
     pipeline["AccountProfileCityUnlockZoomOut001"] = node(
-        reco("DirectHit"),
-        action("Click", {"target": [1152, 584]}),
+        reco("Custom", {"custom_recognition": "route_map_zoom_ready"}),
+        custom_action("guarded_click", {"target": [1152, 584]}),
+        pre_delay=0,
         post_delay=500,
         next_node="AccountProfileCityUnlockProbe001MoveToCity",
     )

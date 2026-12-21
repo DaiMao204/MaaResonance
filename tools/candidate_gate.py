@@ -12,7 +12,9 @@ import subprocess
 BUILD = ("agent", "maa_resonance", "assets/resource", "assets/interface.json",
          "assets/branding/project-icon.ico", "assets/branding/project-icon.png",
          "resources", "tools", "LICENSE", "README.md", "requirements.txt")
-CHECKS = ("tests", "maatools.config.mts", "package.json", "package-lock.json", "pnpm-lock.yaml")
+CHECKS = ("tests", "maatools.config.mts", "package.json", "package-lock.json", "pnpm-lock.yaml",
+          "AGENTS.md", "docs/zh_cn/develop/device_regression.md",
+          ".github/workflows/check.yml", ".github/workflows/install.yml")
 OCR = "assets/resource/base/model/ocr"
 
 

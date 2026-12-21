@@ -29,6 +29,7 @@ except ModuleNotFoundError as e:
 
 from configure import configure_ocr_model
 from windows_icon import replace_executable_icon
+import build_memory_framework
 
 
 working_dir = Path(__file__).parent.parent.resolve()
@@ -458,6 +459,9 @@ def install_runtime_logic():
 
 
 if __name__ == "__main__":
+    windows_mxu = "--with-mxu" in options and (os_name, arch) == ("win", "x86_64")
+    if windows_mxu:
+        build_memory_framework.verify(working_dir)
     install_deps()
     install_clean_runtime_state()
     project_icon = install_resource()
@@ -467,5 +471,8 @@ if __name__ == "__main__":
     install_config_policy()
     if "--with-mxu" in options:
         install_mxu(project_icon)
+    if windows_mxu:
+        _reset_generated_path(install_path / "maafw-source")
+        build_memory_framework.install_notices(working_dir)
 
     print(f"Install to {install_path} successfully.")

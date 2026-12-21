@@ -73,7 +73,7 @@ class ProfileScanPipelineTest(unittest.TestCase):
                     self.assertEqual((params["panel_settle_delay"], params["drag_delay"]), (400, 200))
                 elif action == "Swipe":
                     self.assertEqual((node["duration"], node["post_delay"]), (520, 500))
-                elif action in ("Click", "profile_city_unlock_select"):
+                elif action in ("Click", "guarded_click", "profile_city_unlock_select"):
                     self.assertGreaterEqual(node["post_delay"], 200)
                 elif action == "profile_crew_sort_ready":
                     self.assertEqual(node["post_delay"], 500)

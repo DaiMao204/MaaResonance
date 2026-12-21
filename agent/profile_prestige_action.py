@@ -13,6 +13,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from datetime import date
 from datetime import datetime
 from datetime import timedelta
@@ -65,7 +66,7 @@ from maa_resonance.logic.profile_parser import resolve_resonance_votes
 from maa_resonance.logic.profile_parser import role_resonance_max
 from maa_resonance.logic.profile_parser import save_role_badge_debug_crops
 from maa_resonance.logic.profile_parser import visible_role_names_from_entries
-from maa_resonance.logic.fatigue import huashi_daily_remaining
+from maa_resonance.logic.fatigue import huashi_daily_evidence
 from maa_resonance.logic.fatigue import huashi_exhausted_seen
 from maa_resonance.logic.fatigue import huashi_notice_from_texts
 from maa_resonance.logic.fatigue import medicine_inventory_count
@@ -78,6 +79,7 @@ from maa_resonance.logic.manual_trade import quote_trade_cart
 from maa_resonance.logic.manual_trade import build_default_account_config
 from maa_resonance.logic.manual_trade import save_manual_two_city_result
 from maa_resonance.logic.navigation_runtime import run_navigation_transition
+from maa_resonance.logic.strength_entry import EntryFrame, classify_entry, picker_ready
 from maa_resonance.logic.planner import COLUMBA_LOCAL_MARKET_DATA_PATH
 from maa_resonance.logic.planner import COLUMBA_TRADE_DATA_PATH
 from maa_resonance.logic.planner import PRODUCT_SCAN_BUY_LOT_MIN_TRUST_RATIO
@@ -108,6 +110,7 @@ from maa_resonance.logic.travel_parser import travel_status_from_texts
 from maa_resonance.logic.travel_pickup import cruise_hud_state, is_travel_hud
 from maa_resonance.logic.travel_pickup_runtime import run_pickup_window
 from maa_resonance.logic.pc_launch_recovery import classify_launch_screen
+from maa_resonance.logic.route_map import daily_checkin_ocr
 from utils.map_probe import destination_map_coordinate_probe
 from utils.map_probe import (
     DESTINATION_TITLE_ALIASES, destination_map_vicinity_probe, ensure_city_unlock_map_ready,
@@ -4528,7 +4531,7 @@ def _manual_two_city_defaults() -> dict[str, Any]:
         "manual_target_city": "7号自由港",
         "account_profile_read_mode": MANUAL_TWO_CITY_ACCOUNT_READ_SMART,
         "account_profile_smart_scan_interval": MANUAL_TWO_CITY_SMART_SCAN_DAILY,
-        "run_mode": MANUAL_TWO_CITY_RUN_MODE_UNTIL_FATIGUE_EXHAUSTED,
+        "run_mode": MANUAL_TWO_CITY_RUN_MODE_ONE_ROUND,
         "start_book": 4,
         "target_book": 0,
         "start_bargain_percent": 20,
@@ -5554,14 +5557,6 @@ def _manual_two_city_reco_box(detail: Any, expected: list[str] | None = None) ->
     return None
 
 
-MANUAL_TWO_CITY_DAILY_CHECKIN_TEXTS = [
-    "每日签到奖励",
-    "DAILY CHECK-IN CALENDAR",
-    "本月累计签到",
-    "今日奖励",
-]
-
-
 @AgentServer.custom_recognition("manual_two_city_business_recovery_target")
 class ManualTwoCityBusinessRecoveryTargetRecognition(CustomRecognition):
     def analyze(
@@ -5647,8 +5642,7 @@ class ManualTwoCityBusinessDailyCheckinPopupRecognition(CustomRecognition):
                 {
                     f"{argv.node_name}DailyCheckinProbe": {
                         "recognition": "OCR",
-                        "expected": "",
-                        "roi": [120, 40, 1040, 640],
+                        **daily_checkin_ocr(),
                         "action": "DoNothing",
                     }
                 },
@@ -5659,9 +5653,7 @@ class ManualTwoCityBusinessDailyCheckinPopupRecognition(CustomRecognition):
                 detail={"ok": False, "reason": "probe_error", "error": str(exc)},
             )
         texts = _ocr_texts_from_detail(detail)
-        joined = " ".join(clean_text(text) for text in texts)
-        hit = any(text in joined for text in MANUAL_TWO_CITY_DAILY_CHECKIN_TEXTS)
-        if not hit:
+        if not (detail and detail.hit):
             return CustomRecognition.AnalyzeResult(
                 box=None,
                 detail={"ok": False, "reason": "not_daily_checkin", "texts": texts[:20]},
@@ -6468,8 +6460,8 @@ def _manual_two_city_next_leg_after_current() -> tuple[int, dict[str, Any]]:
 
 def _manual_two_city_run_mode(value: Any) -> str:
     text = "" if value is None else str(value).strip().lower()
+    # v1.5.5 的独立任务可能没有保存执行方式，仅明确选择连续跑商时才开始下一轮。
     if text in {
-        "",
         MANUAL_TWO_CITY_RUN_MODE_UNTIL_FATIGUE_EXHAUSTED,
         "until_fatigue",
         "fatigue",
@@ -7139,6 +7131,13 @@ def _manual_two_city_medicine_count_roi(image: Any, roi: list[int]) -> list[int]
     return [x+left, y, w-left, h]
 
 
+@dataclass
+class _MedicineBudget:
+    available: dict[str, int | None] = field(default_factory=dict)
+    huashi_daily: int | None = None
+    huashi_conflict: bool = False
+
+
 def _manual_two_city_probe_medicine_actual_budget(
     context: Context,
     state: dict[str, Any],
@@ -7146,7 +7145,7 @@ def _manual_two_city_probe_medicine_actual_budget(
     status: dict[str, int] | None,
     required: int,
     phase: str,
-    available: dict[str, int | None] | None = None,
+    budget: _MedicineBudget | None = None,
 ) -> bool:
     remaining, gap = _manual_two_city_strength_gap(status, required)
     if gap <= 0:
@@ -7270,7 +7269,7 @@ def _manual_two_city_probe_medicine_actual_budget(
         "restore_budget": 0,
     }
     if allowed:
-        _, daily_entries, _ = _manual_two_city_ocr_entries(
+        _, daily_entries, daily_raw = _manual_two_city_ocr_entries(
             context,
             "ManualTwoCityStrengthBudgetHuashiDaily",
             ["每日限购", "限购", r"\d+\s*/\s*8"],
@@ -7278,7 +7277,10 @@ def _manual_two_city_probe_medicine_actual_budget(
             verified=True,
         )
         daily_texts = _verified_texts(daily_entries)
-        daily_remaining = huashi_daily_remaining(daily_texts) if daily_texts else None
+        daily_remaining, conflict = huashi_daily_evidence(daily_texts, daily_raw)
+        if budget is not None:
+            budget.huashi_daily = daily_remaining
+            budget.huashi_conflict = conflict
         detail["daily_remaining"] = daily_remaining
         detail["daily_texts"] = daily_texts[:20]
         if daily_remaining is None:
@@ -7302,9 +7304,9 @@ def _manual_two_city_probe_medicine_actual_budget(
 
     budget_parts: list[str] = []
     for detail in actual_details:
-        if available is not None and detail["allowed"]:
+        if budget is not None and detail["allowed"]:
             unknown = detail.get("reason") in {"未识别页面数量", "daily_remaining_missing"}
-            available[detail["resource"]] = None if unknown else detail["restore_budget"]
+            budget.available[detail["resource"]] = None if unknown else detail["restore_budget"]
         try:
             detail_count = int(detail.get("actual_count") or 0)
             detail_restore = int(detail.get("restore") or 0)
@@ -12388,6 +12390,7 @@ def _manual_two_city_try_huashi_recovery(
     state: dict[str, Any],
     *,
     phase: str,
+    budget: _MedicineBudget | None = None,
 ) -> dict[str, Any]:
     recovery = _manual_two_city_strength_recovery_state(state)
     resource = "桦石"
@@ -12411,6 +12414,32 @@ def _manual_two_city_try_huashi_recovery(
 
     if not before.get("total") or not before.get("current"):
         return stop_unverified("未能核实补给前的疲劳值，已停止使用桦石。")
+
+    # No medicine is left to try. Its picker estimate may have been invalidated
+    # by an empty inventory popup, so only count remaining Huashi uses here.
+    required = _manual_two_city_required_fatigue_for_strength_check(state, phase=phase)
+    if required <= 0 or _manual_two_city_strength_enough(before, required):
+        return {"used": False, "resource": resource, "reason": "not_needed"}
+    if budget and budget.huashi_conflict:
+        return stop_unverified("桦石每日限购次数识别结果不一致，已停止补给。")
+    picker_daily = budget.huashi_daily if budget else None
+    configured, _ = _manual_two_city_config_remaining_count(state, resource, "huashi")
+
+    def insufficient(status: dict[str, int], count: int, restore: int) -> bool:
+        # Over-fatigue must be repaid before any restored amount is spendable.
+        possible = min(status["total"], status["total"] - status["current"] + count * restore)
+        if possible >= required:
+            return False
+        _manual_two_city_mark_recovery_budget_insufficient(
+            state, phase=phase, status=status, required=required, reason="actual_budget_insufficient",
+            budget={"kind": "huashi", "actual_count": count, "restore": restore,
+                    "restore_budget": max(0, possible - status["remaining"])},
+        )
+        return True
+
+    max_uses = configured if picker_daily is None else min(configured, picker_daily)
+    if insufficient(before, max_uses, HUASHI_RESTORE_DEFAULT):
+        return {"used": False, "resource": resource, "stop_pending": True}
 
     clicked, click_texts = _manual_two_city_click_ocr_text(
         context,
@@ -12497,6 +12526,15 @@ def _manual_two_city_try_huashi_recovery(
     baseline = _fatigue_recovery_baseline(before, entries, notice["restore"])
     if baseline is None:
         return stop_unverified("桦石补给的疲劳预览与恢复量不符，已停止补给。")
+    daily, conflict = huashi_daily_evidence(_verified_texts(entries), notice_texts)
+    if conflict or (daily is not None and picker_daily is not None and daily != picker_daily):
+        return stop_unverified("桦石补给前后的可用次数不一致，已停止补给。")
+    if daily is None:
+        daily = picker_daily
+    if daily is None:
+        return stop_unverified("未能核实桦石今日可用次数，已停止补给。")
+    if insufficient(baseline, min(configured, daily), notice["restore"]):
+        return {"used": False, "resource": resource, "stop_pending": True}
     recovery["pending"][resource] = notice
     try:
         _manual_two_city_click(context, buttons[0], 1.2)
@@ -15929,30 +15967,24 @@ class ManualTwoCityBusinessShouldDrinkAction(CustomAction):
         return True
 
 
-def _strength_entry_trade_frame(context: Context, phase: str, attempt: int) -> tuple[str, int, int] | None:
-    """Only a fresh, unobstructed view of the same trade tab authorizes a second tap."""
+@AgentServer.custom_recognition("manual_two_city_strength_picker")
+class ManualTwoCityStrengthPickerRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        detail = _manual_two_city_ocr_detail_from_image(
+            context, "ManualTwoCityStrengthPickerOCR", ".+", getattr(argv, "image", None),
+        )
+        ready = picker_ready(_ocr_entries_from_detail(detail, verified=True), _ocr_texts_from_detail(detail))
+        return CustomRecognition.AnalyzeResult(box=(0, 0, 1280, 720) if ready else None, detail={"ready": ready})
+
+
+def _strength_entry_frame(context: Context, phase: str, attempt: int) -> EntryFrame:
     _, entries, texts = _manual_two_city_ocr_entries(
         context, f"ManualTwoCityStrengthEntryRecheck{attempt}", ".+", verified=True,
     )
-    if _manual_two_city_texts_contain(texts, [
-        "FATIGUE", "疲劳值", "前往便当柜", "前往休息区", "确认", "确定", "取消", "支付", "是否",
-        "结算报告", "正在加载", "重新连接", "提示",
-    ]):
-        return None
-    def region(x1, y1, x2, y2):
-        return [e["text"] for e in entries
-                if x1 <= e["center_x"] <= x2 and y1 <= e["center_y"] <= y2]
-
-    tab = "卖出" if phase == "sell" else "买入"
-    if not (_manual_two_city_texts_contain(region(850, 65, 1265, 160), ["预计" + tab, "全部" + tab])
-            and _manual_two_city_texts_contain(region(830, 430, 1265, 595), [tab + "总价", "抬价幅度" if phase == "sell" else "砍价幅度"])):
-        return None
-    city = _manual_two_city_detect_current_city(region(90, 540, 360, 640), [])
-    if not city or city != _manual_two_city_state().get("current_city"):
-        return None
-    gauges = [clean_text(t).rstrip("+＋") for t in region(935, 0, 1070, 58) if "/" in t]
-    status = strength_status_from_texts(gauges) if len(gauges) == 1 else None
-    return (city, status["current"], status["total"]) if status else None
+    return classify_entry(
+        entries, texts, phase, _manual_two_city_state().get("current_city", ""),
+        lambda labels: _manual_two_city_detect_current_city(labels, []),
+    )
 
 
 @AgentServer.custom_action("manual_two_city_business_open_strength")
@@ -15963,20 +15995,31 @@ class ManualTwoCityBusinessOpenStrengthAction(CustomAction):
         if mode not in ("drink", "recover") or step not in ("open", "retry", "skip"):
             return False
         state = _manual_two_city_state()
+        sent = state.pop("strength_entry_sent", None)
         phase = state.get("drink_resume_phase" if mode == "drink" else "strength_recovery_phase")
-        if step == "open":
-            state.pop("strength_entry_sent", None)
-        else:
+        if (_manual_two_city_bento_stopping(context) or state.get("transaction_verification_required")
+                or phase not in ("buy", "sell") or (step == "skip" and mode != "drink")):
+            return False
+        if step != "open":
             prior = "open" if step == "retry" else "retry"
-            if (state.pop("strength_entry_sent", None) != (mode, prior, phase)
-                    or phase not in ("buy", "sell") or state.get("transaction_verification_required")):
+            if sent != (mode, prior, phase):
                 return False
-            first = _strength_entry_trade_frame(context, phase, 1)
-            if not first or not sleep_with_stop(context, 0.2) or _strength_entry_trade_frame(context, phase, 2) != first:
+            first = _strength_entry_frame(context, phase, 1)
+            current = first
+            if first.page == "trade":
+                if not sleep_with_stop(context, 0.2):
+                    return False
+                current = _strength_entry_frame(context, phase, 2)
+            if _manual_two_city_bento_stopping(context):
+                return False
+            if current.page == "picker":
+                # The next node verifies the destination again on its own frame.
+                print("[Trade] 已确认疲劳恢复页，继续检查，不重复点击入口。", flush=True)
+                return True
+            if current.page != "trade" or current != first:
+                print("[Trade] 未确认疲劳恢复页或原交易页状态，停止重试。", flush=True)
                 return False
             if step == "skip":
-                if mode != "drink":
-                    return False
                 state["skip_next_drink_check"] = True
                 state["trade_phase"] = phase
                 _append_user_log(MANUAL_TWO_CITY_TASK_ENTRY, "疲劳页未打开，已核实仍在原交易页，跳过本次喝酒。",
@@ -16529,14 +16572,14 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
             status = bento_result.get("status")
             status_texts = []
 
-        available: dict[str, int | None] = {}
+        budget = _MedicineBudget()
         if not _manual_two_city_probe_medicine_actual_budget(
             context,
             state,
             status=status,
             required=required,
             phase=phase,
-            available=available,
+            budget=budget,
         ):
             state["skip_next_drink_check"] = True
             _json_payload(
@@ -16562,7 +16605,7 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
                 required=required,
                 status=status,
                 phase=phase,
-                available=available,
+                available=budget.available,
             )
             if result.get("stop_pending"):
                 _json_payload("manual_two_city_business_recover_strength_once",
@@ -16576,7 +16619,7 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
                 )
                 return True
 
-        huashi_result = _manual_two_city_try_huashi_recovery(context, state, phase=phase)
+        huashi_result = _manual_two_city_try_huashi_recovery(context, state, phase=phase, budget=budget)
         if huashi_result.get("stop_pending"):
             # Continue directly into StopIfFatigueExhausted. on_error would tap
             # Back before checking the pending failure.

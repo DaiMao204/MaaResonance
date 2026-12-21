@@ -16,6 +16,14 @@ class InterruptedWindowTest(unittest.TestCase):
 
 
 class TradeAcceptanceTest(unittest.TestCase):
+    def test_resource_guard_is_distinct_from_completion_and_unexplained_failure(self):
+        log = "[error] 跑 1 轮失败：剩余疲劳 62 低于安全需求 74，且恢复手段不可用，已阻止本次买入/抬砍。"
+        for task in ("AutoTwoCityBusiness", "ManualTwoCityBusiness"):
+            self.assertEqual(evaluate(task, False, [], log)[0], "blocked")
+            self.assertEqual(evaluate(task, False, [], log.replace("62", "92"))[0], "failed")
+            self.assertEqual(evaluate(task, False, [], "准备按顺序使用便当、体力药、桦石。")[0], "failed")
+            self.assertEqual(evaluate(task, False, [], log + "\n[error] 交易状态待核实")[0], "failed")
+
     # Condensed PC / MuMu events from #63. Both modes share the same pipeline.
     leg_nodes = ["ManualTwoCityBusiness" + name for name in (
         "BuyReportReady", "VerifyCargoAfterBuy", "TravelStarted", "ArrivedMainMap",

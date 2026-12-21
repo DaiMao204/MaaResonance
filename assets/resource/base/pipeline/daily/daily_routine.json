@@ -170,7 +170,7 @@
         "custom_action": "daily_routine_battle_pass",
         "focus": {
             "Node.Action.Starting": "【自动日常】开始领取环游手册（通行证）任务与等级奖励...",
-            "Node.Action.Succeeded": "【自动日常】通行证领取完成。"
+            "Node.Action.Succeeded": "【自动日常】环游手册奖励检查完毕。"
         },
         "next": [
             "DailyRoutineComplete"

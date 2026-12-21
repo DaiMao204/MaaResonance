@@ -7,6 +7,12 @@ from tools import candidate_gate as gate
 
 
 class CandidateGateTest(unittest.TestCase):
+    def test_acceptance_rules_and_workflows_are_verified_but_not_shipped(self):
+        for name in ("AGENTS.md", "docs/zh_cn/develop/device_regression.md",
+                     ".github/workflows/check.yml", ".github/workflows/install.yml"):
+            self.assertIn(name, gate.CHECKS)
+            self.assertFalse(gate.is_build_input(name))
+
     def test_detects_added_tests_tool_changes_model_and_snapshot_drift(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()

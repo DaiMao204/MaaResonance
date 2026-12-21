@@ -32,9 +32,11 @@ import mainline_quest_action
 import network_guard_action
 from agent import prison_plan_action
 import profile_prestige_action
+import route_map_action
 import security_agency_action
 import story_skip_action
 import team_formation_action
+from agent import travel_ocr
 from agent import wake_up_action
 from agent.utils.error_screenshots import maintain_error_screenshots
 from agent.utils.parent_guard import watch_parent

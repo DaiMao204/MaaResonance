@@ -241,18 +241,31 @@ def inspect_round(events, taps, mode):
         if (dict(counted) != selected or set(selected) != set(confirm["selected"])
                 or len(checked) != len(selected) or not checked):
             issues.append(f"{city} 商品与选货确认不一致")
-        if not priority or set(selected) != set(priority[:len(selected)]):
+        prefix_ok = bool(priority) and len(set(priority)) == len(priority) and set(selected) == set(priority[:len(selected)])
+        if not prefix_ok:
             issues.append(f"{city} 选货未覆盖计划优先顺序，需逐行检查")
         if (sum(counted.values()) != data["added"] or used != data["cargo_load"]["used"]
                 or used != confirm["cargo_load"]["used"] or data["added"] != confirm["added"]):
             issues.append(f"{city} 实装和发车前数量不一致")
-        if used < data["cargo_load"]["capacity"] and set(priority) - set(selected):
-            issues.append(f"{city} 仍有空位，部分计划商品未购入")
+        capacity = data["cargo_load"]["capacity"]
+        skipped = [name for name in priority if name not in selected]
+        near_full_skipped = []
+        if used < capacity and skipped:
+            # Recompute the 99.5% cutoff from the independently verified load.
+            # Require the declared omission to match the unselected suffix.
+            if (prefix_ok and 0 < capacity and used * 1000 >= capacity * 995
+                    and confirm["cargo_load"].get("capacity") == capacity
+                    and confirm.get("capacity_ok") is True and confirm.get("planned_load_ok") is True
+                    and confirm.get("missing") == skipped):
+                near_full_skipped = skipped
+            else:
+                issues.append(f"{city} 仍有空位，部分计划商品未购入")
         if confirm["initial_used"] != data["initial_used"] or (
                 plan and plan.get("initial_used") != data["initial_used"]):
             issues.append(f"{city} 计划初始装载不一致")
         legs.append(dict(index=index, city=city, destination=target, priority=priority, actual=selected,
-                         planned=plan.get("lots", {}), checked=checked, departure=used))
+                         planned=plan.get("lots", {}), checked=checked, departure=used,
+                         near_full_skipped=near_full_skipped))
         clicks, priority, confirm, plan, ready = [], [], None, {}, None
     if (len(legs) != 2 or legs[0]["city"] != legs[1]["destination"]
             or legs[0]["destination"] != legs[1]["city"] or clicks or tap_index != len(taps)):

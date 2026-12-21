@@ -23,7 +23,9 @@ from maa_resonance.logic.map_locator import projected_target_drag_plan
 from maa_resonance.logic.map_locator import rounded_point
 from maa_resonance.logic.map_locator import station_icon_kind
 from maa_resonance.logic.map_locator import station_by_name
+from maa_resonance.logic.route_map import daily_checkin_ocr, has_route_map_controls
 
+from .action_helpers import ocr_roi
 from .input_guard import (
     _raw_screencap, get_effective_controller_info, is_win32_bg_controller_info,
     run_controller_click_guarded, run_guarded_click, sleep_with_stop,
@@ -43,14 +45,6 @@ DESTINATION_TITLE_ALIASES = {
     "阿妮塔战备工厂": ["阿妮塔战备工厂", "战备工厂", "阿妮塔战备"],
     "阿妮塔发射中心": ["阿妮塔发射中心", "发射中心", "阿妮塔发射"],
 }
-
-DAILY_CHECKIN_POPUP_TEXTS = [
-    "每日签到奖励",
-    "DAILY CHECK-IN CALENDAR",
-    "今日奖励",
-    "本月累计签到",
-    "已领取",
-]
 
 
 def _int_param(params: dict[str, Any], key: str, default: int) -> int:
@@ -190,8 +184,7 @@ def close_daily_checkin_popup(context: Context, image: Any, *, city_unlock_scan:
         {
             "RouteMapDailyCheckinPopup": {
                 "recognition": "OCR",
-                "expected": DAILY_CHECKIN_POPUP_TEXTS,
-                "roi": [120, 40, 1040, 640],
+                **daily_checkin_ocr(),
                 "action": "DoNothing",
             }
         },
@@ -202,8 +195,10 @@ def close_daily_checkin_popup(context: Context, image: Any, *, city_unlock_scan:
             return {"closed": False, "city_overlay": overlay}
     if not bool(detail and detail.hit):
         return {"closed": False, "reason": "not_hit"}
-    context.tasker.controller.post_click(640, 705).wait()
-    time.sleep(0.9)
+    if not run_controller_click_guarded(context, 640, 705, tap_node="RouteMapDailyCheckinDismiss"):
+        return {"closed": False, "abort": True, "reason": "daily_checkin_click_failed"}
+    if not sleep_with_stop(context, 0.9):
+        return {"closed": False, "abort": True, "reason": "stopped"}
     return {
         "closed": True,
         "texts": [_recognition_text(item) for item in _recognition_result_items(detail)[:12]],
@@ -599,18 +594,16 @@ def _initial_zoom_visible(array: Any) -> bool:
 
 
 def _map_controls_visible(context: Context, image: Any) -> bool:
-    if destination_detail_panel_hit(context, image):
-        return False
-    for name, labels, roi in (
-        ("RouteEdgeLegend", ["图示", "路线图"], [285, 0, 210, 95]),
-        ("RouteEdgeNavigation", ["导航至", "主线任务车站"], [840, 610, 440, 110]),
-    ):
-        result = context.run_recognition(name, image, {name: {
-            "recognition": "OCR", "expected": labels, "roi": roi, "action": "DoNothing",
-        }})
-        if result and result.hit:
-            return True
-    return False
+    # One full-frame read keeps blockers and anchors together and avoids
+    # passing slivers of cached OCR boxes to the recognizer on MaaFW 5.x.
+    entries = ocr_roi(context, image, "RouteMapControls", (0, 0, 1280, 720),
+                      include_score=True, filtered_only=True)
+    return not context.tasker.stopping and has_route_map_controls(entries)
+
+
+def route_map_zoom_ready(context: Context, image: Any) -> bool:
+    return (not context.tasker.stopping and _map_zoom_buttons_visible(image)
+            and _map_controls_visible(context, image))
 
 
 def _city_unlock_map_frame(context: Context, image: Any, overlay: str = "") -> Any | None:
@@ -680,7 +673,7 @@ def _retry_initial_zoom(context: Context, station: Any, candidates: list[tuple[i
     points = data["candidates"]
     if (not 1 <= len(points) <= 3 or data["maa_candidate_count"] > 3
             or not any(hypot(x - a, y - b) <= 24 for x, y in points for a, b in candidates)
-            or not _map_controls_visible(context, image)):
+            or not route_map_zoom_ready(context, image)):
         return "unconfirmed"
     if not run_controller_click_guarded(context, 1152, 584, tap_node="ProfileCityUnlockRetryZoom"):
         return "click_failed"
@@ -817,6 +810,9 @@ def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> 
                     result["reason"] = "map_not_settled"
                     return result
             popup = close_daily_checkin_popup(context, image, city_unlock_scan=city_scan)
+            if popup.get("abort"):
+                result["reason"] = popup["reason"]
+                return result
             if popup.get("closed"):
                 attempts.append({"step": step, "reason": "daily_checkin_popup_closed", "popup": popup})
                 image = controller_screencap_image(context)
@@ -1102,6 +1098,9 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                 result["reason"] = "screencap_failed"
                 return result
             popup = close_daily_checkin_popup(context, image)
+            if popup.get("abort"):
+                result["reason"] = popup["reason"]
+                return result
             if popup.get("closed"):
                 attempts.append({"step": step, "reason": "daily_checkin_popup_closed", "popup": popup})
                 image = controller_screencap_image(context)
@@ -1294,6 +1293,10 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                     time.sleep(0.75)
                     verify_image = controller_screencap_image(context)
                     popup = close_daily_checkin_popup(context, verify_image)
+                    if popup.get("abort"):
+                        attempts.append(attempt)
+                        result["reason"] = popup["reason"]
+                        return result
                     if popup.get("closed"):
                         probe_results.append(
                             {

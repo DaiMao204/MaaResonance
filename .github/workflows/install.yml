@@ -22,6 +22,7 @@ on:
       - "tools/requirements.txt"
       - "tools/reco_cache.cpp"
       - "tools/build_cache_plugin.cmd"
+      - "tools/maafw/**"
       - "assets/**"
       - "resources/**"
       - "**.py"
@@ -35,6 +36,7 @@ on:
       - "tools/requirements.txt"
       - "tools/reco_cache.cpp"
       - "tools/build_cache_plugin.cmd"
+      - "tools/maafw/**"
       - "assets/**"
       - "resources/**"
       - "**.py"
@@ -101,6 +103,10 @@ jobs:
         with:
           submodules: true
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Download MaaFramework
         uses: robinraju/release-downloader@v1
         with:
@@ -115,6 +121,24 @@ jobs:
         run: |
           python tools/setup_python_runtime.py ${{ matrix.os }} ${{ matrix.arch }}
 
+      - name: Check out pinned MaaFramework sources
+        uses: actions/checkout@v4
+        with:
+          repository: MaaXYZ/MaaFramework
+          ref: e6aa89259ff6907197becebdeb8efc0074f13dfc
+          path: deps/framework
+          persist-credentials: false
+
+      - name: Build patched MaaFramework for MXU and Python
+        shell: cmd
+        run: |
+          git -C deps/framework submodule update --init --depth 1 source/MaaUtils || exit /b 1
+          python -m pip install cmake==3.31.6 ninja==1.11.1.4 || exit /b 1
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_PATH=%%i"
+          if not defined VS_PATH exit /b 1
+          call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          python tools\build_memory_framework.py --source deps\framework --work "%RUNNER_TEMP%\maafw" --download --deploy
+
       - name: Install
         shell: bash
         env:
@@ -126,6 +150,25 @@ jobs:
 
       - name: Verify packaged image cache and agent lifetime
         run: .\install\python\python.exe -B tests\verify_windows_runtime.py
+
+      - name: Verify bounded recognition history and cancellation
+        run: .\install\python\python.exe -B tests\verify_history_retention.py
+
+      - name: Verify bounded OCR on synthetic lines
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'direct-ocr'
+          .\install\python\python.exe -B tests\verify_ocr_replay.py --package install --direct-only --out $out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $report = Get-Content "$out\summary.json" -Raw | ConvertFrom-Json
+          $dll = Get-FileHash install\maafw\MaaFramework.dll -Algorithm SHA256
+          if (-not ($report.passed -and $report.direct_only -and $report.direct_cases -ge 8 -and
+              $report.negative_inputs -eq 0 -and $report.peak -gt 0 -and $report.peak -lt 1850 -and
+              $report.dll_sha256 -eq $dll.Hash)) { throw 'Incomplete OCR verification' }
+
+      - name: Verify packaged screen recognition
+        run: .\install\python\python.exe -B tests\verify_device_screens.py --package install --out "$env:RUNNER_TEMP\screens"
 
       - name: Verify runtime config is not packaged
         shell: bash
@@ -161,9 +204,16 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
+  release_checks:
+    if: ${{ needs.meta.outputs.is_release == 'true' }}
+    needs: meta
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check.yml
+
   release:
     if: ${{ needs.meta.outputs.is_release == 'true' }}
-    needs: [meta, install, changelog]
+    needs: [meta, install, changelog, release_checks]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

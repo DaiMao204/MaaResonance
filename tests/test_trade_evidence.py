@@ -21,6 +21,39 @@ def record(name="胡桃木", x=780):
 
 
 class TradeEvidenceTest(unittest.TestCase):
+    def test_near_full_allows_only_verified_priority_prefix(self):
+        # Recreate candidate 119's 1166/1170 stop with one row per leg.
+        def replay(used=1166, planned=None, capacity=1170, before_ok=True):
+            events, taps = [], []
+            for i, (name, a, b) in enumerate([("胡桃木", "维蒂林场", "曼德矿场"),
+                                               ("建材", "曼德矿场", "维蒂林场")]):
+                leg = dict(buy_city=a, sell_city=b)
+                proof = dict(initial_used=0, added=used, cargo_load=dict(used=used, capacity=1170))
+                priority = (planned or [name, "烟熏橡木"]) if i == 0 else [name]
+                for kind, data in (
+                    ("buy_page_ready", dict(leg=leg, active_leg_index=i)),
+                    ("buy_good_click", dict(record(name, 806), **leg, mode="manual", leg=i,
+                                            before_used=0, after_used=used, cargo_delta=used)),
+                    ("buy_goods_page", dict(planned_goods=priority)),
+                    ("confirm_buy_selection_ok", dict(proof, leg=leg, selected=[name], actual_loads={name: used},
+                                                       capacity_ok=before_ok, planned_load_ok=True,
+                                                       missing=priority[1:], cargo_load=dict(used=used, capacity=capacity))),
+                    ("post_buy_cargo_verified", proof),
+                ):
+                    events.append(dict(run_id="one", event="manual_two_city_" + kind, data=data))
+                observed = tap(name, 806)
+                observed["page"][1]["text"] = str(used)
+                observed["cargo"] = [f"0+{used}/1170"]
+                taps.append(observed)
+            return inspect_round(events, taps, "manual")
+
+        result = replay()
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(result["legs"][0]["near_full_skipped"], ["烟熏橡木"])
+        for change in (dict(used=1164), dict(planned=["烟熏橡木", "胡桃木"]),
+                       dict(capacity=1180), dict(before_ok=False)):
+            self.assertTrue(replay(**change)["issues"], change)
+
     def test_native_click_sources_and_call_isolation(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)

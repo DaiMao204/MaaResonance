@@ -11,6 +11,35 @@ def read_json(path):
 
 
 class PcTradeInterfaceTest(unittest.TestCase):
+    def test_legacy_standalone_run_mode_and_saved_overrides_in_each_controller(self):
+        try:
+            from maa.resource import Resource
+        except ModuleNotFoundError:
+            self.skipTest("maafw is not installed")
+
+        interface = read_json(ASSETS / "interface.json")
+        official = next(r for r in interface["resource"] if r["name"] == "official")
+        manual = read_json(ASSETS / "resource/tasks/ManualTwoCityBusiness.json")
+        auto = read_json(ASSETS / "resource/tasks/AutoTwoCityBusiness.json")
+        cases = {c["name"]: c["pipeline_override"] for c in manual["option"]["ManualTwoCityRunMode"]["cases"]}
+        for ctrl in interface["controller"]:
+            for task in (manual["task"][0], auto["task"][0]):
+                with self.subTest(controller=ctrl["name"], task=task["name"]):
+                    resource = Resource()
+                    for path in [*official["path"], *ctrl.get("attach_resource_path", [])]:
+                        self.assertTrue(resource.post_bundle(ASSETS / path).wait().succeeded)
+                    self.assertIn(ctrl["name"], task["controller"])
+                    self.assertTrue(resource.override_pipeline(task["pipeline_override"]))
+                    for saved in (None, "until_fatigue_exhausted", "one_round"):
+                        with self.subTest(saved=saved):
+                            if saved:
+                                self.assertTrue(resource.override_pipeline(cases[saved]))
+                            node = resource.get_node_data("ManualTwoCityBusinessSetRunMode")
+                            params = node["action"]["param"]["custom_action_param"]
+                            if isinstance(params, str):
+                                params = json.loads(params)
+                            self.assertEqual(params["run_mode"], saved or "one_round")
+
     def test_task_visibility_and_trade_presets(self):
         interface = read_json(ASSETS / "interface.json")
         tasks = [task for path in interface["import"] for task in read_json(ASSETS / path)["task"]]
@@ -75,6 +104,7 @@ class PcTradeInterfaceTest(unittest.TestCase):
         for preset, task in (("prison-plan-scan", "PrisonPlanScan"), ("island-plan-scan", "IslandPlanScan")):
             self.assertEqual([t["name"] for t in presets[preset]], [task])
         daily_options = {t["name"]: t.get("option", {}) for t in all_in_one["task"]}
+        self.assertEqual(daily_options[auto]["ManualTwoCityRunMode"], "until_fatigue_exhausted")
         self.assertEqual(daily_options["PrisonPlanScan"]["PrisonPlanExecMode"], "PlanOnly")
         self.assertEqual(daily_options["IslandPlanScan"]["IslandPlanAutoScope"], "DailyFast")
 

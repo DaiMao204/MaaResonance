@@ -40,7 +40,8 @@ class ProfileMapZoomTest(unittest.TestCase):
     def setUp(self):
         self.ctx = Mock()
         self.ctx.tasker.stopping = False
-        self.ctx.run_recognition.return_value.hit = True
+        self.legend = dict(text="图示", box=[340, 23, 82, 36], score=.998707)
+        self.ctx.run_recognition.return_value.filtered_results = [self.legend]
         self.pc = frame("pc_default")
         self.adb = frame("adb_min")
         self.located = frame("adb_pan")
@@ -252,12 +253,13 @@ class ProfileMapZoomTest(unittest.TestCase):
         moved = self.adb.copy()
         moved[330:600, 1135:1170] = self.pc[330:600, 1135:1170]
         self.assertEqual(self.run_probe(self.pc, moved)["zoom_retry"], "unconfirmed")
-        self.panel.return_value = True
+        self.ctx.run_recognition.return_value.filtered_results = [
+            self.legend, dict(text="发展度", box=[737, 167, 182, 22], score=.99),
+        ]
         self.assertEqual(self.run_probe(self.pc, self.pc)["zoom_retry"], "unconfirmed")
-        self.panel.return_value = False
-        self.ctx.run_recognition.return_value.hit = False
+        self.ctx.run_recognition.return_value.filtered_results = []
         self.assertEqual(self.run_probe(self.pc, self.pc)["zoom_retry"], "unconfirmed")
-        self.ctx.run_recognition.return_value.hit = True
+        self.ctx.run_recognition.return_value.filtered_results = [self.legend]
         self.wait.return_value = False
         self.assertEqual(self.run_probe(self.pc)["zoom_retry"], "stopped")
         self.click.assert_not_called()

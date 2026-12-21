@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 from tests.offline_agent import offline_agent_import
+from tests.pass_frames import PassReplay
 
 from maa_resonance.logic.daily_routine import (
     ACTIVITY_CHEST_XS,
@@ -879,67 +880,49 @@ class DailyRoutineLogicTest(unittest.TestCase):
             import agent.daily_routine_action as dra
 
         titles = ["无尽童话", "童真之旅", "自箱庭来"]
-        frames = [np.zeros((720, 1280, 3), dtype=np.uint8) for _ in titles]
-        for idx, frame in enumerate(frames):
-            frame[495:545, 96:258] = 50 * (idx + 1)
-
         # Dec 17 DailyClaim and DailyRoutine. Also inject a high-confidence
         # misread on a stationary last page with a stale claim button.
         for node, stale_last in (("DailyClaim", False), ("DailyRoutine", False), ("DailyRoutine", True)):
             with self.subTest(node=node, stale_last=stale_last):
-                current = 0
-                last_probe = False
+                replay = PassReplay(len(titles), claims=node == "DailyClaim", retry_title=True)
                 first_reads = []
                 claims = []
                 slots = []
 
                 def tap(_ctx, name, pt):
-                    nonlocal current, last_probe
                     if "PassSlot" in name:
                         slots.append(pt)
-                        if pt == (110, 308):
-                            current = 1
-                        elif pt == (110, 242):
-                            current = 2
-                        else:
-                            last_probe = True
                     if "ClaimAllTap" in name:
-                        claims.append((current, "Weekly" if "Weekly" in name else "Rewards"))
+                        claims.append((replay.slot, "Weekly" if "Weekly" in name else "Rewards"))
                     return True
 
                 def recognize(name, image, override):
                     # Use the real ocr_roi adapter to exercise propagation of score.
                     roi = tuple(override[name]["roi"])
-                    rows = []
-                    if roi == dra.PASS_HEADER_ROI:
-                        rows = [{"text": "环游手册等级", "box": [441, 43, 124, 25]}]
-                    elif roi == PASS_TITLE_ROI:
-                        label, score = titles[current], 0.99
+                    rows = replay.rows.get(roi, [])
+                    if roi == PASS_TITLE_ROI:
+                        label, score = titles[replay.slot], 0.99
                         box = [96, 497, 162, 48]
-                        if current == 0:
+                        if replay.slot == 0:
                             if not first_reads:
                                 box = list(PASS_TITLE_ROI)
                                 label, score = ("尽童话", 0.988175) if node == "DailyClaim" else ("尼尽童话", 0.795220)
                             first_reads.append(image)
-                        if last_probe and stale_last:
+                        if replay.last_probe and stale_last:
                             label = "误认新页"
                         rows = [{"text": label, "score": score, "box": box}]
-                    elif roi == PASS_SIDEBAR_ROI and current == 0:
+                    elif roi == PASS_SIDEBAR_ROI and replay.slot == 0:
                         rows = [{"text": "童真之", "box": [30, 318, 45, 15]}]
-                    elif roi == dra.PASS_CLAIM_ALL_ROI and name.endswith("ClaimAll0"):
-                        if node == "DailyClaim" or (last_probe and stale_last):
-                            if "Weekly" in name:
-                                rows = [{"text": "键领取", "box": [1121, 656, 66, 24]}]
-                            elif "Rewards" in name:
-                                rows = [{"text": "一键领取", "box": [1120, 654, 66, 26]}]
+                    elif roi == dra.PASS_CLAIM_ALL_ROI and replay.last_probe and stale_last:
+                        rows = [{"text": "一键领取", "score": .99, "box": [1120, 654, 66, 26]}]
                     return SimpleNamespace(all_results=rows)
 
                 ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_recognition=recognize)
                 argv = SimpleNamespace(node_name=node + "BattlePassStep", custom_action_param={})
                 action = dra.DailyRoutineBattlePassAction()
                 with (
-                    patch.object(dra, "_open_drawer", return_value=(frames[0], [])),
-                    patch.object(dra, "safe_screencap", side_effect=lambda _ctx: frames[current].copy()),
+                    patch.object(dra, "_open_drawer", return_value=(object(), [])),
+                    patch.object(dra, "safe_screencap", side_effect=replay.capture),
                     patch.object(dra, "_tap_point", side_effect=tap),
                     patch.object(dra, "sleep_with_stop", return_value=True),
                     patch.object(dra, "_dismiss_reward_popup_if_present", return_value=True),
@@ -976,29 +959,14 @@ class DailyRoutineLogicTest(unittest.TestCase):
             import agent.daily_routine_action as dra
 
             blank_img = np.zeros((720, 1280, 3), dtype=np.uint8)
-            pass_img = np.full((720, 1280, 3), 20, dtype=np.uint8)
-            cap = {"i": 0}
+            replay = PassReplay(1, blank_frames=2)
             ocr_names: list[str] = []
-
-            def fake_screencap(_ctx):
-                idx = cap["i"]
-                cap["i"] += 1
-                return blank_img if idx < 2 else pass_img
 
             def fake_ocr(_ctx, image, name: str, _roi):
                 ocr_names.append(name)
-                if np.array_equal(image, blank_img):
-                    return []
-                if "Hdr" in name:
-                    return [{"text": "环游手册等级", "box": [120, 45, 160, 28]}]
-                if "Bot" in name:
-                    return [
-                        {"text": "环游手册", "box": [110, 665, 110, 30]},
-                        {"text": "任务列表", "box": [280, 665, 110, 30]},
-                    ]
-                if "Title" in name:
+                if _roi == PASS_TITLE_ROI:
                     return [{"text": "自箱庭来", "box": [80, 110, 140, 36]}]
-                return []
+                return replay.rows.get(_roi, [])
 
             ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
             argv = SimpleNamespace(node_name="DailyClaimBattlePassStep", custom_action_param={})
@@ -1010,7 +978,7 @@ class DailyRoutineLogicTest(unittest.TestCase):
                     "_open_drawer",
                     return_value=(blank_img, [{"text": "环游手册", "box": [110, 535, 90, 24]}]),
                 ) as open_mock,
-                patch.object(dra, "safe_screencap", side_effect=fake_screencap),
+                patch.object(dra, "safe_screencap", side_effect=replay.capture),
                 patch.object(dra, "_ocr_roi", side_effect=fake_ocr),
                 patch.object(dra, "_tap_point", side_effect=lambda _c, n, _pt: tapped.append(n) or True),
                 patch.object(dra, "sleep_with_stop", return_value=True),
@@ -1161,32 +1129,22 @@ class DailyRoutineLogicTest(unittest.TestCase):
             import agent.daily_routine_action as dra
 
             img0 = np.full((720, 1280, 3), 10, dtype=np.uint8)
-            img1 = np.full((720, 1280, 3), 20, dtype=np.uint8)
-            cur = {"pass": 0}
+            replay = PassReplay(2)
             tapped: list[tuple[str, tuple[int, int]]] = []
-
-            def fake_screencap(_ctx):
-                return img0 if cur["pass"] == 0 else img1
 
             def fake_tap(_ctx, name: str, pt: tuple[int, int]) -> bool:
                 tapped.append((name, pt))
-                if name.startswith("DailyClaimBattlePassStep_PassSlot0_"):
-                    cur["pass"] = 1
                 return True
 
             def fake_ocr(_ctx, _img, name: str, _roi):
-                if "Hdr" in name:
-                    return [{"text": "环游手册等级", "box": [441, 43, 124, 25]}]
-                if "Bot" in name:
-                    return [{"text": "环游手册", "box": [433, 654, 90, 27]}, {"text": "任务列表", "box": [648, 650, 116, 34]}]
-                if "Title" in name:
-                    if cur["pass"] == 0:
+                if _roi == PASS_TITLE_ROI:
+                    if replay.slot == 0:
                         return [{"text": "自箱庭来", "box": [99, 499, 159, 46]}]
                     return [{"text": "解惑之旅", "box": [99, 499, 159, 46]}]
                 if "InitSidebar" in name or "Sidebar" in name:
                     # 2026-11-24 real log: first pass absent in sidebar OCR, second pass shifted up to y=245
                     return [{"text": "解惑之旅", "box": [27, 245, 64, 14]}]
-                return []
+                return replay.rows.get(_roi, [])
 
             ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
             argv = SimpleNamespace(node_name="DailyClaimBattlePassStep", custom_action_param={})
@@ -1197,7 +1155,7 @@ class DailyRoutineLogicTest(unittest.TestCase):
                     "_open_drawer",
                     return_value=(img0, [{"text": "环游手册", "box": [121, 535, 69, 21]}]),
                 ),
-                patch.object(dra, "safe_screencap", side_effect=fake_screencap),
+                patch.object(dra, "safe_screencap", side_effect=replay.capture),
                 patch.object(dra, "_ocr_roi", side_effect=fake_ocr),
                 patch.object(dra, "_tap_point", side_effect=fake_tap),
                 patch.object(dra, "sleep_with_stop", return_value=True),
@@ -1208,7 +1166,7 @@ class DailyRoutineLogicTest(unittest.TestCase):
 
             self.assertTrue(getattr(res, "success", True))
             self.assertIn(("DailyClaimBattlePassStep_PassSlot0_0", (110, 234)), tapped)
-            self.assertEqual(cur["pass"], 1)
+            self.assertEqual(replay.slot, 1)
 
     def test_friend_support_10k_bubble_and_noise_rejection(self) -> None:
         self.assertEqual(FRIEND_SUPPORT_COIN_ROI, (400, 185, 220, 185))

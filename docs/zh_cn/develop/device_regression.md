@@ -41,6 +41,12 @@
 |商店|总价漏首位，调量后仍是旧报价，余额接近保留值|先核对同一商品、数量、币种与总价，冲突未解除时不付款|test_shop_hq_quote.py|
 |入住与海岛|入住前人数未刷新，回执停留。事项一览里已领取与领取文字重叠|同一回执只计一次，未核实的行为不写成成功|test_prison_checkin_receipt.py、test_island_live_regression.py|
 |导航与作战|菜单连续空白，入口移动。战前和战后出现同一张选关页|补点要重新定位，只有本场确认进入战斗并点击结算后才能使用返回页|test_manual_chamber_navigation.py、test_auto_battle_pollution_settlement.py|
+|路线图|大厅任务提及站名，站点详情遮住地图，画面转黑|城市扫描和跑商共用地图控件判断。缩放前重新核验，错误页面零点击|test_route_map_entry.py|
+|疲劳补给|入口超时后目标才出现，交易页下方已换城，支付弹窗挡住目标|已到目标不补点，同城同状态最多补一次，未决交易禁止输入|test_trade_cross_device.py|
+|途中提示|全图文本行与提示区仅交叠几像素，说明文字与按钮重复|避免把细条送入 OCR，复核原区域与命中位置。双端回放检查峰值和耗时|test_travel_region_ocr.py|
+|手册和攻坚战果|页签点击成功但画面未变，选中态与内容不一致，领取后停留|切页后核对选中项和内容，缺回执不重复领取，不计为检查完成|test_pass_delayed_reward.py、test_combat_progress.py|
+
+跑商验收中，明确因疲劳不足且无法恢复而阻止买入的调用单列为 `blocked`，不计成交。出现交易待核实等冲突时保留失败。若仍有少量仓位且部分商品未选，须从逐笔装载重算达到 99.5%，核对计划优先顺序、未选清单、容量与装载确认，再决定能否记为 `confirmed`。这项复核不改变运行时的买入条件。
 
 ## 候选版本的四项检查
 
@@ -59,3 +65,13 @@ python -B tools/candidate_gate.py check tmp/candidate
 python -B tools/candidate_gate.py check tmp/candidate --stage tmp/build
 python -B tests/live_acceptance.py tmp/pc tmp/adb --out tmp/acceptance.json
 ```
+
+## Windows 内存回归
+
+Windows x64 包在 MaaFramework v5.12.1 上应用[原生补丁](../../../tools/maafw/5.12.1-memory.patch)。[重建说明](../../../tools/maafw/README.md)列出了依赖和复核方法。更新框架时先对比上游实现和这些回归，不能直接换回 SDK 或 pip 附带的 DLL。
+
+- 对检测框与区域相交后需要再次识别的裁片，以及直接送入纯文字识别的图块，宽至少 4 像素、高至少 6 像素、宽高比至多 32。二次识别按最宽行归一化，组内行数乘最大向上取整宽高比不超过 32。保留原检测框顺序，不能把区域外文字当作命中。只检查节点排列会漏掉局部区域之间的重叠和组合识别。用 `python -B tools/audit_ocr_batches.py --native-nodes <四种控制器节点导出目录> --out <清单路径>` 核对。
+- 正在执行、排队的任务与最近完成的 128 个顶层任务保留完整节点。独立子任务另保留最近 512 个，临时识别和动作子调用合计保留最近 1,024 个，均随所属顶层任务过期。任务内正在使用的回执、具名定位结果保留。历史识别图片仍按 64 份单独限制。不要在业务回调中清空 Tasker，也不要用历史图片或过期任务作为下一轮交易凭据。
+- 用解压包的 `python/python.exe -B` 分别运行 `tests/verify_windows_runtime.py`、`tests/verify_history_retention.py`、`tests/verify_ocr_replay.py --package <解压目录> --direct-only --out <新目录>`。完整 OCR 回放将 `--direct-only` 换成 `--device pc --map <PC地图.npy> --calendar <签到.png>`，再用 `--device adb` 和对应地图单独执行。每端 20 次原故障地图、边缘偏移、多个宽行、反转候选、独立已领取负例和签到正例均检查结果与输入，预热后地图峰值增量须低于 256 MiB。记录签到图来源，同一张图换资源加载不能算两次实机证据。
+- 用同一包的独立副本运行 `python/python.exe -B tests/verify_memory_soak.py --out <新目录>`。一小时双端脱敏静帧交替回放，使用包内 Agent 和虚拟控制器，每批应为 85 次识别、25 个成功节点和零输入。分别查看宿主与 Agent 私有提交，记录初始保留期、128 批后和最后 15 分钟。后两段合计增长斜率均须不高于 5 MiB/万次。停止后观察 120 秒，确认无新输入、能重新运行和正常退出。缩短 `--seconds` 或 `--idle` 仅供调试。
+- 静帧不能覆盖 MXU、自更新、真实连接和混合操作。最终 ZIP 仍要在获准后逐端实测，复查路线图、弹窗、长任务的内存、停止与退出回收。任何保护性中止和遗漏证据均单列。
