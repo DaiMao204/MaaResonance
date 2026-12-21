@@ -1,0 +1,895 @@
+{
+    "task": [
+        {
+            "name": "SecurityAgency",
+            "label": "铁安局自动作战",
+            "entry": "SecurityAgencyLoop",
+            "description": "默认从列车大厅进入「作战终端」的「铁安局」，完成奖励中带有赴命奖章的强敌悬赏。也可远程刷各城驱逐进度，或在本地铁安局提升城市声望。",
+            "group": [
+                "daily",
+                "combat"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "SecurityRunMode",
+                "SecurityAutoEnterTerminal",
+                "SecurityUseClarityMedicine",
+                "SecurityFormationMode",
+                "SecurityPreferNativeAuto",
+                "SecurityLeaderSkill"
+            ]
+        }
+    ],
+    "option": {
+        "SecurityRunMode": {
+            "type": "select",
+            "label": "作战模式",
+            "description": "日常刷奖励选「每日悬赏」。要解锁远程驱逐，可先在本地铁安局提升城市声望，再远程刷各城驱逐进度。",
+            "default_case": "DailyBounty",
+            "cases": [
+                {
+                    "name": "DailyBounty",
+                    "label": "每日悬赏",
+                    "option": [
+                        "SecurityBountyFilter",
+                        "SecurityBountyCities",
+                        "SecurityBountyMaxEnemyLevel",
+                        "SecurityBountyMaxRuns",
+                        "SecurityBountyArrestMode",
+                        "SecurityReturnLobbyOnFinish"
+                    ],
+                    "pipeline_override": {
+                        "SecurityAgencyOptRunMode": {
+                            "attach": {
+                                "run_mode": "daily_bounty"
+                            }
+                        },
+                        "SecurityAgencyBountyDoneCheck": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyBountyClarityStopCheck": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyBountyStep": {
+                            "enabled": true
+                        },
+                        "SecurityAgencySettleArrest": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyReputationStop": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyRemoteAdvance": {
+                            "enabled": false
+                        },
+                        "SecurityAgencySwitchTab": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyEnterCombat": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "RemoteExpulsion",
+                    "label": "远程驱逐（各城进度 100%）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptRunMode": {
+                            "attach": {
+                                "run_mode": "remote_expulsion"
+                            }
+                        },
+                        "SecurityAgencyBountyDoneCheck": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyBountyClarityStopCheck": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyBountyStep": {
+                            "enabled": false
+                        },
+                        "SecurityAgencySettleArrest": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyReputationStop": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyRemoteAdvance": {
+                            "enabled": true
+                        },
+                        "SecurityAgencySwitchTab": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyEnterCombat": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "LocalReputation",
+                    "label": "本地驱逐（单城声望）",
+                    "option": [
+                        "SecurityTargetReputationLevel",
+                        "SecurityWhenAllProgressComplete"
+                    ],
+                    "pipeline_override": {
+                        "SecurityAgencyOptRunMode": {
+                            "attach": {
+                                "run_mode": "local_reputation"
+                            }
+                        },
+                        "SecurityAgencyBountyDoneCheck": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyBountyClarityStopCheck": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyBountyStep": {
+                            "enabled": false
+                        },
+                        "SecurityAgencySettleArrest": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyReputationStop": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyRemoteAdvance": {
+                            "enabled": false
+                        },
+                        "SecurityAgencySwitchTab": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyEnterCombat": {
+                            "enabled": true
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityBountyFilter": {
+            "type": "select",
+            "label": "悬赏目标",
+            "description": "默认只打奖励中带有赴命奖章的强敌悬赏，可获得赴命奖章和自观测胶卷。也可按星级选择普通悬赏。",
+            "default_case": "BossOnly",
+            "cases": [
+                {
+                    "name": "BossOnly",
+                    "label": "仅强敌悬赏",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyFilter": {
+                            "attach": {
+                                "bounty_filter": "boss_only"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Boss45",
+                    "label": "仅 4 至 5 星强敌悬赏",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyFilter": {
+                            "attach": {
+                                "bounty_filter": "boss_45"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Star5Only",
+                    "label": "所有 5 星悬赏",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyFilter": {
+                            "attach": {
+                                "bounty_filter": "star_5"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Star45All",
+                    "label": "所有 4 至 5 星悬赏",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyFilter": {
+                            "attach": {
+                                "bounty_filter": "star_45"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "AllBounties",
+                    "label": "所有可用悬赏（1 至 5 星）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyFilter": {
+                            "attach": {
+                                "bounty_filter": "all"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityBountyCities": {
+            "type": "checkbox",
+            "label": "悬赏城市",
+            "description": "默认检查全部 8 座城市。只想刷部分城市或收集特定阵营的装备箱时，勾选对应城市。",
+            "default_case": [
+                "city_01",
+                "city_02",
+                "city_03",
+                "city_04",
+                "city_05",
+                "city_06",
+                "city_07",
+                "city_08"
+            ],
+            "cases": [
+                {
+                    "name": "city_01",
+                    "label": "修格里城（铁盟装备箱）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyCities": {
+                            "attach": {
+                                "bounty_cities_configured": true,
+                                "city_pick_01": "修格里城"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "city_02",
+                    "label": "曼德矿场（铁盟装备箱）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyCities": {
+                            "attach": {
+                                "bounty_cities_configured": true,
+                                "city_pick_02": "曼德矿场"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "city_03",
+                    "label": "7号自由港（阿妮塔装备箱）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyCities": {
+                            "attach": {
+                                "bounty_cities_configured": true,
+                                "city_pick_03": "7号自由港"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "city_04",
+                    "label": "澄明数据中心（黑月装备箱）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyCities": {
+                            "attach": {
+                                "bounty_cities_configured": true,
+                                "city_pick_04": "澄明数据中心"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "city_05",
+                    "label": "海角城（学会装备箱）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyCities": {
+                            "attach": {
+                                "bounty_cities_configured": true,
+                                "city_pick_05": "海角城"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "city_06",
+                    "label": "阿妮塔发射中心（阿妮塔装备箱）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyCities": {
+                            "attach": {
+                                "bounty_cities_configured": true,
+                                "city_pick_06": "阿妮塔发射中心"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "city_07",
+                    "label": "贡露城（地区装备箱）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyCities": {
+                            "attach": {
+                                "bounty_cities_configured": true,
+                                "city_pick_07": "贡露城"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "city_08",
+                    "label": "岚心城（地区装备箱）",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyCities": {
+                            "attach": {
+                                "bounty_cities_configured": true,
+                                "city_pick_08": "岚心城"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityBountyMaxEnemyLevel": {
+            "type": "select",
+            "label": "悬赏敌方等级上限",
+            "description": "默认不限等级。设置上限后，敌方等级超过上限或无法确认等级的悬赏会跳过。",
+            "default_case": "Unlimited",
+            "cases": [
+                {
+                    "name": "Unlimited",
+                    "label": "不限等级",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyMaxLevel": {
+                            "attach": {
+                                "max_enemy_level": 0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Lv50",
+                    "label": "50 级及以下",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyMaxLevel": {
+                            "attach": {
+                                "max_enemy_level": 50
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Lv60",
+                    "label": "60 级及以下",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyMaxLevel": {
+                            "attach": {
+                                "max_enemy_level": 60
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Lv70",
+                    "label": "70 级及以下",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyMaxLevel": {
+                            "attach": {
+                                "max_enemy_level": 70
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Lv80",
+                    "label": "80 级及以下",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyMaxLevel": {
+                            "attach": {
+                                "max_enemy_level": 80
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityBountyMaxRuns": {
+            "type": "select",
+            "label": "悬赏场数上限",
+            "description": "默认打到符合条件的悬赏完成或澄明度不足。也可以指定本次最多完成多少场。",
+            "default_case": "Unlimited",
+            "cases": [
+                {
+                    "name": "Unlimited",
+                    "label": "不限场数",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyRunMode": {
+                            "attach": {
+                                "bounty_run_mode": "unlimited"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "FixedCount",
+                    "label": "指定场数上限",
+                    "option": [
+                        "SecurityBountyRunCount"
+                    ],
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyRunMode": {
+                            "attach": {
+                                "bounty_run_mode": "fixed_count"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityBountyRunCount": {
+            "type": "input",
+            "label": "本次最多完成的悬赏场数",
+            "description": "填写大于 0 的整数，默认 5 场。可打悬赏不足时提前结束。",
+            "inputs": [
+                {
+                    "name": "bounty_run_count",
+                    "label": "场数",
+                    "default": "5",
+                    "pipeline_type": "int",
+                    "verify": "^[1-9]\\d*$",
+                    "pattern_msg": "请输入大于 0 的整数。"
+                }
+            ],
+            "pipeline_override": {
+                "SecurityAgencyOptBountyRunCount": {
+                    "attach": {
+                        "bounty_run_count": "{bounty_run_count}"
+                    }
+                }
+            }
+        },
+        "SecurityBountyArrestMode": {
+            "type": "select",
+            "label": "战后逮捕囚犯",
+            "description": "悬赏胜利后出现「可逮捕囚犯」时，默认尝试逮捕一次。没有逮捕令或监狱已满时跳过。",
+            "default_case": "AutoOne",
+            "cases": [
+                {
+                    "name": "AutoOne",
+                    "label": "尝试逮捕一次",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyArrest": {
+                            "attach": {
+                                "arrest_mode": "auto_one"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "AutoMax",
+                    "label": "使用最多逮捕令",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyArrest": {
+                            "attach": {
+                                "arrest_mode": "auto_max"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Skip",
+                    "label": "跳过逮捕",
+                    "pipeline_override": {
+                        "SecurityAgencyOptBountyArrest": {
+                            "attach": {
+                                "arrest_mode": "skip"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityReturnLobbyOnFinish": {
+            "type": "switch",
+            "label": "悬赏结束后返回列车大厅",
+            "description": "开启后在悬赏结束时返回大厅，方便继续活动刷关或日常领奖。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "SecurityAgencyOptReturnLobby": {
+                            "attach": {
+                                "return_lobby_on_finish": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "SecurityAgencyOptReturnLobby": {
+                            "attach": {
+                                "return_lobby_on_finish": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityAutoEnterTerminal": {
+            "type": "switch",
+            "label": "从列车大厅进入铁安局",
+            "description": "开启后可从交易所主菜单、列车大厅或作战终端开始。关闭时，先手动打开要刷的铁安局页面。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "SecurityAgencyLobbyEnterTerminal": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyExchangeHome": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyTerminalEnter": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "SecurityAgencyLobbyEnterTerminal": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyExchangeHome": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyTerminalEnter": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityTargetReputationLevel": {
+            "type": "select",
+            "label": "目标城市声望等级",
+            "description": "本地驱逐达到所选城市声望等级后停止。默认目标是 1 级。",
+            "default_case": "Level1",
+            "cases": [
+                {
+                    "name": "Level1",
+                    "label": "1 级",
+                    "pipeline_override": {
+                        "SecurityAgencyReputationStop": {
+                            "custom_recognition_param": {
+                                "target_level": 1
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Level2",
+                    "label": "2 级",
+                    "pipeline_override": {
+                        "SecurityAgencyReputationStop": {
+                            "custom_recognition_param": {
+                                "target_level": 2
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Level3",
+                    "label": "3 级",
+                    "pipeline_override": {
+                        "SecurityAgencyReputationStop": {
+                            "custom_recognition_param": {
+                                "target_level": 3
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Level5",
+                    "label": "5 级",
+                    "pipeline_override": {
+                        "SecurityAgencyReputationStop": {
+                            "custom_recognition_param": {
+                                "target_level": 5
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Unlimited",
+                    "label": "不限声望等级",
+                    "pipeline_override": {
+                        "SecurityAgencyReputationStop": {
+                            "custom_recognition_param": {
+                                "target_level": 0
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityWhenAllProgressComplete": {
+            "type": "select",
+            "label": "所有驱逐关卡达到 100% 后",
+            "description": "本地驱逐先刷进度未满的关卡。若所有关卡都到 100%，而城市声望尚未达到目标，可继续刷声望或结束任务。",
+            "default_case": "ContinueForReputation",
+            "cases": [
+                {
+                    "name": "ContinueForReputation",
+                    "label": "继续刷当前关卡的声望",
+                    "pipeline_override": {
+                        "SecurityAgencySwitchTab": {
+                            "custom_recognition_param": {
+                                "stop_when_all_complete": false
+                            },
+                            "custom_action_param": {
+                                "stop_when_all_complete": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "StopTask",
+                    "label": "结束任务",
+                    "pipeline_override": {
+                        "SecurityAgencySwitchTab": {
+                            "custom_recognition_param": {
+                                "stop_when_all_complete": true
+                            },
+                            "custom_action_param": {
+                                "stop_when_all_complete": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityUseClarityMedicine": {
+            "type": "switch",
+            "label": "使用体力药或桦石恢复澄明度",
+            "description": "默认关闭。开启后，请分别设置各类恢复道具的次数。次数均为 0 时不会使用任何道具或桦石。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "SecurityAgencyClarityRecovery": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyOptUseMedicine": {
+                            "attach": {
+                                "use_medicine": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "option": [
+                        "SecurityClarityLimits"
+                    ],
+                    "pipeline_override": {
+                        "SecurityAgencyClarityRecovery": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyOptUseMedicine": {
+                            "attach": {
+                                "use_medicine": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityClarityLimits": {
+            "type": "input",
+            "label": "本次恢复澄明度的次数",
+            "description": "每种道具分别计数。填 0 停用，正数为最多使用次数。填 -1 时体力药不限次数，桦石每轮最多使用 8 次。",
+            "inputs": [
+                {
+                    "name": "lollipop_use_limit",
+                    "label": "仙人掌能量棒棒糖使用次数",
+                    "description": "填 0 停用，填正数限制本轮使用次数，填 -1 不限次数。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "roll_use_limit",
+                    "label": "仙人掌跳跳卷使用次数",
+                    "description": "填 0 停用，填正数限制本轮使用次数，填 -1 不限次数。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "candy_use_limit",
+                    "label": "仙人掌能量跳糖使用次数",
+                    "description": "填 0 停用，填正数限制本轮使用次数，填 -1 不限次数。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "huashi_use_limit",
+                    "label": "桦石使用次数",
+                    "description": "填 0 停用，填 1 至 8 限制本轮使用次数。填 -1 时，本轮同样最多使用 8 次。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|[0-8])$",
+                    "pattern_msg": "请输入 -1 或 0-8。"
+                }
+            ],
+            "pipeline_override": {
+                "SecurityAgencyClarityRecovery": {
+                    "custom_action_param": {
+                        "lollipop_use_limit": "{lollipop_use_limit}",
+                        "roll_use_limit": "{roll_use_limit}",
+                        "candy_use_limit": "{candy_use_limit}",
+                        "huashi_use_limit": "{huashi_use_limit}"
+                    }
+                }
+            }
+        },
+        "SecurityFormationMode": {
+            "type": "select",
+            "label": "编队方式",
+            "description": "默认沿用当前阵容。也可以按名单补空位或调整成员，剧情锁定的角色会保留。",
+            "default_case": "Off",
+            "cases": [
+                {
+                    "name": "Off",
+                    "label": "沿用当前阵容，直接开战",
+                    "pipeline_override": {
+                        "SecurityAgencyFormationEmpty": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyFormationStrict": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "EmptyOnly",
+                    "label": "只补空位，保留已有角色",
+                    "option": [
+                        "SecurityFormationRoles"
+                    ],
+                    "pipeline_override": {
+                        "SecurityAgencyFormationEmpty": {
+                            "enabled": true
+                        },
+                        "SecurityAgencyFormationQuickSelect": {
+                            "attach": {
+                                "fill_empty_from": "SecurityAgencyFormationEmpty"
+                            }
+                        },
+                        "SecurityAgencyFormationStrict": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "Strict",
+                    "label": "严格按名单编队",
+                    "option": [
+                        "SecurityFormationRoles"
+                    ],
+                    "pipeline_override": {
+                        "SecurityAgencyFormationEmpty": {
+                            "enabled": false
+                        },
+                        "SecurityAgencyFormationQuickSelect": {
+                            "attach": {
+                                "fill_empty_from": ""
+                            }
+                        },
+                        "SecurityAgencyFormationStrict": {
+                            "enabled": true
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityFormationRoles": {
+            "type": "input",
+            "label": "上阵角色名单",
+            "description": "按优先顺序填写角色全名，用逗号或顿号分隔。留空时沿用当前阵容。",
+            "inputs": [
+                {
+                    "name": "target_roles",
+                    "label": "角色名单",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "SecurityAgencyFormationQuickSelect": {
+                    "custom_action_param": {
+                        "target_roles": "{target_roles}",
+                        "max_team_size": 5
+                    }
+                },
+                "SecurityAgencyFormationEmpty": {
+                    "custom_recognition_param": {
+                        "target_roles": "{target_roles}",
+                        "strict_match": false
+                    }
+                },
+                "SecurityAgencyFormationStrict": {
+                    "custom_recognition_param": {
+                        "target_roles": "{target_roles}",
+                        "strict_match": true
+                    }
+                }
+            }
+        },
+        "SecurityPreferNativeAuto": {
+            "type": "switch",
+            "label": "优先使用游戏自带的自动战斗",
+            "description": "开启后优先使用关卡自带的自动战斗。关卡禁用自动战斗或关闭此项时，由助手操作手牌。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "SecurityAgencyBattleAutoOptPreferNativeAuto": {
+                            "attach": {
+                                "prefer_native_auto": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "SecurityAgencyBattleAutoOptPreferNativeAuto": {
+                            "attach": {
+                                "prefer_native_auto": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "SecurityLeaderSkill": {
+            "type": "switch",
+            "label": "自动出牌时优先释放队长得意技",
+            "description": "由助手操作手牌时，队长得意技就绪后会优先打出。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "SecurityAgencyBattleAutoOptLeaderSkill": {
+                            "attach": {
+                                "prefer_leader_skill": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "SecurityAgencyBattleAutoOptLeaderSkill": {
+                            "attach": {
+                                "prefer_leader_skill": false
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

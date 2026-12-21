@@ -7,10 +7,12 @@ caller must confirm ``is_travel_hud`` on this same frame before using targets.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
+
+CruiseHudState = Literal["cruising", "obscured", "absent"]
 
 _PREFIX = "business/travel_pickup/"
 _SIZES = tuple(range(10, 39, 2))
@@ -93,43 +95,70 @@ def _match(context: Any, image: np.ndarray, name: str, templates: list[str],
     return _accepted_match(detail, minimum)
 
 
-def _bright_hud_match(frame: np.ndarray, match: tuple[list[int], float] | None,
-                      white_points: np.ndarray, *, offset: tuple[int, int] = (0, 0),
-                      reference_size: tuple[int, int] = (81, 20)) -> bool:
-    if match is None:
+def _dusk_hud_visible(frame: np.ndarray, text: np.ndarray) -> bool:
+    # The opaque eye and gear arc remain white over changing scenery. A popup
+    # darkens both controls along with the cruise text. Measure their white
+    # level from a broad part of each control, so stray highlights cannot pass.
+    eye = frame[16:41, 7:41].min(axis=2)
+    gear_arc = frame[648:684, 1170:1202].min(axis=2)
+    levels = [float(np.percentile(control, 80)) for control in (eye, gear_arc)]
+    if min(levels) < 220:  # A uniform 0.85 mask caps even pure white at 216.
         return False
+    white = max(levels)
+    # At dusk antialiased edges blend into the pill. Require distinct light
+    # stroke cores through the whole matched word against its local background.
+    for section in np.hsplit(text.min(axis=2), 3):
+        background, stroke = np.percentile(section, [50, 99])
+        if stroke < 0.87 * white or stroke - background < 0.25 * white:
+            return False
+    return True
+
+
+def _matched_hud_state(frame: np.ndarray, match: tuple[list[int], float] | None,
+                       white_points: np.ndarray, *, offset: tuple[int, int] = (0, 0),
+                       reference_size: tuple[int, int] = (81, 20)) -> CruiseHudState:
+    if match is None:
+        return "absent"
     (x, y, width, height), _ = match
     _, _, expected_width, expected_height = _HUD_TEXT_BOX
     if (width, height) != (expected_width, expected_height):
-        return False
+        return "absent"
     left, top, roi_width, roi_height = _HUD_ROI
     if x < left or y < top or x + width > left + roi_width or y + height > top + roi_height:
-        return False
-    x, y = x - offset[0], y - offset[1]
-    if x < 0 or y < 0 or x + reference_size[0] > 1280 or y + reference_size[1] > 720:
-        return False
-    values = frame[y + white_points[:, 1], x + white_points[:, 0]].min(axis=1)
-    return bool(np.mean(values >= 210) >= 0.85 and np.median(values) >= 225)
+        return "absent"
+    left, top = x - offset[0], y - offset[1]
+    if left < 0 or top < 0 or left + reference_size[0] > 1280 or top + reference_size[1] > 720:
+        return "absent"
+    values = frame[top + white_points[:, 1], left + white_points[:, 0]].min(axis=1)
+    if np.mean(values >= 210) >= 0.85 and np.median(values) >= 225:
+        return "cruising"
+    return "cruising" if _dusk_hud_visible(frame, frame[y:y + height, x:x + width]) else "obscured"
 
 
-def is_travel_hud(context: Any, image: Any) -> bool:
-    """Confirm the unmasked cruise HUD without OCR or controller operations."""
+def cruise_hud_state(context: Any, image: Any) -> CruiseHudState:
+    """A matched but possibly covered cruise badge must not trigger clicks."""
     frame = _frame(image)
     if frame is None:
-        return False
+        return "absent"
     # The cruise pill is translucent: match only stable text, then separately
     # reject dimmed overlays using the samples belonging to that reference.
     match = _match(context, frame, "TravelPickupCruiseHudTemplate",
                    [_PREFIX + "cruise_hud_text.png"], _HUD_ROI, 0.88)
-    if _bright_hud_match(frame, match, _HUD_WHITE_POINTS,
-                         offset=_HUD_TEXT_BOX[:2], reference_size=(162, 33)):
-        return True
-    # The 1080p feedback capture retains a different glyph raster after the
-    # controller resizes it to 1280x720. Keep the confidence/brightness
-    # thresholds and the older reference; fall back to this measured variant.
+    legacy = _matched_hud_state(frame, match, _HUD_WHITE_POINTS,
+                                offset=_HUD_TEXT_BOX[:2], reference_size=(162, 33))
+    if legacy == "cruising":
+        return legacy
+    # The 1080p feedback capture has a different glyph raster after the
+    # controller resizes it to 1280x720; check its own reference and samples.
     match = _match(context, frame, "TravelPickupCruiseHud1080Template",
                    [_PREFIX + "cruise_hud_text_1080.png"], _HUD_ROI, 0.88)
-    return _bright_hud_match(frame, match, _HUD_1080_WHITE_POINTS)
+    variant = _matched_hud_state(frame, match, _HUD_1080_WHITE_POINTS)
+    return legacy if variant == "absent" else variant
+
+
+def is_travel_hud(context: Any, image: Any) -> bool:
+    """Confirm the unmasked cruise HUD without OCR or controller operations."""
+    return cruise_hud_state(context, image) == "cruising"
 
 
 def _blue_components(image: np.ndarray) -> list[list[int]]:

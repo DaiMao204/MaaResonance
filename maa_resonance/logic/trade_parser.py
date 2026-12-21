@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from .profile_parser import clean_text
+from .numeric_ocr import normalize_number, parse_fraction, parse_integer, parse_percentage, trusted_entry, unique_value
 
 
 PRODUCT_LOCKED_TEXTS = (
@@ -13,7 +14,79 @@ PRODUCT_LOCKED_TEXTS = (
     "声望达到",
     "投资方案",
 )
-PRODUCT_OUT_OF_STOCK_TEXTS = ("可补充", "库存不足", "已售罄")
+PRODUCT_OUT_OF_STOCK_TEXTS = ("可补充", "库存不足", "已售罄", "已售完", "已售空")
+
+
+def stock_overlays(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep each left-hand icon label on its own line, including split OCR boxes."""
+    labels = []
+    fragments = []
+    for item in entries:
+        x, y = item.get("center_x", 0), item.get("center_y", 0)
+        if not (498 <= x <= 630 and 130 <= y <= 680 and trusted_entry(item, min_score=.7)):
+            continue
+        text = clean_text(item.get("text"))
+        if not text:
+            continue
+        if any(marker in text for marker in PRODUCT_OUT_OF_STOCK_TEXTS):
+            labels.append(item)
+        elif any(text in marker for marker in PRODUCT_OUT_OF_STOCK_TEXTS):
+            fragments.append((x, y, text, item.get("w", 0)))
+
+    # MuMu can overlap the boxes for 可补 and 充 by eight pixels. Require
+    # adjacent fragments in reading order, all supported by this one frame.
+    fragments.sort()
+    for i, (left, top, text, width) in enumerate(fragments):
+        previous = left
+        for x, y, part, w in fragments[i+1:]:
+            if abs(y - top) > 8:
+                continue
+            gap = x - previous - (width + w) / 2
+            if (x - left > 68 or not 6 <= x - previous <= 44
+                    or (width and w and not -12 <= gap <= 13)):
+                break
+            text += part
+            if text in PRODUCT_OUT_OF_STOCK_TEXTS:
+                labels.append({"text": text, "center_x": (left + x) / 2, "center_y": (top + y) / 2})
+                break
+            if not any(marker.startswith(text) for marker in PRODUCT_OUT_OF_STOCK_TEXTS):
+                break
+            previous, width = x, w
+    return labels
+
+
+def initial_stock_depleted(entries: list[dict[str, Any]]) -> bool:
+    return bool(stock_overlays(entries))
+
+
+def in_exchange_cargo_row(entry: dict[str, Any]) -> bool:
+    """The right-hand load counter, excluding the cart slots above and the gauge below."""
+    x = entry.get("center_x", entry.get("x", 0))
+    y = entry.get("center_y", entry.get("y", 0))
+    return 1070 <= x < 1280 and 376 <= y < 420
+
+
+def verified_exchange_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Verify the cargo row as a unit before filtering individual OCR boxes.
+
+    A weak '1+' and a strong '941/1096' must not become 941 items of
+    inventory. An isolated weak symbol or an alternate full reading of
+    the exact same box does not add a digit to the field.
+    """
+    trusted = [e for e in entries if trusted_entry(e, min_score=.7)]
+
+    def field_box(e: dict[str, Any]) -> tuple[Any, ...]:
+        return (e.get("center_x", e.get("x")), e.get("center_y", e.get("y")), e.get("w"), e.get("h"))
+
+    for e in entries:
+        if not in_exchange_cargo_row(e) or trusted_entry(e, min_score=.7) or not re.search(r"\d", e["text"]):
+            continue
+        if parse_fraction(e["text"], max_digits=5) and any(
+            field_box(t) == field_box(e) and parse_fraction(t["text"], max_digits=5) for t in trusted
+        ):
+            continue
+        return [t for t in trusted if not in_exchange_cargo_row(t)]
+    return trusted
 
 
 def classify_product_unlock_texts(texts: list[str]) -> str:
@@ -24,29 +97,68 @@ def classify_product_unlock_texts(texts: list[str]) -> str:
 
 
 def normalize_trade_good_text(text: Any) -> str:
-    return clean_text(str(text or "")).replace(" ", "")
+    value = clean_text(str(text or "")).replace(" ", "")
+    # Only correct complete labels. A radical substitution in an arbitrary
+    # string (or a fragment at the edge of the list) is not a product ID.
+    if value in {"煙熏橡木", "烟燻橡木", "煙燻橡木"}:
+        return "烟熏橡木"
+    return value
 
 
 def match_trade_good(text: Any, targets: list[str]) -> str | None:
+    """Resolve a full title against the city catalogue, never a substring."""
     normalized = normalize_trade_good_text(text)
     if not normalized:
         return None
-    goods = [
-        (str(good), normalize_trade_good_text(good))
-        for good in targets
-        if normalize_trade_good_text(good)
+    matches = {str(good) for good in targets if normalize_trade_good_text(good) == normalized}
+    # 竹英鱼 is a one-way OCR correction. An exact catalogue entry takes
+    # precedence. Script variants of a name still require a unique identity.
+    if not matches and normalized == "竹英鱼" and "竹荚鱼" in targets:
+        return "竹荚鱼"
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def trade_good_labels(entries: list[dict[str, Any]], catalogue: list[str]) -> dict[str, dict[str, Any]]:
+    """Return at most one unambiguous, unclipped title per visible product."""
+    titles = [
+        row for row in entries
+        if 610 <= row.get("center_x", 0) <= 860 and 132 <= row.get("center_y", 0) <= 671
+        and re.search(r"[\u4e00-\u9fff]", str(row.get("text") or ""))
     ]
-    for good, good_text in goods:
-        if normalized == good_text:
-            return good
-    for good, good_text in sorted(goods, key=lambda item: len(item[1]), reverse=True):
-        if good_text in normalized:
-            return good
-    if len(normalized) >= 3:
-        for good, good_text in sorted(goods, key=lambda item: len(item[1])):
-            if normalized in good_text:
-                return good
-    return None
+    labels: dict[str, dict[str, Any]] = {}
+    ambiguous = set()
+    for row in titles:
+        if not trusted_entry(row, min_score=.7):
+            continue
+        good = match_trade_good(row.get("text"), catalogue)
+        if not good:
+            continue
+        # The list clips the first/last card before it clips the OCR region.
+        # The name at y=645 is complete even though its stock is below view.
+        if "h" in row and (row["h"] < 12 or row["y"] < 130 or row["y"] + row["h"] > 682):
+            continue
+        others = [other for other in titles if abs(other["center_y"] - row["center_y"]) <= 10
+                  and match_trade_good(other["text"], catalogue) != good]
+        if any(trusted_entry(other, min_score=.7) for other in others):
+            continue
+        # Weak neighbouring fragments can veto a short name, never supply one.
+        longer = [name for name in catalogue if name != good and good in name]
+        if any(normalize_trade_good_text(other["text"]) in name
+               and abs(other["center_x"] - row["center_x"]) <= 90
+               for name in longer for other in others):
+            continue
+        if good in labels and abs(labels[good]["center_y"] - row["center_y"]) > 10:
+            ambiguous.add(good)
+        else:
+            labels.setdefault(good, row)
+    # Titles are right-aligned at x≈831. A name ending a whole character
+    # early can be a clipped prefix. Resolve duplicate rows before this veto.
+    for good, row in labels.items():
+        if "w" in row and row["x"] + row["w"] < 814 and any(
+            good in name and not name.endswith(good) for name in catalogue
+        ):
+            ambiguous.add(good)
+    return {good: row for good, row in labels.items() if good not in ambiguous}
 
 
 def trade_good_row_entries(entries: list[dict[str, Any]], center_y: float) -> list[dict[str, Any]]:
@@ -69,53 +181,28 @@ def trade_good_row_texts(entries: list[dict[str, Any]], center_y: float) -> list
     return texts[:16]
 
 
-def _numeric_text_variants(text: Any) -> list[str]:
-    raw = str(text or "")
-    normalized = clean_text(raw).replace(",", "").replace("，", "")
-    variants = {
-        normalized,
-        normalized.replace("O", "0").replace("o", "0"),
-        normalized.replace("I", "1").replace("l", "1").replace("|", "1"),
-    }
-    return [item for item in variants if item]
-
-
-def _expected_buy_lot(value: Any) -> int | None:
-    try:
-        lot = int(value)
-    except (TypeError, ValueError):
-        return None
-    return lot if lot > 0 else None
-
-
-def _plausible_buy_lot_candidate(
-    value: int,
-    expected_lot: int | None,
-    *,
-    allow_below_expected: bool = False,
-) -> bool:
-    return 0 < value <= 99999
-
-
-def _trade_good_buy_lot_candidate_values(
-    digits: str,
-    *,
-    expected_lot: int | None,
-    repair_by_expected: bool,
-    allow_below_expected: bool,
-) -> list[tuple[int, int]]:
-    values: list[tuple[int, int]] = []
-    try:
-        raw_value = int(digits)
-    except ValueError:
-        return values
-    if _plausible_buy_lot_candidate(
-        raw_value,
-        expected_lot,
-        allow_below_expected=allow_below_expected,
-    ):
-        values.append((raw_value, 0))
-    return values
+def trade_good_row_locked(entries: list[dict[str, Any]], center_y: float, row_texts: list[str]) -> bool:
+    if classify_product_unlock_texts(row_texts) == "locked":
+        return True
+    # The investment line is about 47px below the name on a 119px card.
+    # OCR may split around the coin and report its icon as a third symbol.
+    # Keep both halves on one line, within the overlay, away from the price.
+    parts = []
+    for item in entries:
+        x, y = float(item.get("center_x") or 0), float(item.get("center_y") or 0)
+        if not (520 <= x <= 775 and 26 <= y - center_y <= 68):
+            continue
+        text = normalize_number(clean_text(item.get("text")))
+        if re.fullmatch(r"(?:投资)?[0-9]*(?:解锁)?", text) and text:
+            parts.append((x, y, text))
+    parts.sort()
+    for index, (_, y, text) in enumerate(parts):
+        if not text.startswith("投资"):
+            continue
+        line = "".join(t for _, cy, t in parts[index:] if abs(cy - y) <= 10)
+        if re.fullmatch(r"投资[0-9]+解锁", line):
+            return True
+    return False
 
 
 def parse_trade_good_buy_lot(
@@ -127,12 +214,13 @@ def parse_trade_good_buy_lot(
 ) -> int | None:
     """Read the small buy-lot number at the lower-right of a product card."""
     row_entries = trade_good_row_entries(entries, center_y)
-    expected_buy_lot = _expected_buy_lot(expected_lot)
+    # Keep expected_lot for compatibility. A saved lot must not decide between
+    # conflicting amounts on the same card.
     try:
         good_x = float((good_entry or {}).get("center_x") or 0)
     except (TypeError, ValueError):
         good_x = 0
-    candidates: list[tuple[int, float, float, int, str]] = []
+    candidates = set()
     for item in row_entries:
         try:
             center_x = float(item.get("center_x") or 0)
@@ -141,46 +229,33 @@ def parse_trade_good_buy_lot(
             continue
         # The available quantity is printed at the lower-right of the product
         # image. The paper-number column to the right of the good name is price.
-        icon_lot_region = center_x <= 705 and (not good_x or center_x < good_x - 80)
+        icon_lot_region = (555 <= center_x <= 640 and 40 <= item_center_y - center_y <= 78
+                           and (not good_x or center_x < good_x - 80))
         if not icon_lot_region:
             continue
-        raw_text = str(item.get("text") or "")
-        for text in _numeric_text_variants(raw_text):
-            if "%" in text or "/" in text or "." in text:
-                continue
-            match = re.fullmatch(r"\D*(\d{1,4})\D*", text)
-            if not match:
-                continue
-            for value, repair_priority in _trade_good_buy_lot_candidate_values(
-                match.group(1),
-                expected_lot=expected_buy_lot,
-                repair_by_expected=False,
-                allow_below_expected=True,
-            ):
-                if expected_buy_lot is None:
-                    score = 10
-                else:
-                    score = 100 + repair_priority * 20
-                candidates.append((score, center_x, item_center_y, value, raw_text))
-    if not candidates:
-        return None
-    # The quantity sits at the bottom-right corner of the product image.
-    return max(candidates, key=lambda item: (item[0], item[1], item[2]))[3]
+        raw = normalize_number(item.get("text"))
+        if not re.search(r"[0-9]", raw):
+            continue
+        value = parse_integer(re.sub(r"^[×xX]", "", raw), max_digits=4)
+        if not trusted_entry(item, min_score=0.7) or not value:
+            return None
+        candidates.add(value)
+    return unique_value(candidates)
 
 
 def parse_trade_tax_rate(texts: list[str]) -> float | None:
     candidates: list[tuple[int, float, str]] = []
     for raw_text in texts:
-        text = clean_text(raw_text).replace("％", "%")
+        text = normalize_number(clean_text(raw_text))
         if not text:
             continue
         priority = 1 if "税率" in text else 0
-        for match in re.finditer(r"(\d{1,2}(?:\.\d{1,2})?)\s*%", text):
-            value = float(match.group(1)) / 100
-            if 0 <= value <= 1:
+        for match in re.finditer(r"(?<![\d.+-])\d{1,3}(?:\.\d{1,2})?%", text):
+            value = parse_percentage(match[0])
+            if value is not None:
                 candidates.append((priority, value, raw_text))
-        if "税率" in text and not candidates:
-            match = re.search(r"税率[^\d]*(\d{1,2}(?:\.\d{1,2})?)", text)
+        if "税率" in text and "%" not in text:
+            match = re.fullmatch(r"税率[:：]?(\d{1,2}(?:\.\d{1,2})?)", text)
             if match:
                 value = float(match.group(1))
                 if value > 1:
@@ -189,7 +264,8 @@ def parse_trade_tax_rate(texts: list[str]) -> float | None:
                     candidates.append((priority, value, raw_text))
     if not candidates:
         return None
-    return max(candidates, key=lambda item: item[0])[1]
+    top = max(item[0] for item in candidates)
+    return unique_value(value for priority, value, _ in candidates if priority == top)
 
 
 def visible_product_unlock_status(
@@ -199,10 +275,7 @@ def visible_product_unlock_status(
     expected_buy_lots: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     matched: dict[str, dict[str, Any]] = {}
-    for entry in entries:
-        good = match_trade_good(entry.get("text"), targets)
-        if not good or good in matched:
-            continue
+    for good, entry in trade_good_labels(entries, targets).items():
         center_y = float(entry.get("center_y") or 0)
         row_texts = trade_good_row_texts(entries, center_y)
         buy_lot = parse_trade_good_buy_lot(
@@ -211,21 +284,15 @@ def visible_product_unlock_status(
             good_entry=entry,
             expected_lot=(expected_buy_lots or {}).get(good),
         )
-        locked = any(
-            any(keyword in clean_text(text) for keyword in PRODUCT_LOCKED_TEXTS)
-            for text in row_texts
-        )
-        out_of_stock = any(
-            any(keyword in clean_text(text) for keyword in PRODUCT_OUT_OF_STOCK_TEXTS)
-            for text in row_texts
-        )
+        locked = trade_good_row_locked(entries, center_y, row_texts)
+        out_of_stock = initial_stock_depleted(trade_good_row_entries(entries, center_y))
         matched[good] = {
             "unlocked": not locked and not out_of_stock,
             "locked": locked,
             "out_of_stock": out_of_stock,
             "texts": row_texts[:12],
             "center_y": center_y,
-            "buy_lot": buy_lot,
+            "buy_lot": None if locked else buy_lot,
         }
     return matched
 
@@ -237,7 +304,8 @@ def visible_product_unlock_status_from_texts(texts: list[str], targets: list[str
         any(keyword in text for keyword in PRODUCT_LOCKED_TEXTS)
         for text in cleaned
     )
-    if has_lock_hint:
+    # A flat OCR list cannot assign an investment lock to a specific row.
+    if has_lock_hint or (any("投资" in t for t in cleaned) and any("解锁" in t for t in cleaned)):
         return matched
     for text in texts:
         good = match_trade_good(text, targets)

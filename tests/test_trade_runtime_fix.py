@@ -9,45 +9,46 @@ from pathlib import Path
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from tests.offline_agent import offline_agent_import
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _decorator(_name):
-    return lambda cls: cls
-
-
-agent_server = types.ModuleType("maa.agent.agent_server")
-agent_server.AgentServer = type(
-    "AgentServer",
-    (),
-    {
-        "custom_action": staticmethod(_decorator),
-        "custom_recognition": staticmethod(_decorator),
-    },
-)
-custom_action = types.ModuleType("maa.custom_action")
-custom_action.CustomAction = type("CustomAction", (), {})
-custom_recognition = types.ModuleType("maa.custom_recognition")
-custom_recognition.CustomRecognition = type("CustomRecognition", (), {})
-context = types.ModuleType("maa.context")
-context.Context = type("Context", (), {})
-sys.modules.update(
-    {
-        "maa": types.ModuleType("maa"),
-        "maa.agent": types.ModuleType("maa.agent"),
-        "maa.agent.agent_server": agent_server,
-        "maa.custom_action": custom_action,
-        "maa.custom_recognition": custom_recognition,
-        "maa.context": context,
-    }
-)
-sys.path.insert(0, str(ROOT / "agent"))
-
-import profile_prestige_action as trade
+with offline_agent_import(), patch.object(sys, "path", [str(ROOT / "agent"), *sys.path]):
+    import profile_prestige_action as trade
 
 
 class TradeRuntimeFixTest(unittest.TestCase):
+    def test_travel_screencap_waits_for_reconnect_and_honors_pc_stop(self) -> None:
+        from agent.utils import network_guard
+        from tests.test_network_guard import _make_network_popup_bgr, _make_clean_bgr
+
+        popup, clean = _make_network_popup_bgr(), _make_clean_bgr()
+        receipt = types.SimpleNamespace(wait=lambda: types.SimpleNamespace(succeeded=True))
+        for enabled, limit, expected, clicks, stops in (
+            (False, 2, popup, 0, 0), (True, 2, clean, 1, 0), (True, 1, None, 0, 1),
+        ):
+            with self.subTest(enabled=enabled, limit=limit):
+                network_guard.reset_network_guard_all()
+                self.addCleanup(network_guard.reset_network_guard_all)
+                controller = types.SimpleNamespace(info={"type": "win32"}, cached_image=clean,
+                                                   post_screencap=lambda: receipt)
+                tasker = types.SimpleNamespace(controller=controller, stopping=False, post_stop=Mock())
+                cfg = {"enabled": enabled, "max_retries": limit, "pc_popup_alert": False}
+                ctx = types.SimpleNamespace(tasker=tasker, get_node_data=lambda _: {"attach": cfg})
+                with (
+                    patch.dict(trade._MANUAL_TWO_CITY_STATE, {"trade_phase": "travel"}),
+                    patch.object(trade, "_manual_two_city_raw_screencap", return_value=popup),
+                    patch.object(network_guard, "_is_adb_controller", return_value=False),
+                    patch.object(network_guard, "ocr_roi", return_value=[{"text": "当前网络不佳，请尝试重新连接"}]),
+                    patch.object(network_guard, "sleep_with_stop", return_value=True),
+                    patch.object(network_guard, "tap_point", return_value=True) as tap,
+                ):
+                    self.assertIs(trade._manual_two_city_screencap(ctx), expected)
+                    self.assertEqual(tap.call_count, clicks)
+                    self.assertEqual(tasker.post_stop.call_count, stops)
+
     def setUp(self) -> None:
         self.goods = ["明前龙井", "龙井茶", "武林丝绸", "临安山核桃", "西湖醋鱼", "羽纸扇", "叫化童鸡"]
         self.leg = {
@@ -76,12 +77,13 @@ class TradeRuntimeFixTest(unittest.TestCase):
         self.assertFalse(trade._manual_two_city_product_scan_buy_lot_plausible(6, 65))
 
     def test_haggle_book_popup_respects_confirm_switch(self) -> None:
+        texts = ["是否使用再交涉请求书重新议价?", "2/1", "确认"]
         with ExitStack() as stack:
             ocr = stack.enter_context(
                 patch.object(
                     trade,
                     "_manual_two_city_ocr_entries",
-                    return_value=(True, [], ["是否使用再交涉请求书重新议价?", "2/1", "确认"]),
+                    return_value=(True, [{"text": t} for t in texts], texts),
                 )
             )
             confirm = stack.enter_context(patch.object(trade, "_manual_two_city_click_ocr_text"))
@@ -101,12 +103,13 @@ class TradeRuntimeFixTest(unittest.TestCase):
         ocr.assert_called_once()
 
     def test_haggle_book_popup_stops_when_inventory_is_empty(self) -> None:
+        texts = ["是否使用再交涉请求书重新议价?", "0/1", "确认"]
         with ExitStack() as stack:
             stack.enter_context(
                 patch.object(
                     trade,
                     "_manual_two_city_ocr_entries",
-                    return_value=(True, [], ["是否使用再交涉请求书重新议价?", "0/1", "确认"]),
+                    return_value=(True, [{"text": t} for t in texts], texts),
                 )
             )
             confirm = stack.enter_context(patch.object(trade, "_manual_two_city_click_ocr_text"))
@@ -347,6 +350,7 @@ class TradeRuntimeFixTest(unittest.TestCase):
         reasons = iter(("duration_elapsed", "frame_limit", "click_limit"))
         def window(_controller, **kwargs):
             self.assertNotIn("find_targets", kwargs)
+            self.assertEqual(kwargs["hud_interval"], 0)
             start = kwargs["start_index"]
             starts.append(start)
             calls_before = payload.call_count
@@ -461,7 +465,9 @@ class TradeRuntimeFixTest(unittest.TestCase):
             for now in (100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 175.0):
                 clock.return_value = now
                 self.assertIsNotNone(recognition.analyze(None, None).box)
-                self.assertEqual(action.run(None, None), now == 175.0)
+                self.assertTrue(action.run(None, None))
+                pending = trade.ManualTwoCityBusinessTravelStallPendingRecognition().analyze(None, None)
+                self.assertEqual(pending.box is not None, now == 175.0)
             self.assertEqual(state["travel_stall_hit_count"], 8)
             self.assertEqual(state["travel_stall_restart_count"], 1)
             clock.return_value = 175.001
@@ -541,6 +547,7 @@ class TradeRuntimeFixTest(unittest.TestCase):
         self.assertEqual(continue_node["post_delay"], 0)
         self.assertEqual(continue_node["rate_limit"], 100)
         self.assertEqual(continue_node["next"], [
+            "[JumpBack]CommonNetworkPoorGuard",
             "ManualTwoCityBusinessRouteSpeedProjectileEnabled",
             "ManualTwoCityBusinessTravelPickupProgressCheck",
             "ManualTwoCityBusinessRouteAutoPickupAvailable",
@@ -554,17 +561,19 @@ class TradeRuntimeFixTest(unittest.TestCase):
                          "manual_two_city_business_travel_stall_watchdog")
         self.assertEqual(progress_node["pre_delay"], 0)
         self.assertEqual(progress_node["post_delay"], 0)
-        self.assertEqual(progress_node["next"], "ManualTwoCityBusinessTravelStallDispatch")
-        self.assertEqual(progress_node["on_error"], "ManualTwoCityBusinessTravelPickupContinue")
+        self.assertEqual(progress_node["next"], [
+            "ManualTwoCityBusinessTravelStallDispatch", "ManualTwoCityBusinessTravelPickupContinue",
+        ])
+        self.assertEqual(progress_node["on_error"], "ManualTwoCityBusinessTravelMonitor")
         self.assertNotIn("ManualTwoCityBusinessRouteAutoPickupUsed", pipeline)
         startup_next = pipeline["ManualTwoCityBusinessStartupTravelRecover"]["next"]
-        self.assertEqual(startup_next[0], "ManualTwoCityBusinessRouteAutoPickupAvailable")
+        self.assertEqual(startup_next[:2], ["[JumpBack]CommonNetworkPoorGuard", "ManualTwoCityBusinessRouteAutoPickupAvailable"])
         self.assertLess(
             startup_next.index("ManualTwoCityBusinessRouteAutoPickupAvailable"),
             startup_next.index("ManualTwoCityBusinessRouteSpeedProjectileEnabled"),
         )
         monitor_next = pipeline["ManualTwoCityBusinessTravelMonitor"]["next"]
-        self.assertEqual(monitor_next[0], "ManualTwoCityBusinessRouteAutoPickupAvailable")
+        self.assertEqual(monitor_next[:2], ["[JumpBack]CommonNetworkPoorGuard", "ManualTwoCityBusinessRouteAutoPickupAvailable"])
         self.assertLess(
             monitor_next.index("ManualTwoCityBusinessRouteAutoPickupAvailable"),
             monitor_next.index("ManualTwoCityBusinessRouteSpeedProjectileEnabled"),
@@ -583,6 +592,76 @@ class TradeRuntimeFixTest(unittest.TestCase):
         self.assertIn("ManualTwoCityAutoPickup", auto_task["task"][0]["option"])
         self.assertEqual(manual_task["option"]["ManualTwoCityAutoPickup"]["default_case"], "No")
 
+    def test_impact_drill_click_requires_enabled_option_and_detected_button(self) -> None:
+        button = (1092, 381, 102, 37)
+        argv = types.SimpleNamespace(
+            custom_recognition_param={"item": "impact_drill"}, image=object(), node_name="Drill",
+        )
+        for enabled, visible, expected in ((False, True, None), (True, True, button), (True, False, None)):
+            context = Mock()
+            context.run_recognition.return_value = types.SimpleNamespace(hit=visible, box=button)
+            with (
+                self.subTest(enabled=enabled, visible=visible),
+                patch.object(trade, "_manual_two_city_state", return_value={"auto_use_impact_drill": enabled}),
+                patch.object(trade.CustomRecognition, "AnalyzeResult", types.SimpleNamespace, create=True),
+            ):
+                result = trade.ManualTwoCityBusinessRouteItemAvailableRecognition().analyze(context, argv)
+                self.assertEqual(result.box, expected)
+                self.assertEqual(context.run_recognition.call_count, int(enabled))
+
+    def test_disabled_impact_drill_waits_without_advancing_the_train(self) -> None:
+        pipeline_path = ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json"
+        pipeline = json.loads(pipeline_path.read_text(encoding="utf-8"))
+        drill = "ManualTwoCityBusinessRouteImpactDrillEnabled"
+        used = "ManualTwoCityBusinessRouteImpactDrillUsed"
+        fight = "ManualTwoCityBusinessRouteEventAttack"
+        wait = "ManualTwoCityBusinessWaitImpactDrillWindow"
+        closed = "ManualTwoCityBusinessImpactDrillWindowClosed"
+        timeout = "ManualTwoCityBusinessImpactDrillWindowTimedOut"
+        self.assertEqual(pipeline[drill]["action"]["type"], "Click")
+        self.assertEqual(pipeline[drill]["custom_recognition_param"]["item"], "impact_drill")
+        self.assertEqual([name for name, node in pipeline.items() if node.get("next") == used], [drill])
+        for entry in ("ManualTwoCityBusinessStartupTravelRecover", "ManualTwoCityBusinessTravelMonitor"):
+            candidates = pipeline[entry]["next"]
+            self.assertLess(candidates.index(drill), candidates.index(fight))
+            self.assertLess(candidates.index(fight), candidates.index(wait))
+            self.assertLess(candidates.index(wait), candidates.index("ManualTwoCityBusinessRouteEventPanelReady"))
+        self.assertEqual(pipeline[wait]["action"], "DoNothing")
+        self.assertEqual(pipeline[wait]["next"], [fight, closed])
+        self.assertEqual(pipeline[wait]["timeout"], 30000)
+        self.assertEqual(pipeline[wait]["on_error"], timeout)
+        self.assertEqual(pipeline[closed]["recognition"], pipeline[wait]["recognition"])
+        self.assertTrue(pipeline[closed]["inverse"])
+        self.assertEqual(pipeline[closed]["action"], "DoNothing")
+        self.assertEqual(pipeline[closed]["next"], "ManualTwoCityBusinessTravelMonitor")
+        failure = pipeline[timeout]["action"]["param"]["custom_action_param"]
+        self.assertEqual(failure["terminal_status"], "failed")
+
+    def test_drill_probe_and_post_click_check_use_the_same_ocr_spellings(self) -> None:
+        argv = types.SimpleNamespace(
+            custom_recognition_param={"item": "impact_drill"}, image=object(), node_name="Drill",
+        )
+        button = (1087, 377, 108, 41)
+        for label in ("撞击脱离", "撞击脫离", "撞击脱離", "撞击脫離", "撞击准备", "疲劳度+0"):
+            def recognize(name, image, override):
+                accepted = label in override[name]["expected"]
+                return types.SimpleNamespace(hit=accepted, box=None, all_results=[
+                    {"text": "暂不可用", "box": [968, 250, 91, 36]},
+                    {"text": label, "box": button},
+                ])
+
+            context = types.SimpleNamespace(run_recognition=recognize)
+            with (
+                self.subTest(label=label),
+                patch.object(trade, "_manual_two_city_state", return_value={"auto_use_impact_drill": True}),
+                patch.object(trade, "_manual_two_city_screencap", return_value=argv.image),
+                patch.object(trade.CustomRecognition, "AnalyzeResult", types.SimpleNamespace, create=True),
+            ):
+                expected = label != "疲劳度+0"
+                result = trade.ManualTwoCityBusinessRouteItemAvailableRecognition().analyze(context, argv)
+                self.assertEqual(result.box, button if expected else None)
+                self.assertEqual(trade._manual_two_city_route_item_still_visible(context, "impact_drill"), expected)
+
     def test_high_level_city_departure_dialog_is_handled_in_order(self) -> None:
         pipeline_path = ROOT / "assets" / "resource" / "base" / "pipeline" / "business" / "trade" / "manual_two_city_business.json"
         pipeline = json.loads(pipeline_path.read_text(encoding="utf-8"))
@@ -599,7 +678,8 @@ class TradeRuntimeFixTest(unittest.TestCase):
             high_level_node["recognition"]["param"]["expected"],
             "目标站点任务难度较高",
         )
-        self.assertEqual(high_level_node["action"]["param"]["target"], [585, 585])
+        self.assertEqual(high_level_node["action"]["param"]["custom_action"], "guarded_click")
+        self.assertEqual(high_level_node["action"]["param"]["custom_action_param"]["target"], [585, 585])
         self.assertEqual(
             high_level_node["next"],
             "ManualTwoCityBusinessTapHighLevelDepartConfirm",
@@ -976,7 +1056,7 @@ class TradeRuntimeFixTest(unittest.TestCase):
                 )
             )
             recalculate = stack.enter_context(
-                patch.object(trade, "_manual_two_city_recalculate_after_product_scan", return_value=True)
+                patch.object(trade, "_manual_two_city_recalculate_at_station", return_value=True)
             )
             stack.enter_context(patch.object(trade, "_append_user_log"))
             stack.enter_context(patch.object(trade, "_json_payload"))
@@ -993,7 +1073,7 @@ class TradeRuntimeFixTest(unittest.TestCase):
         )
         self.assertIn("岚心城", state["product_scan_completed_cities"])
         self.assertFalse(state["product_scan_retry_missing_trade_fields"]["needed"])
-        recalculate.assert_called_once_with("岚心城")
+        recalculate.assert_called_once_with("岚心城", reason="商品状态扫描")
 
     def test_cargo_load_ocr_excludes_haggle_and_retries_until_stable(self) -> None:
         compact_entries = [
@@ -1080,6 +1160,8 @@ class TradeRuntimeFixTest(unittest.TestCase):
 
         def fake_ocr(_context, _name, expected, **_kwargs):
             if expected == trade.BUY_BOOK_MENU_TEXTS:
+                if "VerifyBook" in _name:
+                    return True, [book_entries[0], {**book_entries[1], "text": "0"}], ["进货采买书", "0"]
                 return True, book_entries, ["进货采买书", "2"]
             if expected == trade.BUY_BOOK_POPUP_TEXTS:
                 quantity = "2/2" if "QuantityBeforeConfirm" in _name else "1/2"
@@ -1138,6 +1220,189 @@ class TradeRuntimeFixTest(unittest.TestCase):
             state["buy_selection_verified_cargo_load"] = {"used": 1107, "capacity": 1300, "ratio": 1107 / 1300}
             self.assertTrue(trade.ManualTwoCityBusinessVerifyCargoAfterBuyAction().run(None, None))
             self.assertGreaterEqual(probe.call_count, 2)
+
+    def test_cargo_load_ocr_recovers_plus_misread_slash_and_prefers_explicit_and_expected_capacity(self) -> None:
+        def entry(text: str) -> list[dict]:
+            return [{"text": text, "x": 1154, "y": 388, "w": 90, "h": 15}]
+
+        cases = [
+            ("3+871950", None, (90, 950)),
+            ("3+871950", 950, (90, 950)),
+            ("3+871950", 1950, (90, 1950)),
+            ("3+241950", None, (27, 950)),
+            ("7+117711300", None, (1184, 1300)),
+            ("3+1111950", 950, (114, 950)),
+            ("3+87950", 950, (90, 950)),
+            ("3+150/950", 1016, (153, 950)),
+        ]
+        for text, expected_cap, expected_pair in cases:
+            with self.subTest(text=text, expected_capacity=expected_cap):
+                parsed = trade._manual_two_city_parse_buy_page_cargo_load(
+                    entry(text),
+                    roi=trade.BUY_PAGE_CARGO_LOAD_PROBE_ROI,
+                    expected_capacity=expected_cap,
+                )
+                self.assertIsNotNone(parsed)
+                self.assertEqual((parsed["used"], parsed["capacity"]), expected_pair)
+
+        mixed_entries = [
+            {"text": "1111950", "x": 1154, "y": 388, "w": 90, "h": 15},
+            {"text": "111/950", "x": 1154, "y": 388, "w": 90, "h": 15},
+        ]
+        explicit_wins = trade._manual_two_city_parse_buy_page_cargo_load(
+            mixed_entries,
+            roi=trade.BUY_PAGE_CARGO_LOAD_PROBE_ROI,
+        )
+        self.assertEqual((explicit_wins["used"], explicit_wins["capacity"]), (111, 950))
+        self.assertIsNone(trade._manual_two_city_parse_buy_page_cargo_load(entry("3+1111950")))
+        self.assertIsNone(trade._manual_two_city_parse_buy_page_cargo_load(entry("1+11/1113UU")))
+
+    def test_buy_checks_reuse_confirmed_capacity_and_reject_conflicting_live_readings(self) -> None:
+        leg = {"goods": ["镍基高温合金"], "goods_detail": [{"name": "镍基高温合金", "num": 111}]}
+        state = {
+            "selected_buy_goods": leg["goods"],
+            "selected_buy_goods_actual_load": {"镍基高温合金": 111},
+            "buy_selection_last_cargo_load": {"used": 114, "capacity": 950},
+        }
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(trade, "_manual_two_city_state", return_value=state))
+            stack.enter_context(patch.object(trade, "_manual_two_city_active_leg", return_value=leg))
+            stack.enter_context(patch.object(trade, "_append_user_log"))
+            stack.enter_context(patch.object(trade, "_json_payload"))
+            stack.enter_context(patch.object(trade.time, "sleep"))
+            ocr = stack.enter_context(patch.object(trade, "_manual_two_city_ocr_entries"))
+            confirm = trade.ManualTwoCityBusinessConfirmBuySelectionAction()
+            verify = trade.ManualTwoCityBusinessVerifyCargoAfterBuyAction()
+            for raw, passed in [("3+1111950", True), ("3+150/1016", False)]:
+                with self.subTest(raw=raw):
+                    ocr.return_value = (True, [{"text": raw, "x": 1154, "y": 388}], [raw])
+                    self.assertEqual(confirm.run(None, None), passed)
+                    self.assertEqual(verify.run(None, None), passed)
+                    verified = state["buy_selection_verified_cargo_load"]
+                    self.assertEqual((verified["used"], verified["capacity"]), (114, 950))
+            ocr.return_value = (False, [], [])
+            self.assertFalse(verify.run(None, None))
+
+    def test_select_buy_goods_handles_plus_misread_slash_and_capacity_mismatch_guard(self) -> None:
+        leg = {
+            "buy_city": "阿妮塔发射中心",
+            "sell_city": "7号自由港",
+            "restock": 0,
+            "goods": ["高导热陶瓷", "镍基高温合金"],
+            "goods_detail": [
+                {"name": "高导热陶瓷", "num": 87},
+                {"name": "镍基高温合金", "num": 63},
+            ],
+        }
+        visible_entries = [
+            {"text": "高导热陶瓷", "center_x": 744, "center_y": 520},
+            {"text": "镍基高温合金", "center_x": 744, "center_y": 610},
+        ]
+
+        # Sequence A: real OCR misread "3+871950" then explicit "3+150/950"
+        state_a = {"completed_rounds": 0, "active_leg_index": 0}
+        ocr_sequence = iter(
+            [
+                # Before page probe (2 calls inside _manual_two_city_probe_buy_page_cargo_load)
+                (True, [{"text": "3/950", "x": 1189, "y": 384, "w": 56, "h": 21}], ["3/950"]),
+                (True, [{"text": "3/950", "x": 1189, "y": 384, "w": 56, "h": 21}], ["3/950"]),
+                # After clicking 高导热陶瓷 ("3+871950" misread)
+                (True, [{"text": "12/1113", "x": 1160, "y": 384}], ["12/1113"]),
+                (True, [{"text": "12/1113", "x": 1160, "y": 384}], ["12/1113"]),
+                (True, [{"text": "3+871950", "x": 1160, "y": 384, "w": 84, "h": 22}], ["3+871950"]),
+                (True, [{"text": "3+871950", "x": 1160, "y": 384, "w": 84, "h": 22}], ["3+871950"]),
+                # After clicking 镍基高温合金 ("3+150/950")
+                (True, [{"text": "3+150/950", "x": 1154, "y": 388, "w": 89, "h": 15}], ["3+150/950"]),
+                (True, [{"text": "3+150/950", "x": 1154, "y": 388, "w": 89, "h": 15}], ["3+150/950"]),
+            ]
+        )
+        context_a = Mock()
+        context_a.tasker.stopping = False
+        context_a.tasker.controller.post_click.return_value.wait.return_value = Mock(succeeded=True)
+        argv = types.SimpleNamespace(param=json.dumps({"page_index": 1}), reco_detail=None)
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(trade, "_manual_two_city_state", return_value=state_a))
+            stack.enter_context(patch.object(trade, "_manual_two_city_active_leg", return_value=leg))
+            stack.enter_context(patch.object(trade, "_manual_two_city_set_active_leg_by_visible_goods", return_value=leg))
+            stack.enter_context(patch.object(trade, "_manual_two_city_configured_locked_goods", return_value=[]))
+            stack.enter_context(patch.object(trade, "_ocr_entries", return_value=visible_entries))
+            stack.enter_context(patch.object(trade, "_manual_two_city_ocr_entries", side_effect=lambda *_a, **_kw: next(ocr_sequence)))
+            stack.enter_context(patch.object(trade, "_manual_two_city_product_locked_after_click", return_value=(False, [])))
+            stack.enter_context(patch.object(trade, "_manual_two_city_update_product_status"))
+            stack.enter_context(patch.object(trade.time, "sleep"))
+            stack.enter_context(patch.object(trade, "_append_user_log"))
+            stack.enter_context(patch.object(trade, "_json_payload"))
+            ok = trade.ManualTwoCityBusinessSelectBuyGoodsAction().run(context_a, argv)
+
+        self.assertTrue(ok)
+        self.assertEqual(set(state_a["selected_buy_goods"]), {"高导热陶瓷", "镍基高温合金"})
+        self.assertEqual(state_a["selected_buy_goods_actual_load"].get("高导热陶瓷"), 87)
+        self.assertEqual(state_a["selected_buy_goods_actual_load"].get("镍基高温合金"), 63)
+        self.assertEqual(state_a["buy_selection_no_delta_goods"], [])
+        self.assertEqual(context_a.tasker.controller.post_click.call_count, 2)
+
+        # Sequence B: contradictory readings must not authorize a purchase.
+        state_b = {"completed_rounds": 0, "active_leg_index": 0}
+        single_leg = {
+            "buy_city": "阿妮塔发射中心",
+            "sell_city": "7号自由港",
+            "restock": 0,
+            "goods": ["镍基高温合金"],
+            "goods_detail": [{"name": "镍基高温合金", "num": 63}],
+        }
+        context_b = Mock()
+        context_b.tasker.stopping = False
+        context_b.tasker.controller.post_click.return_value.wait.return_value = Mock(succeeded=True)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(trade, "_manual_two_city_state", return_value=state_b))
+            stack.enter_context(patch.object(trade, "_manual_two_city_active_leg", return_value=single_leg))
+            stack.enter_context(patch.object(trade, "_manual_two_city_set_active_leg_by_visible_goods", return_value=single_leg))
+            stack.enter_context(patch.object(trade, "_manual_two_city_configured_locked_goods", return_value=[]))
+            stack.enter_context(patch.object(trade, "_ocr_entries", return_value=[visible_entries[1]]))
+            stack.enter_context(
+                patch.object(
+                    trade,
+                    "_manual_two_city_probe_buy_page_cargo_load",
+                    side_effect=[({"used": 387, "capacity": 1950}, ["387/1950"])]
+                    + [({"used": 153, "capacity": 950}, ["3+150/950"])] * 4,
+                )
+            )
+            stack.enter_context(patch.object(trade, "_manual_two_city_product_locked_after_click", return_value=(False, [])))
+            stack.enter_context(patch.object(trade, "_manual_two_city_update_product_status"))
+            stack.enter_context(patch.object(trade.time, "sleep"))
+            stack.enter_context(patch.object(trade, "_append_user_log"))
+            stack.enter_context(patch.object(trade, "_json_payload"))
+            ok_b = trade.ManualTwoCityBusinessSelectBuyGoodsAction().run(context_b, argv)
+            # The select node hands off to the confirmation guard, which stops the purchase.
+            self.assertTrue(ok_b)
+            self.assertFalse(trade.ManualTwoCityBusinessConfirmBuySelectionAction().run(context_b, argv))
+        self.assertEqual(state_b["selected_buy_goods"], [])
+        self.assertEqual(state_b["buy_selection_no_delta_goods"], [])
+        self.assertEqual(state_b["selected_buy_goods_actual_load"], {})
+        last = state_b["buy_selection_last_cargo_load"]
+        self.assertEqual((last["used"], last["capacity"]), (387, 1950))
+        context_b.tasker.controller.post_click.assert_called_once()
+
+    def test_open_buy_and_sell_page_retry_nodes_in_pipeline(self) -> None:
+        pipeline_path = ROOT / "assets" / "resource" / "base" / "pipeline" / "business" / "trade" / "manual_two_city_business.json"
+        pipeline = json.loads(pipeline_path.read_text(encoding="utf-8"))
+
+        for kind, ready_node, recover_node in (
+            ("Buy", "ManualTwoCityBusinessBuyPageReady", "ManualTwoCityBusinessRecoverToBuyPage"),
+            ("Sell", "ManualTwoCityBusinessSellPageReady", "ManualTwoCityBusinessRecoverToSellPage"),
+        ):
+            base_name = f"ManualTwoCityBusinessOpen{kind}Page"
+            retry_name = f"{base_name}Retry"
+            base_node = pipeline[base_name]
+            retry_node = pipeline[retry_name]
+            self.assertEqual(base_node["next"], [ready_node, retry_name])
+            self.assertEqual(retry_node["recognition"], base_node["recognition"])
+            self.assertEqual(retry_node["action"], base_node["action"])
+            self.assertEqual(retry_node["next"], ready_node)
+            self.assertEqual(retry_node["on_error"], recover_node)
+            self.assertNotIn("max_hit", base_node)
+            self.assertNotIn("max_hit", retry_node)
 
 
 if __name__ == "__main__":

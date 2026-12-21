@@ -30,7 +30,7 @@
             }
         }
     },
-    "AccountProfileUidRead": {
+    "AccountProfileMainMapUidOcr": {
         "recognition": {
             "type": "OCR",
             "param": {
@@ -42,7 +42,10 @@
                     20
                 ]
             }
-        },
+        }
+    },
+    "AccountProfileUidRead": {
+        "recognition": "DirectHit",
         "action": {
             "type": "Custom",
             "param": {
@@ -69,6 +72,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe001MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe002MissingGate"
     },
@@ -85,6 +90,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe002MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe003MissingGate"
     },
@@ -101,6 +108,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe003MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe004MissingGate"
     },
@@ -117,6 +126,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe004MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe005MissingGate"
     },
@@ -133,6 +144,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe005MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe006MissingGate"
     },
@@ -149,6 +162,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe006MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe007MissingGate"
     },
@@ -165,6 +180,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe007MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe008MissingGate"
     },
@@ -181,6 +198,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe008MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe009MissingGate"
     },
@@ -197,6 +216,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe009MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe010MissingGate"
     },
@@ -213,6 +234,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe010MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe011MissingGate"
     },
@@ -229,6 +252,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe011MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe012MissingGate"
     },
@@ -245,6 +270,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe012MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe013MissingGate"
     },
@@ -261,6 +288,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe013MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe014MissingGate"
     },
@@ -277,6 +306,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe014MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe015MissingGate"
     },
@@ -293,6 +324,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe015MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe016MissingGate"
     },
@@ -309,6 +342,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe016MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe017MissingGate"
     },
@@ -325,6 +360,8 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe017MoveToCity",
         "on_error": "AccountProfileCityUnlockProbe018MissingGate"
     },
@@ -341,7 +378,63 @@
                 }
             }
         },
+        "pre_delay": 0,
+        "post_delay": 0,
         "next": "AccountProfileCityUnlockProbe018MoveToCity",
+        "on_error": "AccountProfileCityUnlockProbe019MissingGate"
+    },
+    "AccountProfileCityUnlockProbe019MissingGate": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_should_probe",
+                "custom_action_param": {
+                    "city": "黑月游乐城"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe019MoveToCity",
+        "on_error": "AccountProfileCityUnlockProbe020MissingGate"
+    },
+    "AccountProfileCityUnlockProbe020MissingGate": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_should_probe",
+                "custom_action_param": {
+                    "city": "维蒂林场"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe020MoveToCity",
+        "on_error": "AccountProfileCityUnlockProbe021MissingGate"
+    },
+    "AccountProfileCityUnlockProbe021MissingGate": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "profile_city_unlock_should_probe",
+                "custom_action_param": {
+                    "city": "塔图站"
+                }
+            }
+        },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": "AccountProfileCityUnlockProbe021MoveToCity",
         "on_error": "AccountProfileCityUnlockComplete"
     }
 }

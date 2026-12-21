@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
-from maa_resonance.logic.profile_parser import parse_account_uid
+from maa_resonance.logic.profile_parser import parse_account_uid, should_confirm_uid_via_drawer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +49,13 @@ class ProfileUidParserTest(unittest.TestCase):
             with self.subTest(texts=texts):
                 self.assertIsNone(parse_account_uid(texts))
 
+    def test_garbled_uid_labels_block_other_numbers_until_drawer_confirmation(self) -> None:
+        for label in ("0:", "０：", "O：", "UD:", "ud", "UD"):
+            for other in ("9876543210", "UID:9876543210"):
+                with self.subTest(label=label, other=other):
+                    self.assertIsNone(parse_account_uid([label + "1234567890", other]))
+                    self.assertIsNone(parse_account_uid([other, label, "1234567890"]))
+
     def test_duplicate_uid_observations_are_supported(self) -> None:
         self.assertEqual(parse_account_uid(["UID:8822020153", "UID:8822020153"]), "8822020153")
         self.assertEqual(parse_account_uid(["8822020153", "8822020153"]), "8822020153")
@@ -65,24 +72,35 @@ class ProfileUidParserTest(unittest.TestCase):
             with self.subTest(texts=texts):
                 self.assertIsNone(parse_account_uid(texts))
 
-    def test_uid_regions_cover_uid_without_the_level_row(self) -> None:
+    def test_uid_entries_reach_the_action_and_share_a_tight_ocr_region(self) -> None:
         profile = json.loads((ROOT / "assets/resource/base/pipeline/business/profile/account_profile_read.json").read_text(encoding="utf-8"))
         trade = json.loads((ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json").read_text(encoding="utf-8"))
-        regions = (
-            profile["AccountProfileUidRead"]["recognition"]["param"]["roi"],
-            trade["ManualTwoCityBusinessAccountIdentityRead"]["roi"],
-        )
+        self.assertEqual(profile["AccountProfileUidRead"]["recognition"], "DirectHit")
+        self.assertEqual(trade["ManualTwoCityBusinessAccountIdentityRead"]["recognition"], "DirectHit")
         # Actual UID and level boxes from the feedback's main-map OCR result.
         uid_x, uid_y, uid_w, uid_h = 124, 705, 69, 10
         level_bottom = 686 + 10
-        for roi in regions:
-            with self.subTest(roi=roi):
-                x, y, w, h = roi
-                self.assertLessEqual(x, uid_x)
-                self.assertLessEqual(y, uid_y)
-                self.assertGreaterEqual(x + w, uid_x + uid_w)
-                self.assertGreaterEqual(y + h, uid_y + uid_h)
-                self.assertGreaterEqual(y, level_bottom)
+        x, y, w, h = profile["AccountProfileMainMapUidOcr"]["recognition"]["param"]["roi"]
+        self.assertLessEqual(x, uid_x)
+        self.assertLessEqual(y, uid_y)
+        self.assertGreaterEqual(x + w, uid_x + uid_w)
+        self.assertGreaterEqual(y + h, uid_y + uid_h)
+        self.assertGreaterEqual(y, level_bottom)
+
+    def test_should_confirm_uid_via_drawer_policy(self) -> None:
+        self.assertIsNone(parse_account_uid(["UD:8020083699"]))
+        self.assertTrue(should_confirm_uid_via_drawer(None, has_local_account=True, min_digit_score=0.99))
+        self.assertTrue(should_confirm_uid_via_drawer("8820083699", has_local_account=False, min_digit_score=0.99))
+        self.assertTrue(should_confirm_uid_via_drawer("8020083699", has_local_account=True, min_digit_score=0.908))
+        self.assertTrue(
+            should_confirm_uid_via_drawer(
+                "8020083699",
+                has_local_account=True,
+                min_digit_score=0.99,
+                expected_uid="8820083699",
+            )
+        )
+        self.assertFalse(should_confirm_uid_via_drawer("8820083699", has_local_account=True, min_digit_score=0.988))
 
 
 if __name__ == "__main__":

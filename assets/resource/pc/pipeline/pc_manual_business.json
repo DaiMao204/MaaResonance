@@ -1,0 +1,222 @@
+{
+    "RunManualTwoCityBusiness": {
+        "next": "PcManualBusinessCheckFrame"
+    },
+    "RunAutoTwoCityBusiness": {
+        "next": "PcAutoBusinessCheckFrame"
+    },
+    "PcManualBusinessCheckFrame": {
+        "focus": {
+            "Node.Action.Failed": "未获得可用的 1280×720 游戏画面。请还原游戏窗口，确认客户区宽高比为 16:9，再重新连接。"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "pc_manual_business_check_frame"
+            }
+        },
+        "next": "ManualTwoCityBusinessSetOutboundCity"
+    },
+    "PcAutoBusinessCheckFrame": {
+        "focus": {
+            "Node.Action.Failed": "未获得可用的 1280×720 游戏画面。请还原游戏窗口，确认客户区宽高比为 16:9，再重新连接。"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "pc_manual_business_check_frame"
+            }
+        },
+        "next": "AutoTwoCityBusinessSetPriorityCities"
+    },
+    "AccountProfilePrestigeStart": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [155, 675], "duration": 160},
+        "next": ["AccountProfilePrestigePanelReady", "PcProfileCheckLobbyBeforeDrawerRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "AccountProfilePrestigeStartByOcr": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [155, 675], "duration": 160},
+        "next": ["AccountProfilePrestigePanelReady", "PcProfileCheckLobbyBeforeDrawerRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileLobbyControls": {
+        "recognition": "OCR",
+        "expected": ["^整备列车$", "^客运管理$"],
+        "roi": [900, 620, 380, 100]
+    },
+    "PcProfileCheckLobbyBeforeDrawerRetry": {
+        "recognition": "And",
+        "all_of": ["AccountProfilePrestigeStart", "PcProfileLobbyControls"],
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 800,
+        "next": ["AccountProfilePrestigePanelReady", "PcProfileRetryDrawer"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileRetryDrawer": {
+        "recognition": "And",
+        "all_of": ["AccountProfilePrestigeStart", "PcProfileLobbyControls"],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [155, 675], "duration": 160},
+        "pre_delay": 0,
+        "post_delay": 600,
+        "next": "AccountProfilePrestigePanelReady",
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "AccountProfilePrestigeTapMoreInfo": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"duration": 160},
+        "next": ["AccountProfilePrestigeTapEye", "PcProfileCheckDrawerBeforeMoreInfoRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileMoreInfoButton": {
+        "recognition": "OCR",
+        "expected": "^查看更多信息$",
+        "roi": [295, 285, 185, 60]
+    },
+    "PcProfileDrawerControls": {
+        "recognition": "OCR",
+        "expected": ["^运营总览$", "^营运总览$", "^导航手册$"],
+        "roi": [300, 365, 270, 105]
+    },
+    "PcProfileCheckDrawerBeforeMoreInfoRetry": {
+        "recognition": "And",
+        "all_of": ["PcProfileMoreInfoButton", "PcProfileDrawerControls"],
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 800,
+        "next": ["AccountProfilePrestigeTapEye", "PcProfileRetryMoreInfo"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileRetryMoreInfo": {
+        "recognition": "And",
+        "all_of": ["PcProfileMoreInfoButton", "PcProfileDrawerControls"],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [387, 311], "duration": 160},
+        "pre_delay": 0,
+        "post_delay": 400,
+        "next": "AccountProfilePrestigeTapEye",
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "AccountProfileRoleResonanceStart": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [1225, 58], "duration": 160},
+        "next": ["AccountProfileRoleResonanceWarehouseReady", "PcProfileCheckLobbyBeforeWarehouseRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "AccountProfileRoleResonanceStartByOcr": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [1225, 58], "duration": 160},
+        "next": ["AccountProfileRoleResonanceWarehouseReady", "PcProfileCheckLobbyBeforeWarehouseRetry"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileCheckLobbyBeforeWarehouseRetry": {
+        "recognition": "And",
+        "all_of": ["AccountProfileRoleResonanceStart", "PcProfileLobbyControls"],
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 1200,
+        "next": ["AccountProfileRoleResonanceWarehouseReady", "PcProfileRetryWarehouse"],
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "PcProfileRetryWarehouse": {
+        "recognition": "And",
+        "all_of": ["AccountProfileRoleResonanceStart", "PcProfileLobbyControls"],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"target": [1225, 58], "duration": 160},
+        "pre_delay": 0,
+        "post_delay": 600,
+        "next": "AccountProfileRoleResonanceWarehouseReady",
+        "on_error": "PcManualBusinessRecoveryFailed"
+    },
+    "ManualTwoCityBusinessArrivedVisitCity": {
+        "next": ["ManualTwoCityBusinessDestinationCityReady", "ManualTwoCityBusinessArrivedMainMap", "ManualTwoCityBusinessArrivedVisitCityRetry"],
+        "on_error": "PcManualBusinessArrivalFailed"
+    },
+    "ManualTwoCityBusinessArrivedVisitCityByStatus": {
+        "next": ["ManualTwoCityBusinessDestinationCityReady", "ManualTwoCityBusinessArrivedMainMap", "ManualTwoCityBusinessArrivedVisitCityRetry"],
+        "on_error": "PcManualBusinessArrivalFailed"
+    },
+    "ManualTwoCityBusinessArrivedVisitCityRetry": {
+        "next": ["ManualTwoCityBusinessDestinationCityReady", "ManualTwoCityBusinessArrivedMainMap"],
+        "on_error": "PcManualBusinessArrivalFailed"
+    },
+    "ManualTwoCityBusinessArrivedMainMap": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "pc_manual_business_enter_arrived_city"
+            }
+        },
+        "post_delay": 0,
+        "on_error": "PcManualBusinessArrivalFailed"
+    },
+    "PcManualBusinessArrivalFailed": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_stage",
+                "custom_action_param": {
+                    "stage": "PC 到站进城失败",
+                    "detail": "未确认已进入目的地城市。请检查游戏画面后再继续。",
+                    "terminal_status": "failed",
+                    "level": "error"
+                }
+            }
+        },
+        "next": "RunManualTwoCityBusinessDone"
+    },
+    "LaunchGameStartApp": {
+        "action": "DoNothing",
+        "post_delay": 0,
+        "next": "LaunchGameFailed"
+    },
+    "StateRecoveryRestartGameOnce": {
+        "action": "DoNothing",
+        "post_delay": 0,
+        "next": "PcManualBusinessRecoveryFailed"
+    },
+    "StateRecoveryStartGameOnce": {
+        "action": "DoNothing",
+        "post_delay": 0,
+        "next": "PcManualBusinessRecoveryFailed"
+    },
+    "ManualTwoCityBusinessTravelStuckRestartStopApp": {
+        "action": "DoNothing",
+        "post_delay": 0,
+        "next": "PcManualBusinessRecoveryFailed"
+    },
+    "ManualTwoCityBusinessTravelStuckRestartStartApp": {
+        "action": "DoNothing",
+        "post_delay": 0,
+        "next": "PcManualBusinessRecoveryFailed"
+    },
+    "PcManualBusinessRecoveryFailed": {
+        "focus": {
+            "Node.Action.Starting": "PC 双城跑商已停止。请手动将游戏返回可操作界面后重试。"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_stage",
+                "custom_action_param": {
+                    "stage": "PC 双城跑商已停止",
+                    "detail": "当前画面或行车状态未能恢复。请手动将游戏返回可操作界面后重试。",
+                    "terminal_status": "failed",
+                    "level": "error"
+                }
+            }
+        },
+        "next": "RunManualTwoCityBusinessDone"
+    }
+}

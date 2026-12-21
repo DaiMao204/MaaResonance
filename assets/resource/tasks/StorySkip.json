@@ -1,0 +1,59 @@
+{
+    "task": [
+        {
+            "name": "StorySkip",
+            "label": "跳过剧情",
+            "entry": "StorySkipStart",
+            "description": "自动点击剧情界面右上角的「跳过」并确认。遇到对话分支时按设置选第一项或最后一项，直到退出剧情。",
+            "group": [
+                "experimental"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "StorySkipChoiceStrategy"
+            ]
+        }
+    ],
+    "option": {
+        "StorySkipChoiceStrategy": {
+            "type": "select",
+            "label": "对话分支选择",
+            "description": "遇到多个对话选项时，始终选择第一项或最后一项。",
+            "default_case": "First",
+            "cases": [
+                {
+                    "name": "First",
+                    "label": "总是选择第一项",
+                    "pipeline_override": {
+                        "StorySkipStart": {
+                            "custom_action_param": {
+                                "choice_index": 0,
+                                "max_steps": 120
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Last",
+                    "label": "总是选择最后一项",
+                    "pipeline_override": {
+                        "StorySkipStart": {
+                            "custom_action_param": {
+                                "choice_index": 99,
+                                "max_steps": 120
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

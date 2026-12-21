@@ -43,6 +43,15 @@
 
 3. 进行开发工作。请参考 [MaaFramework 相关文档](https://maafw.com/docs/1.1-QuickStarted)，并按您的业务需求修改 `assets` 目录下的 `resource` 资源文件以及 `interface.json` 文件，然后使用 [开发工具](https://maafw.com/docs/1.1-QuickStarted#%E8%B0%83%E8%AF%95)进行调试。
 
+    构建 Windows x64 的 MXU 包时，按[框架构建说明](../../../tools/maafw/README.md)准备 SDK 和 Python，先运行 `tools/build_memory_framework.py` 编译并部署内存修复，再运行 `tools/install.py`。安装脚本检查宿主与 Python 的动态库，编译 `tools/reco_cache.cpp` 并将插件放入 `install/maafw/plugins`。该插件在主进程中将识别图片缓存限制为最近 64 张。需要调试时，请在启动 MXU 前设置环境变量 `MAA_RESONANCE_DEBUG=1`。插件在首次任务开始时启用框架调试，默认不主动开启。
+
+    打包后，在仓库根目录用包内 Python 验证缓存淘汰及上层进程退出时的 Agent 回收。测试使用内存控制器，无需连接游戏。
+
+    ```powershell
+    .\install\python\python.exe -B tests\verify_windows_runtime.py
+    .\install\python\python.exe -B tests\verify_history_retention.py
+    ```
+
 4. 完成开发后，上传您的代码并发布版本。
 
     ```bash

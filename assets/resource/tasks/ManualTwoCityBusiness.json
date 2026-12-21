@@ -11,7 +11,10 @@
                 "official"
             ],
             "controller": [
-                "ADB"
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
             ],
             "pipeline_override": {
                 "StateRecoveryComplete": {
@@ -851,6 +854,24 @@
                         "AccountProfileCityUnlockProbe017Unknown": {
                             "next": "AccountProfileCityUnlockProbe018MissingGate"
                         },
+                        "AccountProfileCityUnlockProbe018CloseDetail": {
+                            "next": "AccountProfileCityUnlockProbe019MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe018Unknown": {
+                            "next": "AccountProfileCityUnlockProbe019MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe019CloseDetail": {
+                            "next": "AccountProfileCityUnlockProbe020MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe019Unknown": {
+                            "next": "AccountProfileCityUnlockProbe020MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe020CloseDetail": {
+                            "next": "AccountProfileCityUnlockProbe021MissingGate"
+                        },
+                        "AccountProfileCityUnlockProbe020Unknown": {
+                            "next": "AccountProfileCityUnlockProbe021MissingGate"
+                        },
                         "AccountProfileCityUnlockProbe001MoveToCity": {
                             "action": {
                                 "type": "Custom",
@@ -1087,6 +1108,42 @@
                                 }
                             }
                         },
+                        "AccountProfileCityUnlockProbe019MissingGate": {
+                            "action": {
+                                "type": "Custom",
+                                "param": {
+                                    "custom_action": "profile_city_unlock_should_probe",
+                                    "custom_action_param": {
+                                        "city": "黑月游乐城",
+                                        "probe_mode": "unavailable_missing"
+                                    }
+                                }
+                            }
+                        },
+                        "AccountProfileCityUnlockProbe020MissingGate": {
+                            "action": {
+                                "type": "Custom",
+                                "param": {
+                                    "custom_action": "profile_city_unlock_should_probe",
+                                    "custom_action_param": {
+                                        "city": "维蒂林场",
+                                        "probe_mode": "unavailable_missing"
+                                    }
+                                }
+                            }
+                        },
+                        "AccountProfileCityUnlockProbe021MissingGate": {
+                            "action": {
+                                "type": "Custom",
+                                "param": {
+                                    "custom_action": "profile_city_unlock_should_probe",
+                                    "custom_action_param": {
+                                        "city": "塔图站",
+                                        "probe_mode": "unavailable_missing"
+                                    }
+                                }
+                            }
+                        },
                         "AccountProfileRoleResonanceContinue001": {
                             "custom_action_param": {
                                 "page_index": 1,
@@ -1177,7 +1234,7 @@
         "ManualTwoCityAutoDrink": {
             "type": "switch",
             "label": "自动喝酒",
-            "description": "开启后，跑商途中在交易所检测到疲劳值高于 300 时，会进入疲劳页并喝完本轮可用次数。",
+            "description": "疲劳值高于 300 时，尝试喝标有「本次免费」的银枝气泡水。免材料次数不代表免费，出现价格、需要材料或无法确认免费时停止喝酒，继续跑商。",
             "default_case": "No",
             "cases": [
                 {
@@ -1207,7 +1264,7 @@
         "ManualTwoCityAutoImpactDrill": {
             "type": "switch",
             "label": "自动使用撞击钻头",
-            "description": "开启后，行车途中识别到“撞击脱离”时会自动使用撞击钻头。",
+            "description": "开启后会点击“撞击脱离”使用撞击钻头。关闭后会等待撞击准备阶段结束，开放“护卫队迎击”时按正常战斗流程处理。",
             "default_case": "No",
             "cases": [
                 {

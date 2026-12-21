@@ -1,0 +1,244 @@
+{
+    "task": [
+        {
+            "name": "AutoBattle",
+            "label": "自动作战（实验性）",
+            "entry": "AutoBattleEntry",
+            "description": "优先使用游戏自带的自动战斗。关卡禁用自动战斗时，助手会改用快斩模式，快速随机出牌，可优先释放就绪的队长得意技。练度不足时可能战败。",
+            "group": [
+                "experimental"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "AutoBattleFromFormation",
+                "AutoBattleUseClarityMedicine",
+                "AutoBattlePlayMode",
+                "AutoBattlePreferNativeAuto",
+                "AutoBattleAutoSettle",
+                "AutoBattleLeaderSkill"
+            ]
+        }
+    ],
+    "option": {
+        "AutoBattleFromFormation": {
+            "type": "switch",
+            "label": "从编队界面开始作战",
+            "description": "开启后会点击编队界面右侧的「开始作战」，随后自动作战。默认关闭，以免误耗体力。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoBattleEntry": {
+                            "next": [
+                                "AutoBattleStart"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "AutoBattleEntry": {
+                            "next": [
+                                "AutoBattleStart",
+                                "AutoBattleEnterFromFormation"
+                            ]
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoBattleUseClarityMedicine": {
+            "type": "switch",
+            "label": "使用体力药或桦石",
+            "description": "从编队开始作战且澄明度不足时，按设定额度补充一次，并核实是否进入战斗。默认关闭，不自动兑换桦石。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoBattleClarityRecovery": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "option": [
+                        "AutoBattleClarityLimits"
+                    ],
+                    "pipeline_override": {
+                        "AutoBattleClarityRecovery": {
+                            "enabled": true
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoBattleClarityLimits": {
+            "type": "input",
+            "label": "体力药和桦石使用次数",
+            "description": "0 表示不使用。正数或 -1 允许使用该物品。独立作战每次任务合计最多补充一份。",
+            "inputs": [
+                {
+                    "name": "lollipop_use_limit",
+                    "label": "仙人掌能量棒棒糖使用次数",
+                    "description": "默认不使用。正数或 -1 允许使用一份。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "roll_use_limit",
+                    "label": "仙人掌跳跳卷使用次数",
+                    "description": "默认不使用。正数或 -1 允许使用一份。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "candy_use_limit",
+                    "label": "仙人掌能量跳糖使用次数",
+                    "description": "默认不使用。正数或 -1 允许使用一份。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "huashi_use_limit",
+                    "label": "桦石使用次数",
+                    "description": "默认不使用。填 1 至 8 或 -1 允许使用一次，不自动兑换桦石。",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|[0-8])$",
+                    "pattern_msg": "请输入 -1 或 0-8。"
+                }
+            ],
+            "pipeline_override": {
+                "AutoBattleClarityRecovery": {
+                    "custom_action_param": {
+                        "lollipop_use_limit": "{lollipop_use_limit}",
+                        "roll_use_limit": "{roll_use_limit}",
+                        "candy_use_limit": "{candy_use_limit}",
+                        "huashi_use_limit": "{huashi_use_limit}"
+                    }
+                }
+            }
+        },
+        "AutoBattlePlayMode": {
+            "type": "select",
+            "label": "出牌模式",
+            "description": "快斩模式会快速随机出牌，可优先释放就绪的队长得意技。",
+            "default_case": "FastRush",
+            "cases": [
+                {
+                    "name": "FastRush",
+                    "label": "快斩模式",
+                    "pipeline_override": {
+                        "AutoBattleStartOptPlayMode": {
+                            "attach": {
+                                "play_mode": "fast_rush"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoBattlePreferNativeAuto": {
+            "type": "switch",
+            "label": "优先使用游戏自带的自动战斗",
+            "description": "开启后，支持自动战斗的关卡由游戏出牌，助手等待战斗结束。关卡禁用自动战斗或关闭本项时，由助手出牌。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "AutoBattleStartOptPreferNativeAuto": {
+                            "attach": {
+                                "prefer_native_auto": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoBattleStartOptPreferNativeAuto": {
+                            "attach": {
+                                "prefer_native_auto": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoBattleAutoSettle": {
+            "type": "switch",
+            "label": "战后自动跳过剧情并结算",
+            "description": "开启后会跳过战后剧情并点击结算。已回到大地图或行车界面时直接结束。关闭后，任务在战斗结束时停止。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "AutoBattleStart": {
+                            "next": [
+                                "AutoBattleSettlementPoll01"
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoBattleStart": {
+                            "next": [
+                                "AutoBattleSkipSettleDone"
+                            ]
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoBattleLeaderSkill": {
+            "type": "switch",
+            "label": "自动出牌时优先释放队长得意技",
+            "description": "助手出牌时，如果队长得意技已就绪，会先用得意技。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "AutoBattleStartOptLeaderSkill": {
+                            "attach": {
+                                "prefer_leader_skill": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoBattleStartOptLeaderSkill": {
+                            "attach": {
+                                "prefer_leader_skill": false
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

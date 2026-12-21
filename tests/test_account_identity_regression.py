@@ -51,7 +51,7 @@ class AccountIdentityRegressionTest(unittest.TestCase):
             with self.subTest(calculate=calculate.__name__), patch.object(
                 manual_trade, "find_account_config", side_effect=AssertionError("must not load latest account")
             ) as find, patch.object(manual_trade, "build_default_account_config", return_value={}) as default, patch.object(
-                manual_trade, "load_columba_baseline_market_data", side_effect=RuntimeError("market boundary")
+                manual_trade, "load_trade_market_data", side_effect=RuntimeError("market boundary")
             ):
                 with self.assertRaisesRegex(RuntimeError, "market boundary"):
                     calculate(**params, uid="", require_uid=True, allow_default_account=True)
@@ -201,6 +201,141 @@ class AccountIdentityRegressionTest(unittest.TestCase):
         for name in ("ManualTwoCityBusinessAccountProfileWarmupStart", "ManualTwoCityBusinessAccountProfileWarmupStartFromMainMap"):
             self.assertEqual(pipeline[name]["next"], "ManualTwoCityBusinessAccountIdentityDispatch")
             self.assertEqual(pipeline[name]["on_error"][0], "ManualTwoCityBusinessAccountIdentityFailedStop")
+
+    def test_empty_main_map_ocr_dispatches_drawer_for_both_uid_actions(self) -> None:
+        from unittest.mock import Mock
+
+        argv = types.SimpleNamespace(reco_detail=None)
+        image = object()
+        for action, prefix in ((trade.ManualTwoCityBusinessAccountIdentityReadAction, "TradeUidDrawer"),
+                               (trade.ProfileUidReadAction, "ProfileUidDrawer")):
+            for uid in ("", "1234567890"):
+                self.state["account_identity_confirmed"] = False
+                ctx = types.SimpleNamespace(run_recognition=Mock(return_value=None))
+                with (self.subTest(action=action, drawer_ok=bool(uid)),
+                      patch.object(trade, "_raw_screencap", return_value=image),
+                      patch.object(trade, "_read_uid_via_avatar_drawer", return_value=uid) as drawer,
+                      patch.object(trade, "_load_account_config", return_value={})):
+                    self.assertEqual(action().run(ctx, argv), bool(uid))
+                    ctx.run_recognition.assert_called_once_with("AccountProfileMainMapUidOcr", image)
+                    drawer.assert_called_once_with(ctx, prefix)
+                    if not uid:
+                        self.save_profile.assert_not_called()
+                        if prefix == "TradeUidDrawer":
+                            self.assertTrue(self.state["account_identity_failed"])
+                    self.save_profile.reset_mock()
+
+    def test_garbled_prefix_and_cached_second_number_require_drawer_for_both_actions(self) -> None:
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        for label in ("0：", "UD:"):
+            entries = [{"text": label + "1234567890", "score": 0.99},
+                       {"text": "9876543210", "score": 0.99}]
+            argv = types.SimpleNamespace(reco_detail={"all": entries, "filtered": entries, "best": entries[0]})
+            for action in (trade.ManualTwoCityBusinessAccountIdentityReadAction, trade.ProfileUidReadAction):
+                for confirmed in ("1234567890", ""):
+                    self.state.update(account_identity_confirmed=False, account_identity_uid="")
+                    self.save_profile.reset_mock()
+                    with (self.subTest(label=label, action=action, confirmed=bool(confirmed)),
+                          patch.object(trade, "_load_account_config", side_effect=lambda uid: self.account(uid)) as load,
+                          patch.object(trade, "_read_uid_via_avatar_drawer", return_value=confirmed) as drawer):
+                        self.assertEqual(action().run(ctx, argv), bool(confirmed))
+                        drawer.assert_called_once()
+                        self.assertNotIn(("9876543210",), [call.args for call in load.call_args_list])
+                        if not confirmed:
+                            self.save_profile.assert_not_called()
+
+    def test_required_drawer_failure_rejects_even_a_well_formed_uid(self) -> None:
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        uid = "8020083699"
+        for score, local_account in ((0.6, self.account(uid)), (0.99, {})):
+            entry = {"text": f"UID:{uid}", "score": score, "box": [123, 706, 74, 9]}
+            argv = types.SimpleNamespace(reco_detail={"all": [entry], "filtered": [entry], "best": entry})
+            with (
+                self.subTest(score=score),
+                patch.object(trade, "_read_uid_via_avatar_drawer", return_value="") as drawer,
+                patch.object(trade, "_load_account_config", return_value=local_account),
+            ):
+                self.assertFalse(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(ctx, argv))
+                self.assertTrue(self.state["account_identity_failed"])
+                self.assertFalse(self.state["account_identity_confirmed"])
+                self.assertFalse(trade.ProfileUidReadAction().run(ctx, argv))
+                self.assertEqual(drawer.call_count, 2)
+                self.save_profile.assert_not_called()
+
+    def test_drawer_uid_requires_return_to_lobby_before_use(self) -> None:
+        uid = "8820083699"
+        for stopping, restored, expected in ((False, True, uid), (False, False, ""), (True, True, "")):
+            ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=stopping))
+            with (
+                self.subTest(stopping=stopping, restored=restored),
+                patch("agent.utils.lobby_nav.open_drawer", return_value=(object(), [])),
+                patch("agent.utils.mall_nav.read_drawer_uid", return_value=uid),
+                patch("agent.utils.lobby_nav.return_to_lobby", return_value=restored) as restore,
+            ):
+                self.assertEqual(trade._read_uid_via_avatar_drawer(ctx, "ProfileUidDrawer"), expected)
+                if stopping:
+                    restore.assert_not_called()
+                else:
+                    restore.assert_called_once_with(ctx, "ProfileUidDrawerBackLobby", max_steps=4)
+
+    def test_emulator_blurry_uid_falls_back_to_avatar_drawer(self) -> None:
+        fake_ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+
+        # A. 模拟器主界面小字读成 UD:8020083699 -> 自动进头像抽屉核验为 8820083699
+        blurry_entries = [{"box": [123, 706, 74, 9], "score": 0.905623, "text": "UD:8020083699"}]
+        blurry_argv = types.SimpleNamespace(reco_detail={"all": blurry_entries, "filtered": blurry_entries, "best": blurry_entries[0]})
+        with (
+            patch.object(trade, "_read_uid_via_avatar_drawer", return_value="8820083699") as drawer,
+            patch.object(trade, "_load_account_config", return_value=self.account("8820083699")) as load,
+        ):
+            self.assertTrue(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(fake_ctx, blurry_argv))
+        drawer.assert_called_once_with(fake_ctx, "TradeUidDrawer")
+        load.assert_called_once_with("8820083699")
+        self.assertEqual(self.state["account_identity_uid"], "8820083699")
+        self.assertTrue(self.state["account_identity_confirmed"])
+
+        # B. 即使前缀恰好认成 UID: 且本地误存了错号 8020083699，低置信度仍触发抽屉纠偏
+        self.state["account_identity_confirmed"] = False
+        self.state["account_identity_uid"] = ""
+        low_score_entries = [{"box": [123, 706, 74, 9], "score": 0.908, "text": "UID:8020083699"}]
+        low_score_argv = types.SimpleNamespace(reco_detail={"all": low_score_entries, "filtered": low_score_entries, "best": low_score_entries[0]})
+        with (
+            patch.object(trade, "_read_uid_via_avatar_drawer", return_value="8820083699") as drawer_b,
+            patch.object(trade, "_load_account_config", side_effect=lambda u: self.account(u)),
+        ):
+            self.assertTrue(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(fake_ctx, low_score_argv))
+        drawer_b.assert_called_once_with(fake_ctx, "TradeUidDrawer")
+        self.assertEqual(self.state["account_identity_uid"], "8820083699")
+
+        # C. PC 端高置信度且本地已有配置 -> 不触发头像抽屉，保持零额外点击快读
+        pc_entries = [
+            {"box": [125, 706, 24, 7], "score": 0.657, "text": "WID:"},
+            {"box": [145, 706, 49, 7], "score": 0.988, "text": "8820083699"},
+        ]
+        pc_argv = types.SimpleNamespace(reco_detail={"all": pc_entries, "filtered": pc_entries, "best": pc_entries[0]})
+        with (
+            patch.object(trade, "_read_uid_via_avatar_drawer") as drawer_c,
+            patch.object(trade, "_load_account_config", return_value=self.account("8820083699")),
+        ):
+            self.assertTrue(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(fake_ctx, pc_argv))
+        drawer_c.assert_not_called()
+
+        # D. ProfileUidReadAction 在已确认 8820083699 后若遇到主界面糊字，同样通过抽屉确认并保存正确账号
+        with (
+            patch.object(trade, "_read_uid_via_avatar_drawer", return_value="8820083699") as drawer_d,
+            patch.object(trade, "_load_account_config", return_value=self.account("8820083699")),
+        ):
+            self.assertTrue(trade.ProfileUidReadAction().run(fake_ctx, blurry_argv))
+        drawer_d.assert_called_once_with(fake_ctx, "ProfileUidDrawer")
+        self.assertEqual(self.save_profile.call_args.args[0]["uid"], "8820083699")
+
+        # E. 若抽屉同样读取失败，安全中止且不写入配置
+        self.state["account_identity_confirmed"] = False
+        self.save_profile.reset_mock()
+        with patch.object(trade, "_read_uid_via_avatar_drawer", return_value=""):
+            self.assertFalse(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(fake_ctx, blurry_argv))
+        self.assertTrue(self.state["account_identity_failed"])
+        self.save_profile.assert_not_called()
 
 
 if __name__ == "__main__":

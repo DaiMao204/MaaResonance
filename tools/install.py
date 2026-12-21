@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -27,6 +28,8 @@ except ModuleNotFoundError as e:
     ) from e
 
 from configure import configure_ocr_model
+from windows_icon import replace_executable_icon
+import build_memory_framework
 
 
 working_dir = Path(__file__).parent.parent.resolve()
@@ -119,6 +122,17 @@ def install_deps():
             install_path / "maafw" / "MaaAgentBinary",
             dirs_exist_ok=True,
         )
+        if os_name == "win" and arch == "x86_64":
+            plugins = install_path / "maafw" / "plugins"
+            plugins.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=working_dir / "deps") as build:
+                subprocess.run(
+                    ["cmd.exe", "/d", "/c", r"tools\build_cache_plugin.cmd"],
+                    cwd=working_dir,
+                    env={**os.environ, "MAA_PLUGIN_BUILD": build},
+                    check=True,
+                )
+                shutil.copy2(Path(build) / "MaaResonanceCache.dll", plugins)
         return
 
     if os_name == "android":
@@ -249,7 +263,7 @@ def _extract_archive(archive: Path, target: Path) -> None:
     sys.exit(1)
 
 
-def install_mxu():
+def install_mxu(icon: Path):
     if os_name == "android":
         print("MXU desktop frontend is not available for android target.")
         print("MXU 桌面前端不支持 android 打包目标。")
@@ -296,7 +310,10 @@ def install_mxu():
         _reset_generated_path(install_path / executable_name)
         _reset_generated_path(install_path / packaged_executable_name)
         _reset_generated_path(install_path / "Start_MXU.bat")
-        shutil.copy2(executable, install_path / packaged_executable_name)
+        packaged_executable = install_path / packaged_executable_name
+        shutil.copy2(executable, packaged_executable)
+        if os_name == "win":
+            replace_executable_icon(packaged_executable, icon)
 
         pdb = next(extracted.rglob("mxu.pdb"), None)
         if pdb is not None and _truthy_env("MAA_RESONANCE_INCLUDE_MXU_PDB"):
@@ -332,7 +349,7 @@ def packaged_agent_python() -> str:
 
 
 
-def install_resource():
+def install_resource() -> Path:
 
     configure_ocr_model()
 
@@ -350,6 +367,16 @@ def install_resource():
     with open(install_path / "interface.json", "r", encoding="utf-8") as f:
         interface = jsonc.load(f)
 
+    # README is copied unchanged, so the package mirrors its icon path.
+    icon = Path(interface["icon"])
+    source_icon = working_dir / "assets" / icon
+    installed_icon = Path("assets") / icon
+    target_icon = install_path / installed_icon
+    target_icon.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source_icon, target_icon)
+    shutil.copy2(source_icon.with_suffix(".ico"), target_icon.with_suffix(".ico"))
+    interface["icon"] = installed_icon.as_posix()
+
     interface["version"] = version
     if "agent" in interface:
         interface["agent"]["child_exec"] = packaged_agent_python()
@@ -357,9 +384,15 @@ def install_resource():
             "-u",
             "./agent/main.py",
         ]
+    for pretask in interface.get("pretask", []):
+        if pretask.get("name") == "PcLaunchGame":
+            pretask["exec"] = packaged_agent_python()
+            pretask["args"] = ["-u", "./agent/pc_launch_game.py"]
 
     with open(install_path / "interface.json", "w", encoding="utf-8") as f:
         jsonc.dump(interface, f, ensure_ascii=False, indent=4)
+
+    return target_icon.with_suffix(".ico")
 
 
 def install_chores():
@@ -426,14 +459,20 @@ def install_runtime_logic():
 
 
 if __name__ == "__main__":
+    windows_mxu = "--with-mxu" in options and (os_name, arch) == ("win", "x86_64")
+    if windows_mxu:
+        build_memory_framework.verify(working_dir)
     install_deps()
     install_clean_runtime_state()
-    install_resource()
+    project_icon = install_resource()
     install_chores()
     install_agent()
     install_runtime_logic()
     install_config_policy()
     if "--with-mxu" in options:
-        install_mxu()
+        install_mxu(project_icon)
+    if windows_mxu:
+        _reset_generated_path(install_path / "maafw-source")
+        build_memory_framework.install_notices(working_dir)
 
     print(f"Install to {install_path} successfully.")

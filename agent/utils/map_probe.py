@@ -23,7 +23,13 @@ from maa_resonance.logic.map_locator import projected_target_drag_plan
 from maa_resonance.logic.map_locator import rounded_point
 from maa_resonance.logic.map_locator import station_icon_kind
 from maa_resonance.logic.map_locator import station_by_name
+from maa_resonance.logic.route_map import daily_checkin_ocr, has_route_map_controls
 
+from .action_helpers import ocr_roi
+from .input_guard import (
+    _raw_screencap, get_effective_controller_info, is_win32_bg_controller_info,
+    run_controller_click_guarded, run_guarded_click, sleep_with_stop,
+)
 from .recognition import _box_center_point
 from .recognition import _box_xywh
 from .recognition import _recognition_result_items
@@ -32,20 +38,13 @@ from .recognition import _recognition_text
 
 
 DESTINATION_TITLE_ALIASES = {
-    "澄明数据中心": ["澄明数据中心", "澄明数据", "数据中心", "澄明"],
+    "7号自由港": ["7号自由港", "七号自由港"],
+    "澄明数据中心": ["澄明数据中心", "澄明数据", "数据中心", "澄明", "澄明数"],
     "云岫桥基地": ["云岫桥基地", "云桥基地", "岫桥基地", "云岫桥"],
     "阿妮塔能源研究所": ["阿妮塔能源研究所", "能源研究所", "阿妮塔能源"],
     "阿妮塔战备工厂": ["阿妮塔战备工厂", "战备工厂", "阿妮塔战备"],
     "阿妮塔发射中心": ["阿妮塔发射中心", "发射中心", "阿妮塔发射"],
 }
-
-DAILY_CHECKIN_POPUP_TEXTS = [
-    "每日签到奖励",
-    "DAILY CHECK-IN CALENDAR",
-    "今日奖励",
-    "本月累计签到",
-    "已领取",
-]
 
 
 def _int_param(params: dict[str, Any], key: str, default: int) -> int:
@@ -59,13 +58,7 @@ def _int_param(params: dict[str, Any], key: str, default: int) -> int:
 
 
 def controller_screencap_image(context: Context) -> Any | None:
-    try:
-        job = context.tasker.controller.post_screencap().wait()
-        if not getattr(job, "succeeded", False):
-            return None
-        return job.get()
-    except Exception:
-        return getattr(context.tasker.controller, "cached_image", None)
+    return _raw_screencap(context)
 
 
 def _slow_drag_duration(distance: int, duration: int) -> int:
@@ -151,12 +144,38 @@ def destination_detail_panel_hit(context: Context, image: Any) -> bool:
 def close_destination_detail_panel(context: Context, image: Any) -> bool:
     if not destination_detail_panel_hit(context, image):
         return False
-    context.tasker.controller.post_click(80, 360).wait()
-    time.sleep(0.55)
-    return True
+    if not run_controller_click_guarded(context, 80, 360, tap_node="DestinationPanelDismiss"):
+        return False
+    return sleep_with_stop(context, 0.55)
 
 
-def close_daily_checkin_popup(context: Context, image: Any) -> dict[str, Any]:
+def _city_unlock_overlay(detail: Any) -> str:
+    """Separate a product description from the station panel underneath."""
+    labels = []
+    for item in _recognition_result_items(detail):
+        if _recognition_score(item) < 0.7:
+            continue
+        box = item.get("box") if isinstance(item, dict) else getattr(item, "box", None)
+        labels.append((_recognition_text(item).replace(" ", ""), *_box_center_point(box)))
+
+    def has(words: tuple[str, ...], left: int, top: int, right: int, bottom: int) -> bool:
+        return any(left <= x <= right and top <= y <= bottom and any(word in text for word in words)
+                   for text, x, y in labels)
+
+    if (has(("交易品",), 455, 177, 750, 220)
+            and has(("拥有数量", "获取途径"), 950, 174, 1140, 261)):
+        return "goods"
+    station = (
+        has(("路程",), 1040, 95, 1250, 155),
+        has(("发展度", "声望"), 710, 155, 1250, 200),
+        has(("推荐等级", "FRAGMENT"), 690, 195, 1020, 340),
+        has(("交易品",), 870, 335, 1080, 395),
+        has(("拖车服务", "前往目的地"), 705, 595, 1240, 670),
+    )
+    return "station" if sum(station) >= 2 else ""
+
+
+def close_daily_checkin_popup(context: Context, image: Any, *, city_unlock_scan: bool = False) -> dict[str, Any]:
     if image is None:
         return {"closed": False, "reason": "missing_image"}
     detail = context.run_recognition(
@@ -165,16 +184,21 @@ def close_daily_checkin_popup(context: Context, image: Any) -> dict[str, Any]:
         {
             "RouteMapDailyCheckinPopup": {
                 "recognition": "OCR",
-                "expected": DAILY_CHECKIN_POPUP_TEXTS,
-                "roi": [120, 40, 1040, 640],
+                **daily_checkin_ocr(),
                 "action": "DoNothing",
             }
         },
     )
+    if city_unlock_scan:
+        overlay = _city_unlock_overlay(detail)
+        if overlay:
+            return {"closed": False, "city_overlay": overlay}
     if not bool(detail and detail.hit):
         return {"closed": False, "reason": "not_hit"}
-    context.tasker.controller.post_click(640, 705).wait()
-    time.sleep(0.9)
+    if not run_controller_click_guarded(context, 640, 705, tap_node="RouteMapDailyCheckinDismiss"):
+        return {"closed": False, "abort": True, "reason": "daily_checkin_click_failed"}
+    if not sleep_with_stop(context, 0.9):
+        return {"closed": False, "abort": True, "reason": "stopped"}
     return {
         "closed": True,
         "texts": [_recognition_text(item) for item in _recognition_result_items(detail)[:12]],
@@ -191,6 +215,12 @@ def destination_visible_text_probe(
     result: dict[str, Any] = {"ok": False, "candidates": []}
     if image is None or not destination_city:
         result["reason"] = "missing_image_or_destination"
+        return result
+    if not _map_zoom_buttons_visible(image):
+        # A late detail panel has a large, very readable title. Never treat
+        # that title or the station labels behind the panel as map targets.
+        verified = destination_panel_title_hit(context, image, destination_city)
+        result.update(ok=verified, reason="existing_panel" if verified else "map_not_visible")
         return result
 
     detail = context.run_recognition(
@@ -243,9 +273,16 @@ def destination_visible_text_probe(
             probe_point = (int(point_value[0]), int(point_value[1]))
             if not is_valid_map_point(probe_point):
                 continue
-            context.tasker.controller.post_click(probe_point[0], probe_point[1]).wait()
-            time.sleep(0.65)
+            if not run_controller_click_guarded(context, *probe_point, tap_node="DestinationLabelTap"):
+                result.update(reason="station_click_failed", abort=True)
+                return result
+            if not sleep_with_stop(context, 0.65):
+                result.update(reason="stopped", abort=True)
+                return result
             verify_image = controller_screencap_image(context)
+            if verify_image is None:
+                result.update(reason="screencap_failed", abort=True)
+                return result
             verified = destination_panel_title_hit(context, verify_image, destination_city)
             panel_closed = False
             if not verified:
@@ -266,6 +303,11 @@ def destination_visible_text_probe(
                         "click": list(probe_point),
                     }
                 )
+                return result
+            if panel_closed or not _map_zoom_buttons_visible(verify_image):
+                # A panel changes the map projection. Don't reuse the
+                # previous label coordinates while it opens or closes.
+                result.update(reason="map_changed", abort=True)
                 return result
 
     result["reason"] = "visible_text_not_verified"
@@ -514,6 +556,212 @@ def map_station_candidates(
     }
 
 
+def _map_zoom_buttons_visible(array: Any) -> bool:
+    """Both map zoom glyphs disappear behind the right-hand station panel."""
+    if getattr(array, "shape", ()) != (720, 1280, 3):
+        return False
+    plus = array[338:353, 1146:1159].min(axis=2) >= 180
+    minus = array[577:592, 1146:1159].min(axis=2) >= 180
+    return bool(plus.sum(axis=0).max() >= 10 and plus.sum(axis=1).max() >= 10
+                and minus.sum(axis=1).max() >= 10 and minus.sum() <= 45)
+
+
+def select_city_map_label(context: Context, box: Any, city: str) -> bool:
+    """Last template/text fallback. Only tap the label on a confirmed map."""
+    if context.tasker.stopping or not _box_xywh(box):
+        return False
+    x, y = _box_center_point(box)
+    point = (x, y - 18)
+    if not is_valid_map_point(point):
+        return False
+    image = controller_screencap_image(context)
+    if image is None or context.tasker.stopping:
+        return False
+    if not _map_zoom_buttons_visible(image):
+        return destination_panel_title_hit(context, image, city)
+    return run_controller_click_guarded(context, *point, tap_node="ProfileCityUnlockStationTap")
+
+
+def _initial_zoom_visible(array: Any) -> bool:
+    """1280×720 route map: white thumb at mid-track, blue rail and +/- glyphs."""
+    if not _map_zoom_buttons_visible(array):
+        return False
+    white = array[:, 1143:1162].min(axis=2) >= 180
+    if white[457:473].mean() < 0.85 or white[553:569].mean() > 0.1:
+        return False
+    rail = array[485:550, 1151:1154]
+    return bool(((rail[:, :, 0] > 175) & (rail[:, :, 2] < 120)).any(axis=1).mean() > 0.8)
+
+
+def _map_controls_visible(context: Context, image: Any) -> bool:
+    # One full-frame read keeps blockers and anchors together and avoids
+    # passing slivers of cached OCR boxes to the recognizer on MaaFW 5.x.
+    entries = ocr_roi(context, image, "RouteMapControls", (0, 0, 1280, 720),
+                      include_score=True, filtered_only=True)
+    return not context.tasker.stopping and has_route_map_controls(entries)
+
+
+def route_map_zoom_ready(context: Context, image: Any) -> bool:
+    return (not context.tasker.stopping and _map_zoom_buttons_visible(image)
+            and _map_controls_visible(context, image))
+
+
+def _city_unlock_map_frame(context: Context, image: Any, overlay: str = "") -> Any | None:
+    # A station tap can land on its goods list as the panel opens. Dismiss
+    # only confirmed layers, one at a time, and never tap the route buttons.
+    taps = {"goods": (100, 100), "station": (80, 360)}
+    counts = dict.fromkeys(taps, 0)
+    stable = 0
+    previous_overlay = ""
+    for _ in range(8):
+        if context.tasker.stopping or image is None:
+            return None
+        zoom = _map_zoom_buttons_visible(image)
+        if not overlay and not zoom:
+            name = "ProfileCityUnlockOverlay"
+            detail = context.run_recognition(name, image, {name: {
+                "recognition": "OCR", "expected": ".+", "roi": [435, 80, 835, 610],
+                "action": "DoNothing",
+            }})
+            overlay = _city_unlock_overlay(detail)
+        if overlay:
+            if counts[overlay] >= 2:
+                return None
+            # On a busy PC a posted click may finish between game frames.
+            # Only extend the existing second press if the same layer is
+            # still visible in a fresh frame. Never increase the tap budget.
+            if previous_overlay == overlay and is_win32_bg_controller_info(get_effective_controller_info(context)):
+                sent = run_guarded_click(context, "ProfileCityUnlockDismiss", *taps[overlay], duration_ms=260)
+            else:
+                sent = run_controller_click_guarded(context, *taps[overlay], tap_node="ProfileCityUnlockDismiss")
+            if not sent:
+                return None
+            counts[overlay] += 1
+            stable = 0
+            delay = 0.6
+        else:
+            stable = stable + 1 if zoom or _map_controls_visible(context, image) else 0
+            if stable >= 2 or (stable and not any(counts.values())):
+                return image
+            delay = 0.2
+        if not sleep_with_stop(context, delay):
+            return None
+        image = controller_screencap_image(context)
+        previous_overlay, overlay = overlay, ""
+    return None
+
+
+def ensure_city_unlock_map_ready(context: Context, image: Any = None) -> bool:
+    """Close a lingering goods description and/or station panel before proceeding."""
+    if image is None:
+        image = controller_screencap_image(context)
+    return _city_unlock_map_frame(context, image) is not None
+
+
+def _retry_initial_zoom(context: Context, station: Any, candidates: list[tuple[int, int]]) -> str:
+    """Do not double-tap if the initial zoom is still animating."""
+    if not sleep_with_stop(context, 0.25):
+        return "stopped"
+    image = controller_screencap_image(context)
+    if image is None:
+        return "screencap_failed"
+    if not _initial_zoom_visible(image):
+        return "changed"
+    data = map_station_candidates(context, image, image, station)
+    if data["location"] is not None:
+        return "changed"
+    points = data["candidates"]
+    if (not 1 <= len(points) <= 3 or data["maa_candidate_count"] > 3
+            or not any(hypot(x - a, y - b) <= 24 for x, y in points for a, b in candidates)
+            or not route_map_zoom_ready(context, image)):
+        return "unconfirmed"
+    if not run_controller_click_guarded(context, 1152, 584, tap_node="ProfileCityUnlockRetryZoom"):
+        return "click_failed"
+    return "sent" if sleep_with_stop(context, 0.5) else "stopped"
+
+
+def _recover_sparse_view(context: Context, image: Any, candidates: list[tuple[int, int]],
+                         attempts: list[dict[str, Any]], max_steps: int, *, city_scan: bool = False) -> bool:
+    """Pan towards visible stations without accepting a two-point map fit."""
+    if attempts[-1]["step"] >= max_steps:
+        return False
+    if not candidates:
+        # The map controls can be visible before any station icons have faded
+        # back in after closing a panel. Wait once without dragging blindly.
+        if any(item.get("empty_map_retry") for item in attempts):
+            return False
+        if not sleep_with_stop(context, 0.4):
+            return False
+        attempts[-1]["empty_map_retry"] = True
+        return True
+    pans = [item["edge_pan"] for item in attempts if "edge_pan" in item]
+    if len(pans) >= 2 or getattr(context.tasker, "stopping", False) is True:
+        return False
+    xs, ys = zip(*candidates)
+    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+    dx = 510 if cx < 550 else -510 if cx > 730 else 0
+    dy = 330 if cy < 315 else -330 if cy > 405 else 0
+    if city_scan:
+        # A train or quest marker can hide the other stations. With too few
+        # anchors to fit the map, only uncover more of the most clipped axis.
+        # A fast diagonal fling can carry the target past the opposite edge.
+        if dx and dy:
+            if abs(cx - 640) / 640 > abs(cy - 360) / 360:
+                dy = 0
+            else:
+                dx = 0
+        dx = max(-330, min(330, dx))
+    if not (dx or dy) or (pans and pans[-1] == [-dx, -dy]):
+        return False
+    # A load screen, city and dialog can also contain colored dots. Never
+    # swipe them. Use map-specific controls, not a city or the quest text.
+    if not _map_controls_visible(context, image):
+        return False
+    x, y = 600 - dx // 2, 360 - dy // 2
+    duration = _slow_drag_duration(max(abs(dx), abs(dy)), 1050) if city_scan else 1050
+    job = context.tasker.controller.post_swipe(x, y, x + dx, y + dy, duration).wait()
+    if not job.succeeded:
+        return False
+    attempts[-1]["edge_pan"] = [dx, dy]
+    time.sleep(0.65)
+    return True
+
+
+def _settled_map_after_pan(context: Context, image: Any, *, edge_pan: bool = False) -> Any | None:
+    """Reproject on a new frame only after the station icons stop drifting."""
+    import numpy as np
+
+    def points(frame):
+        return detect_station_icon_candidate_types(np.asarray(frame)[:, :, :3])[0]
+
+    # Sparse recovery has no centre brake tap. On MuMu the residual motion
+    # can still exceed 10 px/frame after the normal four observations.
+    tolerance = 3 if edge_pan else 5
+    previous = points(image)
+    # Even a fast controller needs to cover the observed 2.5 s coast.
+    for _ in range(14 if edge_pan else 4):
+        if not sleep_with_stop(context, 0.18):
+            return None
+        newer = controller_screencap_image(context)
+        if newer is None or newer.shape != image.shape:
+            return None
+        current = points(newer)
+        if previous and current:
+            common = sum(any(abs(x - a) <= tolerance and abs(y - b) <= tolerance for a, b in current)
+                         for x, y in previous)
+            if common >= 0.7 * max(len(previous), len(current)):
+                return newer
+        elif not previous and not current:
+            # Some color schemes need the fallback locator. Never reuse a
+            # projection from before the swipe, even for an empty map.
+            first = np.asarray(image)[90:625:6, 95:1110:6, :3].astype(np.int16)
+            last = np.asarray(newer)[90:625:6, 95:1110:6, :3]
+            if first.size and np.mean(np.abs(first - last) > 20) < .03:
+                return newer
+        previous, image = current, newer
+    return None
+
+
 def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> dict[str, Any]:
     """把路线图拖到目标城市附近，并验证性地点选目标城市。"""
     destination_city = str(params.get("destination_city") or params.get("city") or "").strip()
@@ -546,17 +794,35 @@ def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> 
             return result
 
         last_target_point: tuple[int, int] | None = None
-        for step in range(1, max_steps + 1):
+        step = 0
+        # The last pan also needs a fresh projection. Its resulting view may
+        # verify the station, but must never authorize another pan.
+        while step <= max_steps:
+            step += 1
             image = controller_screencap_image(context)
             if image is None:
                 result["reason"] = "screencap_failed"
                 return result
-            popup = close_daily_checkin_popup(context, image)
+            city_scan = bool(params.get("city_unlock_scan"))
+            if city_scan and attempts and ("edge_pan" in attempts[-1] or "drag" in attempts[-1]):
+                image = _settled_map_after_pan(context, image, edge_pan="edge_pan" in attempts[-1])
+                if image is None:
+                    result["reason"] = "map_not_settled"
+                    return result
+            popup = close_daily_checkin_popup(context, image, city_unlock_scan=city_scan)
+            if popup.get("abort"):
+                result["reason"] = popup["reason"]
+                return result
             if popup.get("closed"):
                 attempts.append({"step": step, "reason": "daily_checkin_popup_closed", "popup": popup})
                 image = controller_screencap_image(context)
                 if image is None:
                     result["reason"] = "screencap_failed_after_daily_popup"
+                    return result
+            if city_scan and (popup.get("city_overlay") or not _map_zoom_buttons_visible(image)):
+                image = _city_unlock_map_frame(context, image, popup.get("city_overlay", ""))
+                if image is None:
+                    result["reason"] = "city_overlay_unresolved"
                     return result
             array = np.ascontiguousarray(np.asarray(image)[:, :, :3])
             if array.ndim != 3 or array.shape[2] < 3:
@@ -585,6 +851,20 @@ def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> 
             if location is None:
                 attempt["reason"] = "locate_map_failed"
                 attempts.append(attempt)
+                if params.get("city_unlock_scan") and station_candidates and _initial_zoom_visible(array):
+                    # Sparse points at the wrong scale can pan the viewport off
+                    # the map. Keep the normal OCR fallback if zoom is unresolved.
+                    if (step == 1 and params.get("check_initial_zoom") and "zoom_retry" not in result
+                            and len(station_candidates) <= 3 and location_data["maa_candidate_count"] <= 3):
+                        result["zoom_retry"] = _retry_initial_zoom(context, station, station_candidates)
+                        if result["zoom_retry"] in ("changed", "sent"):
+                            step = 0  # Reacquire the view with the normal movement budget.
+                            continue
+                    result["reason"] = "initial_zoom_unconfirmed"
+                    return result
+                if _recover_sparse_view(context, image, station_candidates, attempts, max_steps, city_scan=city_scan):
+                    last_target_point = None
+                    continue
                 result["reason"] = "locate_map_failed"
                 return result
 
@@ -636,13 +916,37 @@ def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> 
                         break
                     if not is_valid_map_point(probe_point):
                         continue
-                    context.tasker.controller.post_click(probe_point[0], probe_point[1]).wait()
+                    if params.get("city_unlock_scan"):
+                        if not run_controller_click_guarded(
+                            context, *probe_point, tap_node="ProfileCityUnlockStationTap",
+                        ):
+                            attempt["reason"] = "station_click_failed"
+                            attempt["clicked_points"] = clicked_points
+                            attempts.append(attempt)
+                            result["reason"] = "station_click_failed"
+                            return result
+                    else:
+                        context.tasker.controller.post_click(probe_point[0], probe_point[1]).wait()
                     clicked_points.append([probe_point[0], probe_point[1]])
                     time.sleep(panel_settle_delay)
                     verify_image = controller_screencap_image(context)
                     verified = destination_panel_title_hit(context, verify_image, destination_city)
+                    cancelled = False
+                    if city_scan and not verified and verify_image is not None:
+                        # A late first tap can be followed by a second tap
+                        # outside the newly opened panel, dismissing it again.
+                        cancelled = not sleep_with_stop(context, 0.3)
+                        if not cancelled:
+                            verify_image = controller_screencap_image(context)
+                            verified = destination_panel_title_hit(context, verify_image, destination_city)
+                    if city_scan and (cancelled or context.tasker.stopping or verify_image is None):
+                        cancelled = cancelled or context.tasker.stopping
+                        result["reason"] = "stopped" if cancelled else "screencap_failed"
+                        attempt.update(reason=result["reason"], clicked_points=clicked_points)
+                        attempts.append(attempt)
+                        return result
                     panel_closed = False
-                    if not verified:
+                    if not verified and not city_scan:
                         panel_closed = close_destination_detail_panel(context, verify_image)
                     probe_results.append(
                         {
@@ -667,9 +971,30 @@ def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> 
                         )
                         return result
 
+                    if city_scan and not _map_zoom_buttons_visible(verify_image):
+                        # A different or partially opened panel must be read
+                        # and dismissed by the city pipeline, never tapped.
+                        break
+
                 attempt["reason"] = "target_visible_not_verified"
                 attempt["clicked_points"] = clicked_points
                 attempt["probe_results"] = probe_results
+                if city_scan:
+                    # The generated pipeline owns the template/label fallback.
+                    # Only read a late title here. The general route helper
+                    # would start a second, independent series of map taps.
+                    latest = controller_screencap_image(context)
+                    verified = destination_panel_title_hit(context, latest, destination_city)
+                    attempts.append(attempt)
+                    result.update(reason=attempt["reason"], clicked_points=clicked_points,
+                                  target_point=list(target_point))
+                    if context.tasker.stopping:
+                        result["reason"] = "stopped"
+                    elif latest is None:
+                        result["reason"] = "screencap_failed"
+                    elif verified:
+                        result.update(ok=True, reason="late_panel_verified")
+                    return result
                 visible_probe = destination_visible_text_probe(
                     context,
                     controller_screencap_image(context),
@@ -692,6 +1017,12 @@ def destination_map_vicinity_probe(context: Context, params: dict[str, Any]) -> 
                 result["target_point"] = list(target_point)
                 result["clicked_points"] = clicked_points
                 return result
+
+            if step > max_steps:
+                attempt["reason"] = "max_steps_reached"
+                attempts.append(attempt)
+                last_target_point = target_point
+                break
 
             if last_target_point is not None:
                 movement = ((target_point[0] - last_target_point[0]) ** 2 + (target_point[1] - last_target_point[1]) ** 2) ** 0.5
@@ -767,6 +1098,9 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                 result["reason"] = "screencap_failed"
                 return result
             popup = close_daily_checkin_popup(context, image)
+            if popup.get("abort"):
+                result["reason"] = popup["reason"]
+                return result
             if popup.get("closed"):
                 attempts.append({"step": step, "reason": "daily_checkin_popup_closed", "popup": popup})
                 image = controller_screencap_image(context)
@@ -787,6 +1121,9 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                     result["reason"] = "screencap_failed_after_close_panel"
                     return result
             visible_probe = destination_visible_text_probe(context, image, destination_city)
+            if visible_probe.get("abort"):
+                result.update(reason=visible_probe["reason"], visible_text_probe=visible_probe)
+                return result
             if visible_probe.get("ok"):
                 result.update(
                     {
@@ -824,6 +1161,10 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                 if last_target_point and navigation_target_near_safe(last_target_point):
                     visible_probe = destination_visible_text_probe(context, image, destination_city)
                     attempt["visible_text_probe"] = visible_probe
+                    if visible_probe.get("abort"):
+                        attempts.append(attempt)
+                        result["reason"] = visible_probe["reason"]
+                        return result
                     if visible_probe.get("ok"):
                         attempts.append(attempt)
                         result.update(
@@ -835,6 +1176,10 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                         )
                         return result
                 attempts.append(attempt)
+                if _recover_sparse_view(context, image, station_candidates, attempts, max_steps):
+                    last_target_point = None
+                    stalled_steps = 0
+                    continue
                 result["reason"] = "locate_map_failed"
                 return result
 
@@ -900,6 +1245,10 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                 elif target_kind and same_kind_candidates:
                     visible_probe = destination_visible_text_probe(context, image, destination_city)
                     attempt["visible_text_probe"] = visible_probe
+                    if visible_probe.get("abort"):
+                        attempts.append(attempt)
+                        result["reason"] = visible_probe["reason"]
+                        return result
                     attempt["near_typed_candidates"] = _near_typed_candidates(
                         station,
                         target_point,
@@ -937,10 +1286,17 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                 probe_results: list[dict[str, Any]] = []
                 attempt["probes"] = probe_results
                 for probe_point in probe_points:
-                    context.tasker.controller.post_click(probe_point[0], probe_point[1]).wait()
+                    if not run_controller_click_guarded(context, *probe_point, tap_node="DestinationMapTap"):
+                        attempts.append(attempt)
+                        result["reason"] = "station_click_failed"
+                        return result
                     time.sleep(0.75)
                     verify_image = controller_screencap_image(context)
                     popup = close_daily_checkin_popup(context, verify_image)
+                    if popup.get("abort"):
+                        attempts.append(attempt)
+                        result["reason"] = popup["reason"]
+                        return result
                     if popup.get("closed"):
                         probe_results.append(
                             {
@@ -952,6 +1308,10 @@ def destination_map_coordinate_probe(context: Context, params: dict[str, Any]) -
                             }
                         )
                         verify_image = controller_screencap_image(context)
+                    if verify_image is None:
+                        attempts.append(attempt)
+                        result["reason"] = "screencap_failed"
+                        return result
                     verified = destination_panel_title_hit(context, verify_image, destination_city)
                     panel_closed = False
                     if not verified:

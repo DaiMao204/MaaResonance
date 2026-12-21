@@ -1,0 +1,817 @@
+--- a/source/MaaFramework/Vision/OCRer.cpp
++++ b/source/MaaFramework/Vision/OCRer.cpp
+@@ -110,11 +110,22 @@
+     return result;
+ }
+ 
++// The recognizer normalizes to a fixed height. A one-row intersection can
++// otherwise expand an entire batch to thousands of columns. A detector ROI
++// may legitimately span several words, so only bound aspect for raw lines.
++static bool usable_line(int width, int height)
++{
++    return height >= 6 && width >= 4 && width <= 32LL * height;
++}
++
+ OCRer::ResultsVec OCRer::predict() const
+ {
+     ResultsVec results;
+ 
+     auto image_roi = image_with_roi();
++    if (image_roi.rows < 6 || image_roi.cols < 4 || (param_.only_rec && !usable_line(image_roi.cols, image_roi.rows))) {
++        return { };
++    }
+     if (color_filter_) {
+         image_roi = apply_color_filter(image_roi);
+     }
+@@ -152,16 +163,33 @@
+         if (contains(roi_, c.box)) {
+             results.emplace_back(c);
+         }
+-        else if (cv::Rect ints = roi_ & c.box; ints.area() > 0) {
++        else if (cv::Rect ints = roi_ & c.box; usable_line(ints.width, ints.height)) {
+             intersections.emplace_back(ints);
+         }
+     }
+ 
+-    // ROI 和 缓存结果相交的部分，拿相交的部分重新做一下识别
+-    if (!intersections.empty()) {
+-        ResultsVec res = predict_batch_rec(intersections);
++    // BatchPredict pads to the widest normalized line. Bound the padded
++    // pixels even for many individually valid clips. Keep recognition order.
++    std::vector<cv::Rect> batch;
++    size_t widest = 0;
++    auto flush = [&] {
++        if (batch.empty()) {
++            return;
++        }
++        ResultsVec res = predict_batch_rec(batch);
+         results.insert(results.end(), std::make_move_iterator(res.begin()), std::make_move_iterator(res.end()));
+-    }
++        batch.clear();
++        widest = 0;
++    };
++    for (const auto& rect : intersections) {
++        size_t aspect = (static_cast<size_t>(rect.width) + rect.height - 1) / rect.height;
++        if ((batch.size() + 1) * std::max(widest, aspect) > 32) {
++            flush();
++        }
++        widest = std::max(widest, aspect);
++        batch.emplace_back(rect);
++    }
++    flush();
+ 
+     return results;
+ }
+--- a/source/MaaFramework/Base/AsyncRunner.hpp
++++ b/source/MaaFramework/Base/AsyncRunner.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <condition_variable>
++#include <deque>
+ #include <functional>
+ #include <list>
+ #include <mutex>
+@@ -43,7 +44,7 @@
+     std::optional<Item> get(Id id) const;
+     std::optional<Item> get_running() const;
+ 
+-    void clear();
++    std::list<std::pair<Id, Item>> clear();
+     bool running() const;
+     bool pending() const;
+ 
+@@ -62,6 +63,7 @@
+ 
+     mutable std::shared_mutex status_mutex_;
+     std::map<Id, Status> status_map_;
++    std::deque<Id> finished_;
+ 
+     Id compl_id_ = 0;
+     mutable std::mutex compl_mutex_;
+@@ -154,6 +156,13 @@
+ 
+         status_lock.lock();
+         status_map_[id] = ret ? Status::succeeded : Status::failed;
++        // The queue may contain more jobs than this window. Count completions
++        // only, including controller capture jobs which have no TaskDetail.
++        finished_.push_back(id);
++        if (finished_.size() > 8192) {
++            status_map_.erase(finished_.front());
++            finished_.pop_front();
++        }
+         status_lock.unlock();
+ 
+         std::unique_lock compl_lock(compl_mutex_);
+@@ -266,13 +275,12 @@
+ }
+ 
+ template <typename Item>
+-inline void AsyncRunner<Item>::clear()
+-{
+-    // LogFunc;
+-
++inline std::list<std::pair<typename AsyncRunner<Item>::Id, Item>> AsyncRunner<Item>::clear()
++{
++    std::list<std::pair<Id, Item>> cancelled;
+     {
+         std::unique_lock queue_lock(queue_mutex_);
+-        queue_ = { };
++        cancelled.swap(queue_);
+         queue_cond_.notify_all();
+     }
+ 
+@@ -285,7 +293,9 @@
+     {
+         std::unique_lock status_lock(status_mutex_);
+         status_map_.clear();
+-    }
++        finished_.clear();
++    }
++    return cancelled;
+ }
+ 
+ template <typename Item>
+--- a/source/MaaFramework/Tasker/RuntimeCache.h
++++ b/source/MaaFramework/Tasker/RuntimeCache.h
+@@ -6,6 +6,7 @@
+ #include <shared_mutex>
+ #include <string>
+ #include <unordered_map>
++#include <unordered_set>
+ 
+ #include "Common/TaskResultTypes.h"
+ #include "MaaUtils/NoWarningCVMat.hpp"
+@@ -18,7 +19,11 @@
+ {
+ public:
+     std::optional<MaaNodeId> get_latest_node(const std::string& name) const;
+-    void set_latest_node(const std::string& name, MaaNodeId id);
++    void finish_root(MaaTaskId id);
++    void finish_child(MaaTaskId id, MaaTaskId root, bool probe);
++    void cancel_pending(MaaTaskId id);
++    void protect_reco(MaaTaskId task, MaaRecoId id);
++    void protect_action(MaaTaskId task, MaaActId id);
+ 
+     std::optional<MAA_TASK_NS::RecoResult> get_reco_result(MaaRecoId uid) const;
+     void set_reco_detail(MaaRecoId uid, MAA_TASK_NS::RecoResult);
+@@ -30,7 +35,7 @@
+     void set_wf_detail(MaaWfId uid, MAA_TASK_NS::WaitFreezesDetail detail);
+ 
+     std::optional<MAA_TASK_NS::NodeDetail> get_node_detail(MaaNodeId uid) const;
+-    void set_node_detail(MaaNodeId uid, MAA_TASK_NS::NodeDetail detail);
++    void publish_node(MAA_TASK_NS::NodeDetail detail, MaaTaskId root, MaaTaskId task = MaaInvalidId, const std::string& entry = {});
+ 
+     std::optional<MAA_TASK_NS::TaskDetail> get_task_detail(MaaTaskId uid) const;
+     void set_task_detail(MaaTaskId uid, MAA_TASK_NS::TaskDetail detail);
+@@ -46,25 +51,34 @@
+ 
+     void evict_reco_image_cache_if_needed(size_t limit);
+ 
++    // One lock keeps publication and reclamation atomic across all indices.
++    mutable std::shared_mutex mutex_;
++    void collect();
++    void tick();
++    void unprotect(MaaTaskId id);
++    size_t writes_ = 0;
++    std::deque<MaaTaskId> completed_;
++    std::deque<std::pair<MaaTaskId, MaaTaskId>> probes_, children_;
++    std::deque<MaaRecoId> recent_recos_;
++    std::deque<MaaActId> recent_actions_;
++    std::deque<MaaWfId> recent_waits_;
++    std::unordered_map<MaaTaskId, MaaRecoId> active_recos_;
++    std::unordered_map<MaaTaskId, MaaActId> active_actions_;
++    std::unordered_set<MaaRecoId> waiting_;
++    std::unordered_map<MaaNodeId, MaaTaskId> latest_roots_;
+     std::map<std::string, MaaNodeId> latest_nodes_;
+-    mutable std::shared_mutex latest_nodes_mutex_;
+ 
+     std::map<MaaRecoId, MAA_TASK_NS::RecoResult> reco_details_;
+     std::unordered_map<MaaRecoId, RecoImageCache> reco_image_cache_;
+     std::deque<MaaRecoId> reco_image_order_;
+-    mutable std::shared_mutex reco_details_mutex_;
+ 
+     std::map<MaaActId, MAA_TASK_NS::ActionResult> action_details_;
+-    mutable std::shared_mutex action_details_mutex_;
+ 
+     std::map<MaaWfId, MAA_TASK_NS::WaitFreezesDetail> wf_details_;
+-    mutable std::shared_mutex wf_details_mutex_;
+ 
+     std::map<MaaNodeId, MAA_TASK_NS::NodeDetail> node_details_;
+-    mutable std::shared_mutex node_details_mutex_;
+ 
+     std::map<MaaTaskId, MAA_TASK_NS::TaskDetail> task_details_;
+-    mutable std::shared_mutex task_details_mutex_;
+ };
+ 
+ MAA_NS_END
+--- a/source/MaaFramework/Tasker/RuntimeCache.cpp
++++ b/source/MaaFramework/Tasker/RuntimeCache.cpp
+@@ -7,6 +7,48 @@
+ 
+ MAA_NS_BEGIN
+ 
++namespace
++{
++using RecoResult = MAA_TASK_NS::RecoResult;
++
++bool is_composite(const RecoResult& result)
++{
++    return result.detail.is_array() && (result.algorithm == "And" || result.algorithm == "Or");
++}
++
++// Bindings resolve children by ID, even for misses or overwritten names.
++void retain_children(
++    std::map<MaaRecoId, RecoResult>& records,
++    std::vector<const RecoResult*>& pending,
++    std::unordered_set<MaaRecoId>& live)
++{
++    while (!pending.empty()) {
++        const auto& parent = *pending.back();
++        pending.pop_back();
++        for (const auto& child : parent.detail.as_array()) {
++            const auto id = child.get("reco_id", MaaInvalidId);
++            if (id == MaaInvalidId || !live.insert(id).second) {
++                continue;
++            }
++            auto [it, inserted] = records.try_emplace(id);
++            auto& result = it->second;
++            if (inserted) {
++                // A collection between siblings can precede parent publication.
++                // Restore the original embedded metadata, never the image buffers.
++                result.reco_id = id;
++                result.name = child.at("name").as_string();
++                result.algorithm = child.at("algorithm").as_string();
++                result.box = child.find<cv::Rect>("box");
++                result.detail = child.at("detail");
++            }
++            if (is_composite(result)) {
++                pending.push_back(&result);
++            }
++        }
++    }
++}
++} // namespace
++
+ std::optional<MaaNodeId> RuntimeCache::get_latest_node(const std::string& name) const
+ {
+     if (name.empty()) {
+@@ -14,7 +56,7 @@
+         return std::nullopt;
+     }
+ 
+-    std::shared_lock lock(latest_nodes_mutex_);
++    std::shared_lock lock(mutex_);
+ 
+     auto it = latest_nodes_.find(name);
+     if (it == latest_nodes_.end()) {
+@@ -23,18 +65,6 @@
+     return it->second;
+ }
+ 
+-void RuntimeCache::set_latest_node(const std::string& name, MaaNodeId id)
+-{
+-    if (name.empty() || id == MaaInvalidId) {
+-        LogError << "name is empty or id is invalid" << VAR(name) << VAR(id);
+-        return;
+-    }
+-
+-    std::unique_lock lock(latest_nodes_mutex_);
+-
+-    latest_nodes_.insert_or_assign(name, id);
+-}
+-
+ std::optional<MAA_TASK_NS::RecoResult> RuntimeCache::get_reco_result(MaaRecoId uid) const
+ {
+     if (uid == MaaInvalidId) {
+@@ -42,7 +72,7 @@
+         return std::nullopt;
+     }
+ 
+-    std::shared_lock lock(reco_details_mutex_);
++    std::shared_lock lock(mutex_);
+ 
+     auto it = reco_details_.find(uid);
+     if (it == reco_details_.end()) {
+@@ -67,7 +97,7 @@
+         return;
+     }
+ 
+-    std::unique_lock lock(reco_details_mutex_);
++    std::unique_lock lock(mutex_);
+ 
+     size_t limit = MAA_GLOBAL_NS::OptionMgr::get_instance().reco_image_cache_limit();
+ 
+@@ -82,7 +112,20 @@
+     detail.raw.clear();
+     detail.draws.clear();
+ 
++    if (detail.algorithm == "WaitFreezes") {
++        waiting_.insert(uid);
++    }
++    if (is_composite(detail)) {
++        std::vector<const RecoResult*> pending { &detail };
++        std::unordered_set<MaaRecoId> seen;
++        retain_children(reco_details_, pending, seen);
++    }
++    recent_recos_.push_back(uid);
++    if (recent_recos_.size() > 512) {
++        recent_recos_.pop_front();
++    }
+     reco_details_.insert_or_assign(uid, std::move(detail));
++    tick();
+ }
+ 
+ void RuntimeCache::evict_reco_image_cache_if_needed(size_t limit)
+@@ -101,7 +144,7 @@
+         return std::nullopt;
+     }
+ 
+-    std::shared_lock lock(action_details_mutex_);
++    std::shared_lock lock(mutex_);
+ 
+     auto it = action_details_.find(uid);
+     if (it == action_details_.end()) {
+@@ -117,9 +160,14 @@
+         return;
+     }
+ 
+-    std::unique_lock lock(action_details_mutex_);
+-
++    std::unique_lock lock(mutex_);
++
++    recent_actions_.push_back(uid);
++    if (recent_actions_.size() > 512) {
++        recent_actions_.pop_front();
++    }
+     action_details_.insert_or_assign(uid, std::move(detail));
++    tick();
+ }
+ 
+ std::optional<MAA_TASK_NS::WaitFreezesDetail> RuntimeCache::get_wf_detail(MaaWfId uid) const
+@@ -129,7 +177,7 @@
+         return std::nullopt;
+     }
+ 
+-    std::shared_lock lock(wf_details_mutex_);
++    std::shared_lock lock(mutex_);
+ 
+     auto it = wf_details_.find(uid);
+     if (it == wf_details_.end()) {
+@@ -145,8 +193,16 @@
+         return;
+     }
+ 
+-    std::unique_lock lock(wf_details_mutex_);
+-
++    std::unique_lock lock(mutex_);
++
++    for (auto id : detail.reco_ids) {
++        waiting_.erase(id);
++    }
++    recent_waits_.push_back(uid);
++    if (recent_waits_.size() > 128) {
++        wf_details_.erase(recent_waits_.front());
++        recent_waits_.pop_front();
++    }
+     wf_details_.insert_or_assign(uid, std::move(detail));
+ }
+ 
+@@ -157,7 +213,7 @@
+         return std::nullopt;
+     }
+ 
+-    std::shared_lock lock(node_details_mutex_);
++    std::shared_lock lock(mutex_);
+ 
+     auto it = node_details_.find(uid);
+     if (it == node_details_.end()) {
+@@ -166,76 +222,218 @@
+     return it->second;
+ }
+ 
+-void RuntimeCache::set_node_detail(MaaNodeId uid, MAA_TASK_NS::NodeDetail detail)
++void RuntimeCache::publish_node(MAA_TASK_NS::NodeDetail detail, MaaTaskId root, MaaTaskId task, const std::string& entry)
++{
++    std::unique_lock lock(mutex_);
++    auto id = detail.node_id;
++    if (task != MaaInvalidId) {
++        auto& parent = task_details_[task];
++        if (parent.task_id == MaaInvalidId) {
++            parent.task_id = task;
++            parent.entry = entry;
++            parent.status = MaaStatus_Running;
++        }
++        parent.node_ids.push_back(id);
++        unprotect(task);
++    }
++    if (!detail.name.empty()) {
++        auto& latest = latest_nodes_[detail.name];
++        latest_roots_.erase(latest);
++        latest = id;
++        latest_roots_[id] = root;
++    }
++    node_details_.insert_or_assign(id, std::move(detail));
++}
++
++std::optional<MAA_TASK_NS::TaskDetail> RuntimeCache::get_task_detail(MaaTaskId uid) const
++{
++    if (uid == MaaInvalidId) {
++        LogWarn << "uid is invalid";
++        return std::nullopt;
++    }
++
++    std::shared_lock lock(mutex_);
++
++    auto it = task_details_.find(uid);
++    if (it == task_details_.end()) {
++        return std::nullopt;
++    }
++    return it->second;
++}
++
++void RuntimeCache::set_task_detail(MaaTaskId uid, MAA_TASK_NS::TaskDetail detail)
+ {
+     if (uid == MaaInvalidId) {
+         LogError << "uid is invalid";
+         return;
+     }
+ 
+-    std::unique_lock lock(node_details_mutex_);
+-
+-    node_details_.insert_or_assign(uid, std::move(detail));
+-}
+-
+-std::optional<MAA_TASK_NS::TaskDetail> RuntimeCache::get_task_detail(MaaTaskId uid) const
+-{
+-    if (uid == MaaInvalidId) {
+-        LogWarn << "uid is invalid";
+-        return std::nullopt;
+-    }
+-
+-    std::shared_lock lock(task_details_mutex_);
+-
+-    auto it = task_details_.find(uid);
+-    if (it == task_details_.end()) {
+-        return std::nullopt;
+-    }
+-    return it->second;
+-}
+-
+-void RuntimeCache::set_task_detail(MaaTaskId uid, MAA_TASK_NS::TaskDetail detail)
+-{
+-    if (uid == MaaInvalidId) {
+-        LogError << "uid is invalid";
++    std::unique_lock lock(mutex_);
++
++    task_details_.insert_or_assign(uid, std::move(detail));
++}
++
++// Project-specific ABI marker checked by the Windows packager.
++extern "C" __declspec(dllexport) unsigned MaaResonanceMemoryV1()
++{
++    return 1;
++}
++
++void RuntimeCache::protect_reco(MaaTaskId task, MaaRecoId id)
++{
++    std::unique_lock lock(mutex_);
++    active_recos_[task] = id;
++}
++
++void RuntimeCache::protect_action(MaaTaskId task, MaaActId id)
++{
++    std::unique_lock lock(mutex_);
++    active_actions_[task] = id;
++}
++
++void RuntimeCache::unprotect(MaaTaskId id)
++{
++    active_recos_.erase(id);
++    active_actions_.erase(id);
++}
++
++void RuntimeCache::cancel_pending(MaaTaskId id)
++{
++    std::unique_lock lock(mutex_);
++    auto it = task_details_.find(id);
++    if (it != task_details_.end() && it->second.status == MaaStatus_Pending) {
++        task_details_.erase(it);
++    }
++}
++
++void RuntimeCache::finish_child(MaaTaskId id, MaaTaskId root, bool probe)
++{
++    std::unique_lock lock(mutex_);
++    unprotect(id);
++    auto& queue = probe ? probes_ : children_;
++    queue.emplace_back(id, root);
++    if (queue.size() > (probe ? 1024 : 512)) {
++        task_details_.erase(queue.front().first);
++        queue.pop_front();
++    }
++}
++
++void RuntimeCache::finish_root(MaaTaskId id)
++{
++    std::unique_lock lock(mutex_);
++    unprotect(id);
++    completed_.push_back(id);
++    if (completed_.size() <= 128) {
+         return;
+     }
+ 
+-    std::unique_lock lock(task_details_mutex_);
+-
+-    task_details_.insert_or_assign(uid, std::move(detail));
++    auto oldest = completed_.front();
++    completed_.pop_front();
++    task_details_.erase(oldest);
++    auto retire = [&](const auto& item) {
++        if (item.second != oldest) {
++            return false;
++        }
++        task_details_.erase(item.first);
++        return true;
++    };
++    std::erase_if(children_, retire);
++    std::erase_if(probes_, retire);
++    collect();
++}
++
++void RuntimeCache::tick()
++{
++    if (++writes_ >= 256) {
++        collect();
++    }
++}
++
++void RuntimeCache::collect()
++{
++    writes_ = 0;
++    std::unordered_set<MaaNodeId> nodes;
++    std::unordered_set<MaaRecoId> recos(recent_recos_.begin(), recent_recos_.end());
++    std::unordered_set<MaaActId> actions(recent_actions_.begin(), recent_actions_.end());
++    for (const auto& [id, task] : task_details_) {
++        nodes.insert(task.node_ids.begin(), task.node_ids.end());
++    }
++
++    // Named results can still supply another node's ROI long after a nested
++    // probe returned. Generated one-shot UUID names are not reusable targets.
++    std::erase_if(latest_nodes_, [&](const auto& item) {
++        const auto& [name, id] = item;
++        if (nodes.contains(id)) {
++            return false;
++        }
++        auto owner = latest_roots_.find(id);
++        if (owner != latest_roots_.end() && task_details_.contains(owner->second)
++            && !name.starts_with("recognition/") && !name.starts_with("action/")) {
++            nodes.insert(id);
++            return false;
++        }
++        latest_roots_.erase(id);
++        return true;
++    });
++    std::erase_if(node_details_, [&](const auto& item) {
++        const auto& [id, node] = item;
++        if (nodes.contains(id)) {
++            return false;
++        }
++        // An expired task must not leave even recent node receipts reachable.
++        recos.erase(node.reco_id);
++        actions.erase(node.action_id);
++        return true;
++    });
++    for (const auto& [id, node] : node_details_) {
++        recos.insert(node.reco_id);
++        actions.insert(node.action_id);
++    }
++    for (const auto& [id, wait] : wf_details_) {
++        recos.insert(wait.reco_ids.begin(), wait.reco_ids.end());
++    }
++    for (auto [task, reco] : active_recos_) {
++        recos.insert(reco);
++    }
++    for (auto [task, action] : active_actions_) {
++        actions.insert(action);
++    }
++
++    std::vector<const RecoResult*> pending;
++    for (const auto& [id, result] : reco_details_) {
++        if (is_composite(result) && recos.contains(id)) {
++            pending.push_back(&result);
++        }
++    }
++    retain_children(reco_details_, pending, recos);
++
++    std::erase_if(reco_details_, [&](const auto& item) { return !recos.contains(item.first) && !waiting_.contains(item.first); });
++    std::erase_if(action_details_, [&](const auto& item) { return !actions.contains(item.first); });
+ }
+ 
+ void RuntimeCache::clear()
+ {
+     LogInfo;
+-
+-    {
+-        std::unique_lock lock(latest_nodes_mutex_);
+-        latest_nodes_.clear();
+-    }
+-    {
+-        std::unique_lock lock(reco_details_mutex_);
+-        reco_details_.clear();
+-        reco_image_cache_.clear();
+-        reco_image_order_.clear();
+-    }
+-    {
+-        std::unique_lock lock(action_details_mutex_);
+-        action_details_.clear();
+-    }
+-    {
+-        std::unique_lock lock(wf_details_mutex_);
+-        wf_details_.clear();
+-    }
+-    {
+-        std::unique_lock lock(node_details_mutex_);
+-        node_details_.clear();
+-    }
+-    {
+-        std::unique_lock lock(task_details_mutex_);
+-        task_details_.clear();
+-    }
++    std::unique_lock lock(mutex_);
++    writes_ = 0;
++    completed_.clear();
++    probes_.clear();
++    children_.clear();
++    recent_recos_.clear();
++    recent_actions_.clear();
++    recent_waits_.clear();
++    waiting_.clear();
++    active_recos_.clear();
++    active_actions_.clear();
++    latest_roots_.clear();
++    latest_nodes_.clear();
++    reco_details_.clear();
++    reco_image_cache_.clear();
++    reco_image_order_.clear();
++    action_details_.clear();
++    wf_details_.clear();
++    node_details_.clear();
++    task_details_.clear();
+ }
+ 
+ MAA_NS_END
+--- a/source/MaaFramework/Task/TaskBase.cpp
++++ b/source/MaaFramework/Task/TaskBase.cpp
+@@ -86,6 +86,7 @@
+         result.box = result.box ? std::nullopt : std::make_optional<cv::Rect>();
+     }
+ 
++    tasker_->runtime_cache().protect_reco(task_id_, result.reco_id);
+     cb_detail["reco_details"] = result;
+     notify(result.box ? MaaMsg_Node_Recognition_Succeeded : MaaMsg_Node_Recognition_Failed, cb_detail);
+ 
+@@ -141,6 +142,7 @@
+         }
+     }
+ 
++    tasker_->runtime_cache().protect_action(task_id_, result.action_id);
+     cb_detail["action_details"] = result;
+     notify(result.success ? MaaMsg_Node_Action_Succeeded : MaaMsg_Node_Action_Failed, cb_detail);
+ 
+@@ -174,29 +176,8 @@
+         return;
+     }
+ 
+-    auto& cache = tasker_->runtime_cache();
+-    cache.set_node_detail(node_id, detail);
+-    if (!detail.name.empty()) {
+-        cache.set_latest_node(detail.name, node_id);
+-    }
+-
+-    // value_or 的默认值用于 run 到一半调用方手动 clear cache 了的情况
+-    TaskDetail task_detail =
+-        cache.get_task_detail(task_id_).value_or(TaskDetail { .task_id = task_id_, .entry = entry_, .status = MaaStatus_Running });
+-    task_detail.node_ids.emplace_back(node_id);
+-
+-    set_task_detail(task_detail);
+-}
+-
+-void TaskBase::set_task_detail(TaskDetail detail)
+-{
+-    if (!tasker_) {
+-        LogError << "tasker is null";
+-        return;
+-    }
+-
+-    auto& cache = tasker_->runtime_cache();
+-    cache.set_task_detail(task_id_, detail);
++    detail.node_id = node_id;
++    tasker_->runtime_cache().publish_node(std::move(detail), context_->task_id(), task_id_, entry_);
+ }
+ 
+ void TaskBase::wait_freezes(
+--- a/source/MaaFramework/Task/TaskBase.h
++++ b/source/MaaFramework/Task/TaskBase.h
+@@ -48,7 +48,6 @@
+     ActionResult run_action(const RecoResult& reco, const PipelineData& data);
+     cv::Mat screencap();
+     void set_node_detail(MaaNodeId node_id, NodeDetail detail);
+-    void set_task_detail(TaskDetail detail);
+ 
+     void wait_freezes(
+         const MAA_RES_NS::WaitFreezesParam& param,
+--- a/source/MaaFramework/Task/Component/Recognizer.cpp
++++ b/source/MaaFramework/Task/Component/Recognizer.cpp
+@@ -622,8 +622,8 @@
+ 
+     auto& cache = tasker_->runtime_cache();
+     auto sub_node_id = TaskBase::generate_node_id();
+-    cache.set_node_detail(sub_node_id, NodeDetail { .node_id = sub_node_id, .name = res.name, .reco_id = res.reco_id, .completed = true });
+-    cache.set_latest_node(res.name, sub_node_id);
++    cache.publish_node(
++        NodeDetail { .node_id = sub_node_id, .name = res.name, .reco_id = res.reco_id, .completed = true }, context_.task_id());
+ }
+ 
+ bool Recognizer::debug_mode() const
+--- a/source/MaaFramework/Task/Context.cpp
++++ b/source/MaaFramework/Task/Context.cpp
+@@ -91,6 +91,7 @@
+         runtime_cache.set_task_detail(subtask.task_id(), std::move(task_detail));
+     }
+ 
++    runtime_cache.finish_child(subtask.task_id(), task_id_, false);
+     return subtask.task_id();
+ }
+ 
+@@ -104,7 +105,9 @@
+         LogError << "failed to override_pipeline" << VAR(entry) << VAR(pipeline_override);
+         return MaaInvalidId;
+     }
+-    return subtask.run_impl();
++    auto result = subtask.run_impl();
++    tasker_->runtime_cache().finish_child(subtask.task_id(), task_id_, true);
++    return result;
+ }
+ 
+ MaaActId
+@@ -118,7 +121,9 @@
+         LogError << "failed to override_pipeline" << VAR(entry) << VAR(pipeline_override);
+         return MaaInvalidId;
+     }
+-    return subtask.run_impl();
++    auto result = subtask.run_impl();
++    tasker_->runtime_cache().finish_child(subtask.task_id(), task_id_, true);
++    return result;
+ }
+ 
+ MaaRecoId Context::run_recognition_direct(const std::string& reco_type, const json::value& reco_param, const cv::Mat& image)
+--- a/source/MaaFramework/Tasker/Tasker.cpp
++++ b/source/MaaFramework/Tasker/Tasker.cpp
+@@ -166,7 +166,11 @@
+ 
+     if (task_runner_) {
+         if (task_runner_->running()) {
+-            task_runner_->clear();
++            for (auto& [runner, task] : task_runner_->clear()) {
++                runtime_cache_.cancel_pending(task->task_id());
++                std::unique_lock lock(task_id_mapping_mutex_);
++                task_id_mapping_.erase(task->task_id());
++            }
+         }
+         if (auto running_task = task_runner_->get_running()) {
+             (*running_task)->post_stop();
+@@ -206,6 +210,7 @@
+     {
+         std::unique_lock lock(task_id_mapping_mutex_);
+         task_id_mapping_.clear();
++        finished_ids_.clear();
+     }
+ 
+     runtime_cache().clear();
+@@ -359,6 +364,15 @@
+         task_detail.status = ret ? MaaStatus_Succeeded : MaaStatus_Failed;
+         runtime_cache_.set_task_detail(task_id, std::move(task_detail));
+     }
++    runtime_cache_.finish_root(task_id);
++    {
++        std::unique_lock lock(task_id_mapping_mutex_);
++        finished_ids_.push_back(task_id);
++        if (finished_ids_.size() > 8192) {
++            task_id_mapping_.erase(finished_ids_.front());
++            finished_ids_.pop_front();
++        }
++    }
+     notifier_.notify(this, ret ? MaaMsg_Tasker_Task_Succeeded : MaaMsg_Tasker_Task_Failed, cb_detail);
+ 
+     if (controller_ && !task_runner_->pending()) {
+--- a/source/MaaFramework/Tasker/Tasker.h
++++ b/source/MaaFramework/Tasker/Tasker.h
+@@ -90,6 +90,7 @@
+     EventDispatcher notifier_;
+     EventDispatcher context_notifier_;
+ 
++    std::deque<MaaTaskId> finished_ids_;
+     std::map<MaaTaskId, RunnerId> task_id_mapping_;
+     mutable std::shared_mutex task_id_mapping_mutex_;
+ 

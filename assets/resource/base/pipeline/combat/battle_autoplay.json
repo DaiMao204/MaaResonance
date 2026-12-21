@@ -1,0 +1,625 @@
+{
+    "CombatEquipmentFullStop": {
+        "recognition": "OCR",
+        "expected": ["装备空间不足", "装备栏已满", "装备仓库已满"],
+        "roi": [418, 315, 444, 90],
+        "threshold": 0.8,
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【作战】装备空间不足，已停止。请先腾出装备位置。"
+        }
+    },
+    "AutoBattleSettleExitedToEventOrBounty": {
+        "recognition": "Or",
+        "any_of": ["LaunchGameEventStageView", "LaunchGameBountyView"],
+        "action": "DoNothing",
+        "next": ["AutoBattleDone"]
+    },
+    "AutoBattleEntry": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "next": [
+            "AutoBattleStart"
+        ]
+    },
+    "AutoBattleEnterFromFormation": {
+        "recognition": "OCR",
+        "expected": [
+            "START BATTLE",
+            "开始",
+            "作战",
+            "试练场",
+            "试炼场"
+        ],
+        "roi": [
+            1110,
+            240,
+            170,
+            340
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 350,
+        "next": [
+            "CombatEquipmentFullStop", "AutoBattleWaitCombatReadyAfterCapacity"
+        ]
+    },
+    "AutoBattleWaitCombatReadyAfterCapacity": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 650,
+        "next": ["CombatEquipmentFullStop", "AutoBattleWaitCombatReady"]
+    },
+    "AutoBattleWaitCombatReady": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "timeout": 15000,
+        "next": [
+            "AutoBattleClarityRecovery",
+            "AutoBattleClarityDisabledStop",
+            "AutoBattleStart",
+            "AutoBattleClickTrainingStart",
+            "AutoBattlePreStorySkip"
+        ]
+    },
+    "AutoBattleClarityRecovery": {
+        "enabled": false,
+        "recognition": "OCR",
+        "expected": ["澄明度不足", "是否补充澄明度", "请选择恢复方式"],
+        "roi": [255, 295, 740, 133],
+        "threshold": 0.75,
+        "action": "Custom",
+        "custom_action": "clarity_recovery_action",
+        "custom_action_param": {
+            "lollipop_use_limit": 0,
+            "roll_use_limit": 0,
+            "candy_use_limit": 0,
+            "huashi_use_limit": 0
+        },
+        "post_delay": 700,
+        "next": ["AutoBattleWaitAfterClarity"],
+        "on_error": ["AutoBattleClarityExhaustedStop", "AutoBattleClarityStopWithAlert"]
+    },
+    "AutoBattleClarityDisabledStop": {
+        "recognition": "OCR",
+        "expected": ["澄明度不足", "是否补充澄明度", "请选择恢复方式"],
+        "roi": [255, 295, 740, 133],
+        "threshold": 0.75,
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动作战】澄明度不足，未开启自动补充。请手动补充或设置体力药使用次数。"
+        }
+    },
+    "AutoBattleClarityExhaustedStop": {
+        "recognition": "Custom",
+        "custom_recognition": "clarity_recovery_exhausted",
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动作战】澄明度不足，当前没有可用的恢复额度或库存。"
+        }
+    },
+    "AutoBattleClarityStopWithAlert": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动作战】未能核实澄明度恢复，请核对道具库存和当前澄明度。"
+        }
+    },
+    "AutoBattleWaitAfterClarity": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "timeout": 15000,
+        "next": ["AutoBattleClarityRetryFailed", "AutoBattleStart", "AutoBattleRetryFormation", "AutoBattleAfterClarityStorySkip"],
+        "on_error": ["AutoBattleResumeFailed"]
+    },
+    "AutoBattleRetryFormation": {
+        "recognition": "And",
+        "all_of": ["AutoBattleRecoveryFormationTitle", "AutoBattleRecoveryStartButton"],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {
+            "target": [1190, 371, 1, 1]
+        },
+        "post_delay": 350,
+        "next": ["CombatEquipmentFullStop", "AutoBattleWaitRetriedCombatAfterCapacity"],
+        "on_error": ["AutoBattleResumeFailed"]
+    },
+    "AutoBattleWaitRetriedCombatAfterCapacity": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "pre_delay": 0,
+        "post_delay": 650,
+        "next": ["CombatEquipmentFullStop", "AutoBattleWaitRetriedCombat"]
+    },
+    "AutoBattleRecoveryFormationTitle": {
+        "recognition": "OCR",
+        "expected": ["快速编队", "清空编队"],
+        "roi": [936, 0, 340, 117],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattleRecoveryStartButton": {
+        "recognition": "OCR",
+        "expected": ["START *BATTLE", "开始作战"],
+        "roi": [1110, 240, 170, 340],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattleWaitRetriedCombat": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "timeout": 15000,
+        "next": ["AutoBattleClarityRetryFailed", "AutoBattleStart", "AutoBattleAfterClarityStorySkip"],
+        "on_error": ["AutoBattleResumeFailed"]
+    },
+    "AutoBattleAfterClarityStorySkip": {
+        "recognition": "OCR",
+        "expected": ["跳过", "回顾"],
+        "roi": [0, 0, 1280, 90],
+        "threshold": 0.8,
+        "action": "Custom",
+        "custom_action": "story_skip_loop",
+        "custom_action_param": {
+            "choice_index": 0,
+            "max_steps": 120
+        },
+        "post_delay": 700,
+        "timeout": 15000,
+        "next": ["AutoBattleClarityRetryFailed", "AutoBattleStart"],
+        "on_error": ["AutoBattleResumeFailed"]
+    },
+    "AutoBattleClarityRetryFailed": {
+        "recognition": "OCR",
+        "expected": ["澄明度不足", "是否补充澄明度", "请选择恢复方式"],
+        "roi": [255, 295, 740, 133],
+        "threshold": 0.75,
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动作战】再次出现澄明度不足提示，本次不再补充。"
+        }
+    },
+    "AutoBattleResumeFailed": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动作战】补充后未能确认进入战斗，已停止。"
+        }
+    },
+    "AutoBattleClickTrainingStart": {
+        "recognition": "OCR",
+        "expected": [
+            "开始作战"
+        ],
+        "roi": [
+            780,
+            610,
+            420,
+            100
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "post_delay": 350,
+        "next": [
+            "CombatEquipmentFullStop", "AutoBattleWaitCombatReadyAfterCapacity"
+        ]
+    },
+    "AutoBattlePreStorySkip": {
+        "recognition": "OCR",
+        "expected": [
+            "跳过",
+            "回顾",
+            "自动"
+        ],
+        "roi": [
+            0,
+            0,
+            1280,
+            90
+        ],
+        "action": "Custom",
+        "custom_action": "story_skip_loop",
+        "custom_action_param": {
+            "choice_index": 0,
+            "max_steps": 120
+        },
+        "post_delay": 700,
+        "next": [
+            "AutoBattleWaitCombatReady"
+        ]
+    },
+    "AutoBattleStart": {
+        "recognition": "Custom",
+        "custom_recognition": "manual_two_city_business_fight_active",
+        "action": "Custom",
+        "custom_action": "battle_autoplay_loop",
+        "custom_action_param": {
+            "play_mode": "fast_rush",
+            "prefer_native_auto": true,
+            "prefer_leader_skill": true,
+            "cost_preference": "left_to_right",
+            "min_cost_to_play": 2,
+            "discard_when_stuck_at_cost": 10,
+            "card_weights": {},
+            "disabled_cards": [],
+            "max_steps": 240
+        },
+        "post_delay": 500,
+        "next": [
+            "AutoBattleSettlementPoll01"
+        ]
+    },
+    "AutoBattleStartOptPlayMode": {
+        "action": "DoNothing",
+        "attach": {
+            "play_mode": "fast_rush"
+        }
+    },
+    "AutoBattleStartOptPreferNativeAuto": {
+        "action": "DoNothing",
+        "attach": {
+            "prefer_native_auto": true
+        }
+    },
+    "AutoBattleStartOptLeaderSkill": {
+        "action": "DoNothing",
+        "attach": {
+            "prefer_leader_skill": true
+        }
+    },
+    "AutoBattleStartOptMinCost": {
+        "action": "DoNothing",
+        "attach": {
+            "min_cost_to_play": 2
+        }
+    },
+    "AutoBattleSkipSettleDone": {
+        "recognition": "DirectHit",
+        "action": "DoNothing"
+    },
+    "AutoBattleSettlementPoll01": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "timeout": 8000,
+        "next": [
+            "AutoBattleDismissTrainingRecords",
+            "AutoBattleSettleExitedToTraining",
+            "AutoBattleSettleExitedToMainMap",
+            "AutoBattleSettleExitedToCruise",
+            "AutoBattleSettleExitedToFormation",
+            "AutoBattlePostStorySkip",
+            "AutoBattleSettleMissionTap",
+            "AutoBattleSettleNextTapByTemplate",
+            "AutoBattleSettleNextTapByOcr",
+            "AutoBattleSettleBannerWait01"
+        ],
+        "on_error": [
+            "AutoBattleSettlementFailed"
+        ]
+    },
+    "AutoBattleSettlementAfterNext": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "timeout": 8000,
+        "next": [
+            "AutoBattleDismissTrainingRecords",
+            "AutoBattleSettleExitedToTraining",
+            "AutoBattleSettleExitedToMainMap",
+            "AutoBattleSettleExitedToCruise",
+            "AutoBattleSettleExitedToFormation",
+            "AutoBattlePostStorySkip",
+            "AutoBattleSettleMissionTap",
+            "AutoBattleSettleNextTapByTemplate",
+            "AutoBattleSettleNextTapByOcr",
+            "AutoBattleSettleBannerWait01",
+            "AutoBattleSettleExitedToCity",
+            "AutoBattleSettleExitedToDungeon",
+            "AutoBattleSettleExitedToPollution",
+            "AutoBattleSettleExitedToEventOrBounty"
+        ],
+        "on_error": [
+            "AutoBattleSettlementFailed"
+        ]
+    },
+    "AutoBattleSettleExitedToCity": {
+        "recognition": "And",
+        "all_of": [
+            "AutoBattleCityFameIcon",
+            "AutoBattleCityDevelopmentOrFame"
+        ],
+        "action": "DoNothing",
+        "next": [
+            "AutoBattleDone"
+        ]
+    },
+    "AutoBattleCityFameIcon": {
+        "recognition": "TemplateMatch",
+        "template": "fame.png",
+        "threshold": 0.88,
+        "roi": [25, 634, 74, 73],
+        "action": "DoNothing"
+    },
+    "AutoBattleCityDevelopmentOrFame": {
+        "recognition": "OCR",
+        "expected": ["城市发展度", "声望等级"],
+        "roi": [75, 573, 393, 120],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattleSettleExitedToDungeon": {
+        "recognition": "And",
+        "all_of": [
+            "AutoBattleDungeonProgressLabel",
+            "AutoBattleDungeonProgressPercent",
+            "AutoBattleDungeonEnemyLevel",
+            "AutoBattleDungeonStartButton"
+        ],
+        "action": "DoNothing",
+        "next": [
+            "AutoBattleDone"
+        ]
+    },
+    "AutoBattleDungeonProgressLabel": {
+        "recognition": "OCR",
+        "expected": ["副本进度"],
+        "roi": [636, 568, 147, 80],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattleDungeonProgressPercent": {
+        "recognition": "OCR",
+        "expected": ["^([1-9][0-9]?([.][0-9]{1,2})?|100([.]0{1,2})?) *(%|％)$"],
+        "roi": [636, 568, 147, 80],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattleDungeonEnemyLevel": {
+        "recognition": "OCR",
+        "expected": ["敌方等级 *(:|：)? *[0-9]{1,3}"],
+        "roi": [946, 515, 191, 56],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattleDungeonStartButton": {
+        "recognition": "OCR",
+        "expected": ["开始作战"],
+        "roi": [960, 574, 240, 75],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattleSettleExitedToPollution": {
+        "recognition": "And",
+        "all_of": [
+            "AutoBattlePollutionTitle",
+            "AutoBattlePollutionThreat",
+            "AutoBattlePollutionEnemyLevel",
+            "AutoBattlePollutionGo"
+        ],
+        "action": "DoNothing",
+        "next": ["AutoBattleDone"]
+    },
+    "AutoBattlePollutionTitle": {
+        "recognition": "OCR",
+        "expected": ["^形态污染清理计划$"],
+        "roi": [1020, 72, 240, 50],
+        "threshold": 0.85,
+        "action": "DoNothing"
+    },
+    "AutoBattlePollutionThreat": {
+        "recognition": "OCR",
+        "expected": ["^威胁等级$"],
+        "roi": [550, 170, 699, 40],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattlePollutionEnemyLevel": {
+        "recognition": "OCR",
+        "expected": ["敌方等级 *[:：]? *[1-9][0-9]{0,2}$"],
+        "roi": [977, 528, 240, 38],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattlePollutionGo": {
+        "recognition": "OCR",
+        "expected": ["^前往作战$"],
+        "roi": [1028, 567, 141, 55],
+        "threshold": 0.8,
+        "action": "DoNothing"
+    },
+    "AutoBattleDismissTrainingRecords": {
+        "recognition": "OCR",
+        "expected": [
+            "通关记录"
+        ],
+        "roi": [310, 30, 400, 120],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {
+            "settlement_guard": true,
+            "target": [1088, 455, 1, 1]
+        },
+        "post_delay": 700,
+        "max_hit": 2,
+        "next": [
+            "AutoBattleSettlementPoll01"
+        ]
+    },
+    "AutoBattleSettleExitedToTraining": {
+        "recognition": "OCR",
+        "expected": [
+            "试[练炼]场模拟战",
+            "选择试[练炼]场靶机"
+        ],
+        "roi": [10, 210, 540, 360],
+        "action": "DoNothing",
+        "next": [
+            "AutoBattleDone"
+        ]
+    },
+    "AutoBattleSettleExitedToMainMap": {
+        "recognition": "TemplateMatch",
+        "template": "main_map.png",
+        "threshold": 0.88,
+        "action": "DoNothing",
+        "next": [
+            "AutoBattleDone"
+        ]
+    },
+    "AutoBattleSettleExitedToCruise": {
+        "recognition": "Custom",
+        "custom_recognition": "travel_cruise_hud",
+        "action": "DoNothing",
+        "next": [
+            "AutoBattleDone"
+        ]
+    },
+    "AutoBattleSettleExitedToFormation": {
+        "recognition": "OCR",
+        "expected": [
+            "快速编队",
+            "开始作战"
+        ],
+        "roi": [
+            980,
+            10,
+            290,
+            590
+        ],
+        "action": "DoNothing",
+        "next": [
+            "AutoBattleDone"
+        ]
+    },
+    "AutoBattlePostStorySkip": {
+        "max_hit": 3,
+        "recognition": "OCR",
+        "expected": [
+            "跳过",
+            "回顾",
+            "自动"
+        ],
+        "roi": [
+            0,
+            0,
+            1280,
+            90
+        ],
+        "action": "Custom",
+        "custom_action": "story_skip_loop",
+        "custom_action_param": {
+            "choice_index": 0,
+            "max_steps": 120
+        },
+        "post_delay": 700,
+        "next": [
+            "AutoBattleSettlementPoll01"
+        ]
+    },
+    "AutoBattleSettleMissionTap": {
+        "recognition": "OCR",
+        "expected": [
+            "触碰空白区域退出",
+            "任务完成",
+            "MISSION COMPLETED"
+        ],
+        "roi": [
+            160,
+            180,
+            960,
+            520
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {
+            "settlement_guard": true,
+            "target": [
+                640,
+                660,
+                1,
+                1
+            ]
+        },
+        "post_delay": 900,
+        "next": [
+            "AutoBattleSettlementPoll01"
+        ]
+    },
+    "AutoBattleSettleNextTapByTemplate": {
+        "recognition": "TemplateMatch",
+        "template": "fight/end_fight.png",
+        "threshold": 0.90,
+        "roi": [
+            1060,
+            520,
+            220,
+            200
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {
+            "settlement_guard": true
+        },
+        "post_delay": 1200,
+        "next": [
+            "AutoBattleSettlementAfterNext"
+        ]
+    },
+    "AutoBattleSettleNextTapByOcr": {
+        "recognition": "OCR",
+        "expected": [
+            "下一步"
+        ],
+        "roi": [
+            1060,
+            520,
+            220,
+            200
+        ],
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {
+            "settlement_guard": true
+        },
+        "post_delay": 1200,
+        "next": [
+            "AutoBattleSettlementAfterNext"
+        ]
+    },
+    "AutoBattleSettleBannerWait01": {
+        "max_hit": 15,
+        "recognition": "OCR",
+        "expected": [
+            "作战胜利",
+            "SUCCESSFUL",
+            "COMBAT"
+        ],
+        "roi": [
+            120,
+            240,
+            1040,
+            220
+        ],
+        "action": "DoNothing",
+        "post_delay": 700,
+        "next": [
+            "AutoBattleSettlementPoll01"
+        ]
+    },
+    "AutoBattleSettlementFailed": {
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动作战】未能确认战斗结算，已停止。"
+        }
+    },
+    "AutoBattleDone": {
+        "recognition": "DirectHit",
+        "action": "DoNothing"
+    }
+}

@@ -4,7 +4,7 @@
             "name": "LaunchGame",
             "label": "启动游戏",
             "entry": "LaunchGameStart",
-            "description": "在安卓模拟器中打开游戏，并尝试进入主界面。",
+            "description": "在模拟器中打开游戏，或连接已打开的国服 PC 客户端。停在启动画面时会尝试进入大厅，已在行车或战斗时保留当前画面。PC 游戏还没打开时，可选「PC 启动游戏」预设。",
             "group": [
                 "system"
             ],
@@ -12,7 +12,10 @@
                 "official"
             ],
             "controller": [
-                "ADB"
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
             ],
             "pipeline_override": {
                 "StateRecoveryComplete": {
@@ -31,6 +34,16 @@
                     "next": "LaunchGameComplete"
                 }
             }
+        },
+        {
+            "name": "__MXU_PRETASK__PcLaunchGame",
+            "label": "打开 PC 游戏（连接前）",
+            "entry": "LaunchGameStart",
+            "description": "用 Windows 快捷方式打开游戏，等游戏窗口出现后再连接。游戏已经打开时直接连接现有窗口。",
+            "group": ["system"],
+            "resource": ["official"],
+            "controller": ["Win32", "Win32BackgroundWindowPos", "Win32BackgroundCursorPos"],
+            "option": ["PcGameShortcut"]
         }
     ]
 }

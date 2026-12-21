@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import types
 import unittest
 from contextlib import ExitStack
@@ -34,6 +35,22 @@ class RecoveryController:
 
 
 class StateRecoveryNavigationTest(unittest.TestCase):
+    def test_announcement_recovery_taps_outside_both_tabs_like_wakeup(self):
+        from maa_resonance.logic.wake_up import choose_wake_up_action
+
+        path = Path(__file__).resolve().parents[1] / "assets/resource/base/pipeline/business/common/state_recovery.json"
+        node = json.loads(path.read_text("utf8"))["StateRecoveryCloseAnnouncement"]
+        # MuMu 00:16:52. Panel x=110..1174, y=73..624. The old (1110,95)
+        # selected the active 公告 tab, so the same panel was recognized again.
+        entries = [{"text": "资讯"}, {"text": "公告"}, {"text": "12月10日更新公告"}]
+        self.assertTrue(any(re.search(pattern, entries[-1]["text"])
+                            for pattern in node["recognition"]["param"]["expected"]))
+        target = tuple(node["action"]["param"]["target"])
+        self.assertEqual(target, choose_wake_up_action(entries)["point"])
+        self.assertLess(target[0], 110)
+        self.assertTrue(120 < target[1] < 600)
+        self.assertEqual(node["next"], "StateRecoveryObserveAfterStep001")
+
     def setUp(self):
         self.image = types.SimpleNamespace(shape=(720, 1280, 3))
         self.controller = RecoveryController(self.image)
@@ -66,6 +83,30 @@ class StateRecoveryNavigationTest(unittest.TestCase):
         self.assertTrue(result["clicked"])
         self.controller.post_screencap.assert_called_once()
         self.controller.post_click.assert_called_once_with(197, 36)
+
+    def test_exchange_menu_prefers_verified_back_but_buy_sell_tabs_do_not(self):
+        self.home_visible()
+        self.hits["StateRecoveryNavigationBackProbe"] = [16, 14, 134, 45]
+        for y1, y2, score, point in ((307, 391, .99, (83, 36)), (656, 657, .99, (197, 36)),
+                                     (307, 391, .2, (197, 36)), (391, 307, .99, (197, 36))):
+            self.controller.post_click.reset_mock()
+            def recognize(name, image, override=None):
+                if name == "StateRecoveryNavigationExchangeMenu":
+                    self.assertIs(image, self.image)
+                    return types.SimpleNamespace(hit=True, all_results=[
+                        {"text": "我要买", "score": .99, "box": [781, y1, 76, 33]},
+                        {"text": "我要卖", "score": score, "box": [786, y2, 70, 29]},
+                    ])
+                return self.recognize(name, image, override)
+
+            self.context.run_recognition.side_effect = recognize
+            self.assertTrue(self.navigate()["clicked"])
+            self.controller.post_click.assert_called_once_with(*point)
+        del self.hits["StateRecoveryNavigationBackProbe"]
+        y1, y2 = 307, 391
+        self.controller.post_click.reset_mock()
+        self.assertEqual(self.navigate()["reason"], "button_absent")
+        self.controller.post_click.assert_not_called()
 
     def test_already_home_does_not_click_even_when_home_template_also_matches(self):
         for main_probe in (
@@ -214,6 +255,49 @@ class StateRecoveryPipelineTest(unittest.TestCase):
                 self.assertEqual(param["custom_action"], "state_recovery_safe_navigation")
                 self.assertEqual(param["custom_action_param"]["kind"], "home")
                 self.assertTrue("Observe" in node["next"] or node["next"] == "StateRecoveryFailed")
+
+    def test_mumu_launch_waits_on_a_loading_hint_and_corner_percentage_together(self):
+        wait = self.pipeline["StateRecoveryWaitLoading"]
+        self.assertEqual(wait["action"]["type"], "DoNothing")
+        self.assertEqual(wait["recognition"]["type"], "And")
+        self.assertGreater(wait["post_delay"], 0)
+        self.assertLessEqual(wait["max_hit"], 12)
+        conditions = wait["recognition"]["param"]["all_of"]
+        self.assertEqual(len(conditions), 2)
+
+        def matches(name, readings):
+            ocr = self.pipeline[name]["recognition"]["param"]
+            x, y, w, h = ocr["roi"]
+            return any(x <= left and left + width <= x + w and y <= top and top + height <= y + h
+                       and any(re.search(pattern, text) for pattern in ocr["expected"])
+                       for text, (left, top, width, height) in readings)
+
+        def loading(*entries):
+            return all(matches(name, entries) for name in conditions)
+
+        # MuMu 22:55:11.900. Both observations came from the same launch frame.
+        hint = ("由于形态共振干扰，列车暂时具备强烈电磁特性，请勿在车厢内用磁铁玩拔河比赛", [360, 635, 541, 22])
+        percent = ("81%", [1201, 639, 40, 20])
+        self.assertTrue(loading(hint, percent))
+        self.assertTrue(loading(("正在稳定列车的形态场", [510, 636, 206, 24]), ("100％", [1187, 639, 55, 20])))
+        self.assertFalse(loading(percent))
+        self.assertFalse(loading(hint))
+        self.assertFalse(loading(hint, ("81%", [740, 339, 44, 29])))
+        self.assertFalse(loading(hint, ("104%", percent[1])))
+        for label in ("交易所", "额外生产率", "列车耐久度", "载货量", "访问城市"):
+            self.assertFalse(loading((label, hint[1]), percent, ("5.0%", [1150, 534, 52, 28])))
+
+    def test_loading_rechecks_same_observation_without_replacing_travel_or_fight(self):
+        observations = [node["next"] for node in self.pipeline.values()
+                        if "StateRecoveryTapStartScreen" in node.get("next", [])]
+        self.assertTrue(observations)
+        for candidates in observations:
+            position = candidates.index("[JumpBack]StateRecoveryWaitLoading")
+            for ready in ("StateRecoveryTravelInProgress", "StateRecoveryTravelRouteEvent", "StateRecoveryFightActive"):
+                self.assertLess(candidates.index(ready), position)
+            for node in candidates:
+                if node.startswith(("StateRecoveryTapHome", "StateRecoveryTapBack")):
+                    self.assertGreater(candidates.index(node), position)
 
     def test_task_center_tabs_are_recoverable_in_all_navigation_observations(self):
         node = self.pipeline["StateRecoveryCloseTaskCenter"]

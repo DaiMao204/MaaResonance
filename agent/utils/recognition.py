@@ -54,8 +54,8 @@ def _box_center_point(box: Any) -> tuple[int, int]:
     return int(round(x + width / 2)), int(round(y + height / 2))
 
 
-def _recognition_result_items(detail: Any) -> list[Any]:
-    """兼容 Maa dataclass 与 Agent 反向调用中的原始 dict 结果。"""
+def _raw_recognition_items(detail: Any) -> list[Any]:
+    """保留同框不同读数，供需要检查候选冲突的 OCR 使用。"""
     if detail is None:
         return []
 
@@ -79,10 +79,14 @@ def _recognition_result_items(detail: Any) -> list[Any]:
         raw_best = raw.get("best")
         if raw_best:
             items.append(raw_best)
+    return items
 
+
+def _recognition_result_items(detail: Any) -> list[Any]:
+    """兼容 Maa dataclass 与 Agent 反向调用中的原始 dict 结果。"""
     unique: list[Any] = []
     seen: set[tuple[int, int, int, int, int]] = set()
-    for item in items:
+    for item in _raw_recognition_items(detail):
         box = getattr(item, "box", None)
         count = getattr(item, "count", None)
         if isinstance(item, dict):
@@ -136,7 +140,7 @@ def _ocr_texts(argv: Any) -> list[str]:
     return list(dict.fromkeys(texts))
 
 
-def _ocr_entries(argv: Any) -> list[dict[str, Any]]:
+def _ocr_entries(argv: Any, *, include_score: bool = False) -> list[dict[str, Any]]:
     """保留 Maa OCR 的文字和位置，供声望列表这类横向解析使用。"""
     detail = getattr(argv, "reco_detail", None)
     results = []
@@ -148,7 +152,7 @@ def _ocr_entries(argv: Any) -> list[dict[str, Any]]:
             results.append(best)
 
     entries: list[dict[str, Any]] = []
-    seen: set[tuple[str, int, int, int, int]] = set()
+    seen: dict[tuple[str, int, int, int, int], int] = {}
 
     def add_result(result: Any) -> None:
         text = getattr(result, "text", None)
@@ -201,10 +205,22 @@ def _ocr_entries(argv: Any) -> list[dict[str, Any]]:
             "center_x": ix + iw / 2,
             "center_y": iy + ih / 2,
         }
+        if include_score:
+            score = result.get("score") if isinstance(result, dict) else getattr(result, "score", None)
+            item["score"] = score
         key = (item["text"], ix, iy, iw, ih)
         if key not in seen:
-            seen.add(key)
+            seen[key] = len(entries)
             entries.append(item)
+        elif include_score:
+            # A duplicate in filtered_results can carry a better confidence
+            # than the raw candidate. Preserve distinct readings for conflicts.
+            from maa_resonance.logic.numeric_ocr import trusted_entry
+            old = entries[seen[key]]
+            if trusted_entry(item, min_score=0) and (
+                not trusted_entry(old, min_score=0) or float(score) > float(old["score"])
+            ):
+                old["score"] = score
 
     def visit(value: Any) -> None:
         if value is None:

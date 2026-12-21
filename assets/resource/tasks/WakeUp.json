@@ -1,0 +1,114 @@
+{
+    "task": [
+        {
+            "name": "WakeUp",
+            "label": "唤醒游戏并进入大厅",
+            "entry": "WakeUpStart",
+            "description": "处理进入游戏时的资源更新、公告和签到奖励，直到列车大厅稳定显示。需要账号验证、更新超过 200 MB 或读不清大小时会停下。模拟器可自动打开游戏，PC 需先打开客户端。",
+            "group": [
+                "daily"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "WakeUpAutoLaunchAdb",
+                "WakeUpAutoConfirmSmallUpdate",
+                "WakeUpBlindDismissPopups"
+            ]
+        }
+    ],
+    "option": {
+        "WakeUpAutoLaunchAdb": {
+            "type": "switch",
+            "label": "自动打开模拟器内的游戏",
+            "description": "在安卓模拟器上使用 ADB 连接时，如果游戏尚未打开，自动启动《雷索纳斯》。PC 直接使用已打开的游戏窗口。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "WakeUpOptAutoLaunchAdb": {
+                            "attach": {
+                                "auto_launch_adb": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "WakeUpOptAutoLaunchAdb": {
+                            "attach": {
+                                "auto_launch_adb": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "WakeUpAutoConfirmSmallUpdate": {
+            "type": "switch",
+            "label": "自动确认小型资源更新",
+            "description": "仅在读到资源包大小且不超过 200 MB 时自动确认。超过上限或读不清大小时停止，交给你手动确认。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "WakeUpOptConfirmSmallUpdate": {
+                            "attach": {
+                                "auto_confirm_small_update": true,
+                                "max_download_mb": 200.0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "WakeUpOptConfirmSmallUpdate": {
+                            "attach": {
+                                "auto_confirm_small_update": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "WakeUpBlindDismissPopups": {
+            "type": "switch",
+            "label": "尝试关闭未识别的弹窗",
+            "description": "遇到陌生弹窗时，先尝试返回。若画面仍被挡住，会尝试点击左侧或上方空白处。已识别的公告、月卡和签到弹窗照常关闭。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "WakeUpOptBlindDismiss": {
+                            "attach": {
+                                "allow_blind_dismiss": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "WakeUpOptBlindDismiss": {
+                            "attach": {
+                                "allow_blind_dismiss": false
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

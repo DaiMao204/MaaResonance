@@ -1,0 +1,207 @@
+{
+    "task": [
+        {
+            "name": "DailyPrep",
+            "label": "日常收菜",
+            "entry": "DailyPrepStart",
+            "description": "领取邮件、派遣委托和好友名片支援金币，检查限时签到与已购的「无垠补给」周卡，再给营收排行榜点赞。",
+            "group": [
+                "daily"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "DailyPrepMailEnabled",
+                "DailyPrepDispatchEnabled",
+                "DailyPrepFriendSupportEnabled",
+                "DailyPrepEventCheckinEnabled",
+                "DailyPrepEternalSupplyEnabled",
+                "DailyPrepRevenueLikeEnabled"
+            ]
+        }
+    ],
+    "option": {
+        "DailyPrepMailEnabled": {
+            "type": "switch",
+            "label": "领取邮箱附件",
+            "description": "进入邮箱并点击「一键领取」，保留已读邮件。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyPrepMailStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyPrepMailStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyPrepDispatchEnabled": {
+            "type": "switch",
+            "label": "领取派遣委托奖励",
+            "description": "领取已完成的委托。可在下一项选择是否再次委托，进行中的委托会继续计时。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "option": [
+                        "DailyPrepDispatchReassign"
+                    ],
+                    "pipeline_override": {
+                        "DailyPrepDispatchStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyPrepDispatchStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyPrepDispatchReassign": {
+            "type": "switch",
+            "label": "领取后再次委托",
+            "description": "在「委托报告」点击「再次委托」。关闭后仅领取奖励并关闭报告。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyPrepDispatchStep": {
+                            "custom_action_param": {
+                                "reassign": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyPrepDispatchStep": {
+                            "custom_action_param": {
+                                "reassign": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyPrepFriendSupportEnabled": {
+            "type": "switch",
+            "label": "领取好友名片支援金币",
+            "description": "从个人头像进入「好友」的名片页面，领取支援金币。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyPrepFriendSupportStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyPrepFriendSupportStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyPrepEventCheckinEnabled": {
+            "type": "switch",
+            "label": "领取限时签到奖励",
+            "description": "在「活动」的「限时活动」中查找签到活动，领取当前可领的奖励，如「启程签到」和「开启箱庭签到」。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyPrepEventCheckinStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyPrepEventCheckinStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyPrepEternalSupplyEnabled": {
+            "type": "switch",
+            "label": "领取无垠补给周卡奖励",
+            "description": "在「商城」的「无垠补给」中领取已购 7 日周卡的当日补给。未购买或当日已领取时跳过。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyPrepEternalSupplyStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyPrepEternalSupplyStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyPrepRevenueLikeEnabled": {
+            "type": "switch",
+            "label": "营收排行榜点赞",
+            "description": "进入营收排行榜的「全部玩家」页签，补足当天剩余的点赞次数，每天最多 3 次。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyPrepRevenueLikeStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyPrepRevenueLikeStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

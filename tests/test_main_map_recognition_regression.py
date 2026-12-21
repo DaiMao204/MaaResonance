@@ -97,6 +97,74 @@ class MainMapRecognitionRegressionTests(unittest.TestCase):
                 ["AccountProfileRoleResonanceStart", "AccountProfileRoleResonanceStartByOcr"],
             )
 
+    def test_pc_profile_clicks_recheck_the_source_twice_before_one_local_retry(self):
+        assets = ROOT / "assets/resource"
+        pc = json.loads((assets / "pc/pipeline/pc_manual_business.json").read_text("utf8"))
+        base = {}
+        for name in ("prestige", "role_resonance"):
+            path = assets / f"base/pipeline/business/profile/account_profile_{name}.json"
+            base.update(json.loads(path.read_text("utf8")))
+        cases = (
+            ("AccountProfilePrestigeStart", "AccountProfilePrestigePanelReady",
+             "PcProfileRetryDrawer", [155, 675], ["AccountProfilePrestigeStart", "PcProfileLobbyControls"]),
+            ("AccountProfilePrestigeTapMoreInfo", "AccountProfilePrestigeTapEye",
+             "PcProfileRetryMoreInfo", [387, 311], ["PcProfileMoreInfoButton", "PcProfileDrawerControls"]),
+            ("AccountProfileRoleResonanceStart", "AccountProfileRoleResonanceWarehouseReady",
+             "PcProfileRetryWarehouse", [1225, 58], ["AccountProfileRoleResonanceStart", "PcProfileLobbyControls"]),
+        )
+        for start, ready, retry, target, markers in cases:
+            with self.subTest(start=start):
+                # MuMu still uses the original click and destination check.
+                action = base[start]["action"]
+                self.assertEqual(action["type"] if isinstance(action, dict) else action, "Click")
+                self.assertNotIn(ready, pc)
+                if start.endswith("Start"):
+                    self.assertEqual(pc[start + "ByOcr"], pc[start])
+                first = pc[start]
+                self.assertEqual(first["next"][0], ready)
+                check = pc[first["next"][1]]
+                self.assertEqual(check["action"], "DoNothing")
+                self.assertGreaterEqual(check["post_delay"], 800)
+                self.assertEqual(check["next"], [ready, retry])
+                for node in (check, pc[retry]):
+                    self.assertEqual(node["recognition"], "And")
+                    self.assertEqual(node["all_of"], markers)
+                for node in (first, pc[retry]):
+                    self.assertEqual(node["custom_action"], "guarded_click")
+                    self.assertEqual(node["custom_action_param"]["duration"], 160)
+                self.assertEqual(pc[retry]["custom_action_param"]["target"], target)
+                self.assertEqual(pc[retry]["next"], ready)
+                for node in (first, check, pc[retry]):
+                    self.assertEqual(node["on_error"], "PcManualBusinessRecoveryFailed")
+
+    def test_pc88_more_info_unexpanded_frame_requires_both_drawer_regions(self):
+        pc = json.loads((ROOT / "assets/resource/pc/pipeline/pc_manual_business.json").read_text("utf8"))
+
+        def hit(name, text, x, y):
+            node = pc[name]
+            left, top, width, height = node["roi"]
+            patterns = node["expected"]
+            if isinstance(patterns, str):
+                patterns = [patterns]
+            return (left <= x < left + width and top <= y < top + height
+                    and any(re.search(pattern, text) for pattern in patterns))
+
+        def drawer_matches(entries):
+            return all(any(hit(marker, *entry) for entry in entries)
+                       for marker in pc["PcProfileRetryMoreInfo"]["all_of"])
+
+        # PC #88, 20:43:59. The drawer never expanded after the first click.
+        button = ("查看更多信息", 387, 309)
+        controls = ("营运总览", 384, 433)
+        self.assertTrue(drawer_matches([button, controls]))
+        self.assertTrue(drawer_matches([button, ("导航手册", 496, 433)]))
+        self.assertFalse(drawer_matches([button]))
+        self.assertFalse(drawer_matches([controls, ("收起信息", 387, 309)]))
+        self.assertFalse(drawer_matches([controls, ("查看更多信息", 912, 303)]))
+        self.assertFalse(drawer_matches([("整备列车", 965, 699), ("客运管理", 1030, 699)]))
+        self.assertTrue(hit("PcProfileLobbyControls", "客运管理", 1030, 699))
+        self.assertFalse(hit("PcProfileLobbyControls", "客运管理", 380, 448))
+
 
 if __name__ == "__main__":
     unittest.main()

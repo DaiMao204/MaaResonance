@@ -5,11 +5,15 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .planner import MarketData
 from .planner import RoutePlanOptions
+from .planner import TradeMarketUnavailable
 from .planner import WULINYUAN_CITY_NAME
 from .planner import WULINYUAN_TRADE_ENABLED
-from .planner import load_columba_baseline_market_data
+from .planner import load_trade_market_data
 from .planner import load_columba_trade_data
+from .planner import calculate_columba_price_items
+from .planner import make_bargain_profile
 from .planner import normalize_mixed_currency_priority
 from .planner import plan_two_city_routes
 from .planner import summarize_routes
@@ -143,10 +147,10 @@ def _product_buy_lot_by_city(*sources: Any) -> dict[str, dict[str, int]]:
                 good_name = str(good or "").strip()
                 if not good_name:
                     continue
-                try:
-                    lot = int(value)
-                except (TypeError, ValueError):
+                raw = str(value).strip()
+                if not raw.isascii() or not raw.isdigit() or len(raw) > 5:
                     continue
+                lot = int(raw)
                 if lot > 0:
                     city_lots[good_name] = lot
     return {city: goods for city, goods in lots.items() if goods}
@@ -221,16 +225,6 @@ def _product_status_by_city(*sources: Any) -> dict[str, dict[str, str]]:
     return {city: goods for city, goods in status_by_city.items() if goods}
 
 
-def _required_buy_lot_goods_for_city(city: str, status_by_city: dict[str, dict[str, str]]) -> list[str]:
-    known = _known_buy_goods_by_city().get(city, [])
-    status = status_by_city.get(city) or {}
-    return [
-        good
-        for good in known
-        if status.get(good, PRODUCT_STATUS_NEVER_SCANNED) == PRODUCT_STATUS_NORMAL
-    ]
-
-
 def _complete_product_buy_lot_by_city(account: dict[str, Any]) -> dict[str, dict[str, int]]:
     planner = account.get("planner") if isinstance(account.get("planner"), dict) else {}
     trade = account.get("trade") if isinstance(account.get("trade"), dict) else {}
@@ -238,6 +232,8 @@ def _complete_product_buy_lot_by_city(account: dict[str, Any]) -> dict[str, dict
         trade.get("product_buy_lot_by_city"),
         planner.get("product_buy_lot_by_city"),
     )
+    if not lots_by_city:
+        return {}
     tax_rates = _city_tax_rate_by_city(
         trade.get("city_tax_rate_by_city"),
         planner.get("city_tax_rate_by_city"),
@@ -254,8 +250,13 @@ def _complete_product_buy_lot_by_city(account: dict[str, Any]) -> dict[str, dict
         account.get("city_trade_read"),
     )
     complete: dict[str, dict[str, int]] = {}
+    known = _known_buy_goods_by_city()
     for city, lots in lots_by_city.items():
-        required_goods = _required_buy_lot_goods_for_city(city, status_by_city)
+        status = status_by_city.get(city) or {}
+        goods = known.get(city, [])
+        if any(status.get(name, PRODUCT_STATUS_NEVER_SCANNED) == PRODUCT_STATUS_NEVER_SCANNED for name in goods):
+            continue
+        required_goods = [name for name in goods if status.get(name) == PRODUCT_STATUS_NORMAL]
         if not required_goods:
             continue
         if city not in tax_rates:
@@ -263,9 +264,12 @@ def _complete_product_buy_lot_by_city(account: dict[str, Any]) -> dict[str, dict
         if any(good not in lots for good in required_goods):
             continue
         meta = read_meta.get(city) or {}
-        if meta and not bool(meta.get("tax_rate_read", True)):
+        # Only a full scan stamps the actual row count and a verified tax rate.
+        # Missing OCR rows filled from an old save cannot verify a new batch.
+        count = meta.get("product_buy_lot_count")
+        if meta.get("tax_rate_read") is not True or type(count) is not int or count != len(required_goods):
             continue
-        complete[city] = {good: lots[good] for good in required_goods if good in lots}
+        complete[city] = {good: lots[good] for good in required_goods}
     return complete
 
 
@@ -437,6 +441,7 @@ def _planner_options_from_account(
         strategy="general_profit_index",
         mixed_currency_priority="total",
         max_goods_num=max_goods_num,
+        max_restock=max(max_book_by_city.values()),
         prestige_by_city={normalize_city_name(str(k)): int(v) for k, v in prestige_by_city.items()},
         roles=roles,
         use_default_roles=False,
@@ -453,6 +458,7 @@ def _planner_options_from_account(
         product_unlock_status_by_city=product_unlock_status_by_city,
         city_tax_rate_by_city=city_tax_rate_by_city,
         product_buy_lot_by_city=product_buy_lot_by_city,
+        verified_buy_lot_cities=frozenset(product_buy_lot_by_city),
     )
 
 
@@ -530,7 +536,15 @@ def _auto_planner_options_from_account(
         product_unlock_status_by_city=product_unlock_status_by_city,
         city_tax_rate_by_city=city_tax_rate_by_city,
         product_buy_lot_by_city=product_buy_lot_by_city,
+        verified_buy_lot_cities=frozenset(product_buy_lot_by_city),
     )
+
+
+def _orient_summary(summary: dict[str, Any], departure_city: str) -> None:
+    legs = summary["legs"]
+    if len(legs) == 2 and legs[1]["buy_city"] == departure_city:
+        legs.reverse()
+        summary["mode"] = "+".join(reversed(summary["mode"].split("+")))
 
 
 def _route_city_names(summary: dict[str, Any]) -> set[str]:
@@ -545,9 +559,18 @@ def _route_city_names(summary: dict[str, Any]) -> set[str]:
     return cities
 
 
+def _no_trade_route(market: MarketData, message: str) -> RuntimeError:
+    # Expired, incomplete snapshots can yield no routes before the caller
+    # gets to check the timestamp. Preserve an existing route in that case.
+    if not (market.refresh_time <= time.time() < market.refresh_time + market.interval):
+        return TradeMarketUnavailable(message)
+    return RuntimeError(message)
+
+
 def calculate_auto_two_city_trade(
     *,
     uid: str = "",
+    departure_city: str = "",
     priority_cities: Any = None,
     exclude_cities: Any = None,
     max_restock: int = 6,
@@ -578,7 +601,7 @@ def calculate_auto_two_city_trade(
         account = build_default_account_config(uid)
     used_default_account = config_path is None
 
-    market = load_columba_baseline_market_data()
+    market = load_trade_market_data()
     options = _auto_planner_options_from_account(
         account,
         priority_cities=priority_city_set,
@@ -593,14 +616,16 @@ def calculate_auto_two_city_trade(
     if wulinyuan_enabled and WULINYUAN_CITY_NAME in available_cities:
         options.exclude_cities.discard(WULINYUAN_CITY_NAME)
     routes = plan_two_city_routes(market, options)
-    if priority_city_set:
+    departure_city = normalize_city_name(departure_city.strip())
+    required_cities = priority_city_set | ({departure_city} if departure_city else set())
+    if required_cities:
         routes = [
             route
             for route in routes
-            if priority_city_set.issubset({item.buy_city_name for item in route.city_data} | {item.sell_city_name for item in route.city_data})
+            if required_cities.issubset({leg.buy_city_name for leg in route.city_data})
         ]
     if not routes:
-        raise RuntimeError("未能计算符合条件的自动双城跑商线路")
+        raise _no_trade_route(market, "未能计算符合条件的自动双城跑商线路")
 
     route = routes[0]
     summary = summarize_routes(route, options.strategy)
@@ -608,11 +633,13 @@ def calculate_auto_two_city_trade(
     if len(legs) < 2 or not isinstance(legs[0], dict) or not isinstance(legs[1], dict):
         raise RuntimeError("自动双城跑商规划结果不完整")
 
+    _orient_summary(summary, departure_city)
     start_city = normalize_city_name(str(legs[0].get("buy_city") or "").strip())
     target_city = normalize_city_name(str(legs[0].get("sell_city") or "").strip())
     result = {
         "version": 1,
         "mode": "auto",
+        "market": market.quote_details(),
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "uid": str(account.get("uid") or uid or ""),
         "account_config": str(config_path) if config_path else "",
@@ -637,6 +664,27 @@ def calculate_auto_two_city_trade(
         "summary": summary,
     }
     return result
+
+
+def quote_trade_cart(
+    *, uid: str, buy_city: str, sell_city: str, bargain_percent: int, raise_percent: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Quote the existing leg without optimizing routes, changing quantities or using books."""
+    market = load_trade_market_data()
+    _, account = find_account_config(uid) if uid else (None, {})
+    options = _planner_options_from_account(
+        account or build_default_account_config(uid),
+        start_city=buy_city, target_city=sell_city, start_book=0, target_book=0,
+        start_bargain_percent=bargain_percent, start_raise_percent=raise_percent,
+        target_bargain_percent=0, target_raise_percent=0,
+    )
+    # The normal planner drops loss-making products. At checkout missing
+    # quotes must remain distinguishable from known losses on selected goods.
+    items = calculate_columba_price_items(
+        market, load_columba_trade_data(), buy_city, sell_city, options,
+        make_bargain_profile(options, city=buy_city), include_unprofitable=True,
+    )
+    return market.quote_details(), items
 
 
 def calculate_manual_two_city_trade(
@@ -683,7 +731,7 @@ def calculate_manual_two_city_trade(
     if target_raise_percent is None:
         target_raise_percent = 0 if target_haggle_percent is None else int(target_haggle_percent)
 
-    market = load_columba_baseline_market_data()
+    market = load_trade_market_data()
     options = _planner_options_from_account(
         account,
         start_city=start_city,
@@ -698,7 +746,7 @@ def calculate_manual_two_city_trade(
     )
     routes = plan_two_city_routes(market, options)
     if not routes:
-        raise RuntimeError(f"未能计算 {start_city} <-> {target_city} 的预期收益")
+        raise _no_trade_route(market, f"未能计算 {start_city} <-> {target_city} 的预期收益")
 
     route = next(
         (
@@ -713,19 +761,10 @@ def calculate_manual_two_city_trade(
     # With directed_city_pairs/include_cities fixed, this is the best goods
     # selection for the requested pair rather than a city-route search result.
     summary = summarize_routes(route, options.strategy)
-    legs = summary.get("legs") if isinstance(summary.get("legs"), list) else []
-    if (
-        len(legs) == 2
-        and isinstance(legs[0], dict)
-        and isinstance(legs[1], dict)
-        and legs[0].get("buy_city") == target_city
-        and legs[0].get("sell_city") == start_city
-        and legs[1].get("buy_city") == start_city
-        and legs[1].get("sell_city") == target_city
-    ):
-        summary["legs"] = [legs[1], legs[0]]
+    _orient_summary(summary, start_city)
     result = {
         "version": 1,
+        "market": market.quote_details(),
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "uid": str(account.get("uid") or uid or ""),
         "account_config": str(config_path) if config_path else "",

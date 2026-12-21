@@ -1,0 +1,824 @@
+{
+    "task": [
+        {
+            "name": "AutoShop",
+            "label": "商店自动采购",
+            "entry": "AutoShopStart",
+            "description": "按清单顺序在黑月总部商店、赴命商店和当前城市的商会采购。付款前核对商品、货币和保留余额，黑月总部的桦石商品会跳过。",
+            "group": [
+                "daily"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "AutoShopScheduleMode",
+                "AutoShopBlackMoonHqEnabled",
+                "AutoShopFumingEnabled",
+                "AutoShopChamberEnabled"
+            ]
+        }
+    ],
+    "option": {
+        "AutoShopScheduleMode": {
+            "type": "select",
+            "label": "商店检查时间",
+            "description": "默认按账号和商品刷新时间检查。每日、每周一和每月 1 日 05:00 刷新。改动清单后会重新检查。选「立即检查」可提前检查已启用的商店。",
+            "default_case": "Smart",
+            "cases": [
+                {
+                    "name": "Smart",
+                    "label": "按刷新时间检查",
+                    "pipeline_override": {
+                        "AutoShopOptScheduleMode": {
+                            "attach": {
+                                "schedule_mode": "smart"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "ForceRun",
+                    "label": "立即检查",
+                    "pipeline_override": {
+                        "AutoShopOptScheduleMode": {
+                            "attach": {
+                                "schedule_mode": "force"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopBlackMoonHqEnabled": {
+            "type": "switch",
+            "label": "在黑月总部商店采购",
+            "description": "从「商城」进入「总部商店」，用铁盟币购买勾选的商品。可另行开启黑月采购券兑换，桦石商品始终跳过。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "option": [
+                        "AutoShopHqGoldItems",
+                        "AutoShopHqGoldConfig",
+                        "AutoShopHqTicketEnabled"
+                    ],
+                    "pipeline_override": {
+                        "AutoShopOptBlackMoonHqEnabled": {
+                            "attach": {
+                                "hq_enabled": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoShopOptBlackMoonHqEnabled": {
+                            "attach": {
+                                "hq_enabled": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopHqGoldItems": {
+            "type": "checkbox",
+            "label": "铁盟币购买清单",
+            "description": "勾选要用铁盟币购买的商品。靠前的商品先买，购买后至少保留设定的铁盟币数量。",
+            "default_case": [
+                "hq_gold_01",
+                "hq_gold_02",
+                "hq_gold_03",
+                "hq_gold_04",
+                "hq_gold_05",
+                "hq_gold_06"
+            ],
+            "cases": [
+                {
+                    "name": "hq_gold_01",
+                    "label": "拉普拉斯协议 (周3·30万起)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_01": "拉普拉斯协议:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_02",
+                    "label": "拉普拉斯协议 (月10·50万起)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_02": "拉普拉斯协议:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_03",
+                    "label": "追加注资申请书 (月1·50万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_03": "追加注资申请书:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_04",
+                    "label": "进货采买书 (周5·1.5万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_04": "进货采买书:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_05",
+                    "label": "仙人掌能量棒棒糖 (周8·1万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_05": "仙人掌能量棒棒糖:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_06",
+                    "label": "提神棒棒糖 (周8·1万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_06": "提神棒棒糖:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_07",
+                    "label": "广告投放券 (周3·1.5万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_07": "广告投放券:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_08",
+                    "label": "自观测胶卷 (日5·10万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_08": "自观测胶卷:日"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_09",
+                    "label": "星云物质(4钛) (日35·3万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_09": "星云物质(4钛):日"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_10",
+                    "label": "空白录像带 (日10·2万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_10": "空白录像带:日"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_11",
+                    "label": "本源之弦 (月4·500万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_11": "本源之弦:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_12",
+                    "label": "诱饵气球 (周30·5千)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_12": "诱饵气球:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_gold_13",
+                    "label": "再交涉请求书 (周5·1万)",
+                    "pipeline_override": {
+                        "AutoShopOptHqGoldItems": {
+                            "attach": {
+                                "hq_gold_pick_13": "再交涉请求书:周"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopHqGoldConfig": {
+            "type": "input",
+            "label": "铁盟币保留数量与补充清单",
+            "description": "默认保留 300 万铁盟币。填「提神棒棒糖:周*3」可将该商品限为每周 3 件，填「^进货采买书:周」可优先购买。补充栏可留空，多个商品用逗号分隔。",
+            "inputs": [
+                {
+                    "name": "hq_gold_reserve",
+                    "label": "至少保留的铁盟币",
+                    "default": "3000000",
+                    "pipeline_type": "int",
+                    "verify": "^(0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入大于等于 0 的非负整数。"
+                },
+                {
+                    "name": "hq_gold_extra",
+                    "label": "补充商品及限量（选填）",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "AutoShopOptHqGoldConfig": {
+                    "attach": {
+                        "hq_gold_reserve": "{hq_gold_reserve}",
+                        "hq_gold_extra": "{hq_gold_extra}",
+                        "hq_gold_ui_configured": true
+                    }
+                }
+            }
+        },
+        "AutoShopHqTicketEnabled": {
+            "type": "switch",
+            "label": "使用黑月采购券",
+            "description": "默认关闭。开启并勾选商品后，才会消耗黑月采购券。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoShopOptHqTicketEnabled": {
+                            "attach": {
+                                "hq_ticket_enabled": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "option": [
+                        "AutoShopHqTicketItems",
+                        "AutoShopHqTicketConfig"
+                    ],
+                    "pipeline_override": {
+                        "AutoShopOptHqTicketEnabled": {
+                            "attach": {
+                                "hq_ticket_enabled": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopHqTicketItems": {
+            "type": "checkbox",
+            "label": "黑月采购券兑换清单",
+            "description": "按从上到下的顺序兑换勾选的月限商品。默认清单为空，也可在补充栏填写其他商品。",
+            "default_case": [],
+            "cases": [
+                {
+                    "name": "hq_ticket_01",
+                    "label": "拉普拉斯协议 (月·20券)",
+                    "pipeline_override": {
+                        "AutoShopOptHqTicketItems": {
+                            "attach": {
+                                "hq_ticket_pick_01": "拉普拉斯协议:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_ticket_02",
+                    "label": "本源之弦 (月)",
+                    "pipeline_override": {
+                        "AutoShopOptHqTicketItems": {
+                            "attach": {
+                                "hq_ticket_pick_02": "本源之弦:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_ticket_03",
+                    "label": "独石碎片 (月)",
+                    "pipeline_override": {
+                        "AutoShopOptHqTicketItems": {
+                            "attach": {
+                                "hq_ticket_pick_03": "独石碎片:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_ticket_04",
+                    "label": "独奏之弦 (月)",
+                    "pipeline_override": {
+                        "AutoShopOptHqTicketItems": {
+                            "attach": {
+                                "hq_ticket_pick_04": "独奏之弦:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_ticket_05",
+                    "label": "回响之弦 (月)",
+                    "pipeline_override": {
+                        "AutoShopOptHqTicketItems": {
+                            "attach": {
+                                "hq_ticket_pick_05": "回响之弦:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "hq_ticket_06",
+                    "label": "星云物质(8钛) (月)",
+                    "pipeline_override": {
+                        "AutoShopOptHqTicketItems": {
+                            "attach": {
+                                "hq_ticket_pick_06": "星云物质(8钛):月"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopHqTicketConfig": {
+            "type": "input",
+            "label": "黑月采购券保留数量与补充清单",
+            "description": "默认保留 0 张黑月采购券。可填「星云物质(8钛):月*50」限制数量，在商品名前加 ^ 可优先兑换。多个商品用逗号分隔。",
+            "inputs": [
+                {
+                    "name": "hq_ticket_reserve",
+                    "label": "至少保留的黑月采购券",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入大于等于 0 的非负整数。"
+                },
+                {
+                    "name": "hq_ticket_extra",
+                    "label": "补充商品及限量（选填）",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "AutoShopOptHqTicketConfig": {
+                    "attach": {
+                        "hq_ticket_reserve": "{hq_ticket_reserve}",
+                        "hq_ticket_extra": "{hq_ticket_extra}",
+                        "hq_ticket_ui_configured": true
+                    }
+                }
+            }
+        },
+        "AutoShopFumingEnabled": {
+            "type": "switch",
+            "label": "在赴命商店兑换",
+            "description": "从「商城」进入「赴命商店」，兑换每日、每周或每月限购的商品。账号限购和不限购的商品会跳过。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "option": [
+                        "AutoShopFumingItems",
+                        "AutoShopFumingConfig",
+                        "AutoShopFumingAllowGoldMedal"
+                    ],
+                    "pipeline_override": {
+                        "AutoShopOptFumingEnabled": {
+                            "attach": {
+                                "fuming_enabled": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoShopOptFumingEnabled": {
+                            "attach": {
+                                "fuming_enabled": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopFumingItems": {
+            "type": "checkbox",
+            "label": "赴命商店兑换清单",
+            "description": "从上到下兑换勾选的商品。默认只用蓝带紫章。含橙带金章的商品还须开启「使用橙带金章」。",
+            "default_case": [
+                "fuming_01",
+                "fuming_02",
+                "fuming_03"
+            ],
+            "cases": [
+                {
+                    "name": "fuming_01",
+                    "label": "追加注资申请书 (月1·紫500)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_01": "追加注资申请书:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_02",
+                    "label": "进货采买书 (周5·紫150)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_02": "进货采买书:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_03",
+                    "label": "进货采买书 (月10·紫150)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_03": "进货采买书:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_04",
+                    "label": "星云物质(4钛) (日6·紫100)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_04": "星云物质(4钛):日"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_05",
+                    "label": "广告投放券 (周3·紫150)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_05": "广告投放券:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_06",
+                    "label": "广告投放券 (月6·紫150)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_06": "广告投放券:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_07",
+                    "label": "勘测信标 (日3·紫50)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_07": "勘测信标:日"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_08",
+                    "label": "一般武装改造凭证 (日5·紫50)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_08": "一般武装改造凭证:日"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_09",
+                    "label": "特殊武装改造特许 (日3·紫150)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_09": "特殊武装改造特许:日"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_10",
+                    "label": "银枝薄荷糖 (周3·紫50)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_10": "银枝薄荷糖:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_11",
+                    "label": "一元二次 (周2·紫100)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_11": "一元二次:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_12",
+                    "label": "豆蔻姜百合 (周1·紫150)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_12": "豆蔻姜百合:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_13",
+                    "label": "自观测胶卷 (日·金章)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_13": "自观测胶卷:日"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "fuming_14",
+                    "label": "再交涉请求书 (周5·金章)",
+                    "pipeline_override": {
+                        "AutoShopOptFumingItems": {
+                            "attach": {
+                                "fuming_pick_14": "再交涉请求书:周"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopFumingConfig": {
+            "type": "input",
+            "label": "蓝带紫章保留数量与补充清单",
+            "description": "默认保留 2000 枚蓝带紫章。填「星云物质(4钛):日*3」可将本次兑换限制在 3 件以内，在商品名前加 ^ 可优先兑换。多个商品用逗号分隔。",
+            "inputs": [
+                {
+                    "name": "fuming_purple_reserve",
+                    "label": "至少保留的蓝带紫章（赴命奖章）",
+                    "default": "2000",
+                    "pipeline_type": "int",
+                    "verify": "^(0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入大于等于 0 的非负整数。"
+                },
+                {
+                    "name": "fuming_extra",
+                    "label": "补充商品及限量（选填）",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "AutoShopOptFumingConfig": {
+                    "attach": {
+                        "fuming_purple_reserve": "{fuming_purple_reserve}",
+                        "fuming_extra": "{fuming_extra}",
+                        "fuming_ui_configured": true
+                    }
+                }
+            }
+        },
+        "AutoShopFumingAllowGoldMedal": {
+            "type": "switch",
+            "label": "使用橙带金章",
+            "description": "默认关闭。开启并勾选相应商品后，才会消耗橙带金章。紫章保留数量仅适用于蓝带紫章。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoShopOptFumingAllowGoldMedal": {
+                            "attach": {
+                                "fuming_allow_gold_medal": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "AutoShopOptFumingAllowGoldMedal": {
+                            "attach": {
+                                "fuming_allow_gold_medal": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopChamberEnabled": {
+            "type": "switch",
+            "label": "在商会兑换里程点数商品",
+            "description": "从当前停靠城市进入「商会」，用里程点数兑换每周或每月限购的商品。停在非城市站点时跳过。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "option": [
+                        "AutoShopChamberItems",
+                        "AutoShopChamberConfig"
+                    ],
+                    "pipeline_override": {
+                        "AutoShopOptChamberEnabled": {
+                            "attach": {
+                                "chamber_enabled": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "AutoShopOptChamberEnabled": {
+                            "attach": {
+                                "chamber_enabled": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopChamberItems": {
+            "type": "checkbox",
+            "label": "里程点数兑换清单",
+            "description": "从上到下兑换勾选的周限、月限商品。按账号限制总兑换次数的商品会跳过。",
+            "default_case": [
+                "chamber_01",
+                "chamber_02"
+            ],
+            "cases": [
+                {
+                    "name": "chamber_01",
+                    "label": "进货采买书 (周5·150)",
+                    "pipeline_override": {
+                        "AutoShopOptChamberItems": {
+                            "attach": {
+                                "chamber_pick_01": "进货采买书:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "chamber_02",
+                    "label": "进货采买书 (月10·150)",
+                    "pipeline_override": {
+                        "AutoShopOptChamberItems": {
+                            "attach": {
+                                "chamber_pick_02": "进货采买书:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "chamber_03",
+                    "label": "广告投放券 (周3·150)",
+                    "pipeline_override": {
+                        "AutoShopOptChamberItems": {
+                            "attach": {
+                                "chamber_pick_03": "广告投放券:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "chamber_04",
+                    "label": "广告投放券 (月6·150)",
+                    "pipeline_override": {
+                        "AutoShopOptChamberItems": {
+                            "attach": {
+                                "chamber_pick_04": "广告投放券:月"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "chamber_05",
+                    "label": "再交涉请求书 (周5·100)",
+                    "pipeline_override": {
+                        "AutoShopOptChamberItems": {
+                            "attach": {
+                                "chamber_pick_05": "再交涉请求书:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "chamber_06",
+                    "label": "银枝薄荷糖 (周3·50)",
+                    "pipeline_override": {
+                        "AutoShopOptChamberItems": {
+                            "attach": {
+                                "chamber_pick_06": "银枝薄荷糖:周"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "chamber_07",
+                    "label": "诱饵气球 (周10·20)",
+                    "pipeline_override": {
+                        "AutoShopOptChamberItems": {
+                            "attach": {
+                                "chamber_pick_07": "诱饵气球:周"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "AutoShopChamberConfig": {
+            "type": "input",
+            "label": "里程点数保留数量与补充清单",
+            "description": "默认保留 1000 里程点数。填「进货采买书:周*2」可将本次兑换限制在 2 件以内，在商品名前加 ^ 可优先兑换。多个商品用逗号分隔。",
+            "inputs": [
+                {
+                    "name": "chamber_reserve",
+                    "label": "至少保留的里程点数",
+                    "default": "1000",
+                    "pipeline_type": "int",
+                    "verify": "^(0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入大于等于 0 的非负整数。"
+                },
+                {
+                    "name": "chamber_extra",
+                    "label": "补充商品及限量（选填）",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "AutoShopOptChamberConfig": {
+                    "attach": {
+                        "chamber_reserve": "{chamber_reserve}",
+                        "chamber_extra": "{chamber_extra}",
+                        "chamber_ui_configured": true
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,76 @@
+{
+    "task": [
+        {
+            "name": "DailyClaim",
+            "label": "领取活跃和通行证奖励",
+            "entry": "DailyClaimStart",
+            "description": "领取「导航手册」的每日活跃点数和宝箱，再领取「环游手册」的每日、每周任务奖励及等级奖励。",
+            "group": [
+                "daily"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "DailyClaimActivityEnabled",
+                "DailyClaimBattlePassEnabled"
+            ]
+        }
+    ],
+    "option": {
+        "DailyClaimActivityEnabled": {
+            "type": "switch",
+            "label": "领取每日活跃点数和宝箱",
+            "description": "在「导航手册」的「每日活跃」中领取已完成任务的点数，再领取已点亮的 100 至 600 点宝箱。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyClaimActivityStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyClaimActivityStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyClaimBattlePassEnabled": {
+            "type": "switch",
+            "label": "领取环游手册奖励",
+            "description": "逐个打开「环游手册」中的通行证，领取每日任务、每周任务和等级奖励。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyClaimBattlePassStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyClaimBattlePassStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

@@ -37,6 +37,7 @@ def run_navigation_transition(
     retry_interval: float = 2.0,
     poll_interval: float = 0.3,
     max_clicks: int = 3,
+    confirm_retry: bool = False,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -58,6 +59,7 @@ def run_navigation_transition(
     started_at = clock()
     deadline = started_at + timeout
     last_click_completed_at: float | None = None
+    retry_pending = False
     result: dict[str, Any] = {
         "ok": False, "reason": "timeout", "clicks": 0, "click_attempts": 0,
         "observations": 0, "last_state": "unknown", "loading_observations": 0,
@@ -86,6 +88,7 @@ def run_navigation_transition(
         interrupted = interrupt()
         if interrupted is not None:
             return interrupted
+        observed_at = clock()
         result["observations"] += 1
         try:
             observation = observe()
@@ -103,13 +106,20 @@ def run_navigation_transition(
         if state == "ready":
             return finish("ready")
         if state in ("loading", "unknown"):
+            retry_pending = False
             result[f"{state}_observations"] += 1
-        elif last_click_completed_at is None or clock() - last_click_completed_at >= retry_interval:
+        elif last_click_completed_at is None or observed_at - last_click_completed_at >= retry_interval:
             if result["click_attempts"] >= max_clicks:
                 return finish("click_limit")
             point = _point(observation.get("point"))
             if point is None:
                 return finish("invalid_source_point")
+            # The exchange menu overlaps selectable rows. After the grace
+            # period, re-locate its source once more before sending a retry.
+            if confirm_retry and last_click_completed_at is not None and not retry_pending:
+                retry_pending = True
+                continue
+            retry_pending = False
             # Recheck immediately before input, including when observe was slow.
             interrupted = interrupt()
             if interrupted is not None:

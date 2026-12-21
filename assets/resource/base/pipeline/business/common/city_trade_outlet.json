@@ -105,7 +105,10 @@
         "recognition": "Custom",
         "custom_recognition": "city_trade_outlet_wulin_market",
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1200,
         "next": "CityTradeOutletWaitMenuAfterWulinMarket001"
@@ -138,14 +141,17 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target_offset": [
-                    0,
-                    65,
-                    0,
-                    0
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target_offset": [
+                        0,
+                        65,
+                        0,
+                        0
+                    ]
+                }
             }
         },
         "post_delay": 1200,
@@ -223,7 +229,10 @@
         "recognition": "Custom",
         "custom_recognition": "city_trade_outlet_wulin_market",
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1200,
         "next": "CityTradeOutletWaitMenuAfterWulinMarket002"
@@ -256,14 +265,17 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target_offset": [
-                    0,
-                    65,
-                    0,
-                    0
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target_offset": [
+                        0,
+                        65,
+                        0,
+                        0
+                    ]
+                }
             }
         },
         "post_delay": 1200,
@@ -341,7 +353,10 @@
         "recognition": "Custom",
         "custom_recognition": "city_trade_outlet_wulin_market",
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1200,
         "next": "CityTradeOutletWaitMenuAfterWulinMarket003"
@@ -374,14 +389,17 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target_offset": [
-                    0,
-                    65,
-                    0,
-                    0
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target_offset": [
+                        0,
+                        65,
+                        0,
+                        0
+                    ]
+                }
             }
         },
         "post_delay": 1200,
@@ -459,7 +477,10 @@
         "recognition": "Custom",
         "custom_recognition": "city_trade_outlet_wulin_market",
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1200,
         "next": "CityTradeOutletWaitMenuAfterWulinMarket004"
@@ -492,14 +513,17 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target_offset": [
-                    0,
-                    65,
-                    0,
-                    0
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target_offset": [
+                        0,
+                        65,
+                        0,
+                        0
+                    ]
+                }
             }
         },
         "post_delay": 1200,
@@ -577,7 +601,10 @@
         "recognition": "Custom",
         "custom_recognition": "city_trade_outlet_wulin_market",
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 1200,
         "next": "CityTradeOutletWaitMenuAfterWulinMarket005"
@@ -610,14 +637,17 @@
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target_offset": [
-                    0,
-                    65,
-                    0,
-                    0
-                ]
+                "custom_action": "guarded_click",
+                "custom_action_param": {
+                    "target_offset": [
+                        0,
+                        65,
+                        0,
+                        0
+                    ]
+                }
             }
         },
         "post_delay": 1200,

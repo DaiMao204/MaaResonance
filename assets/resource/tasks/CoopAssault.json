@@ -1,0 +1,377 @@
+{
+    "task": [
+        {
+            "name": "CoopAssault",
+            "label": "众志攻坚（共斗讨伐）",
+            "entry": "CoopAssaultStart",
+            "description": "使用限时共斗「众志攻坚」的每日免费讨伐次数，不消耗澄明度。默认优先挑战尚未击杀的目标，选择已解锁的最高难度。讨伐结束后领取已达标的「攻坚战果」，返回大厅。",
+            "group": [
+                "daily"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "CoopBossPreference",
+                "CoopDifficulty",
+                "CoopMaxRuns",
+                "CoopClaimRewards",
+                "CoopFormationMode",
+                "CoopPreferNativeAuto",
+                "CoopLeaderSkill"
+            ]
+        }
+    ],
+    "option": {
+        "CoopBossPreference": {
+            "type": "select",
+            "label": "讨伐目标",
+            "description": "默认先打尚未击杀的 BOSS，全部击杀后选择可重复挑战的目标。也可固定挑战左侧、中间或右侧的 BOSS。",
+            "default_case": "AliveFirst",
+            "cases": [
+                {
+                    "name": "AliveFirst",
+                    "label": "优先挑战未击杀的 BOSS",
+                    "pipeline_override": {
+                        "CoopAssaultOptBossPreference": {
+                            "attach": {
+                                "boss_preference": "alive_first"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Left",
+                    "label": "固定左侧 BOSS",
+                    "pipeline_override": {
+                        "CoopAssaultOptBossPreference": {
+                            "attach": {
+                                "boss_preference": "left"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Center",
+                    "label": "固定中间 BOSS",
+                    "pipeline_override": {
+                        "CoopAssaultOptBossPreference": {
+                            "attach": {
+                                "boss_preference": "center"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Right",
+                    "label": "固定右侧 BOSS",
+                    "pipeline_override": {
+                        "CoopAssaultOptBossPreference": {
+                            "attach": {
+                                "boss_preference": "right"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "CoopDifficulty": {
+            "type": "select",
+            "label": "挑战难度",
+            "description": "默认选择已解锁的最高难度。也可指定难度 1 至 5，所选难度尚未解锁时会改选已解锁的难度。",
+            "default_case": "AutoHighest",
+            "cases": [
+                {
+                    "name": "AutoHighest",
+                    "label": "已解锁的最高难度",
+                    "pipeline_override": {
+                        "CoopAssaultOptDifficulty": {
+                            "attach": {
+                                "preferred_difficulty": 0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Diff1",
+                    "label": "难度 1",
+                    "pipeline_override": {
+                        "CoopAssaultOptDifficulty": {
+                            "attach": {
+                                "preferred_difficulty": 1
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Diff2",
+                    "label": "难度 2",
+                    "pipeline_override": {
+                        "CoopAssaultOptDifficulty": {
+                            "attach": {
+                                "preferred_difficulty": 2
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Diff3",
+                    "label": "难度 3",
+                    "pipeline_override": {
+                        "CoopAssaultOptDifficulty": {
+                            "attach": {
+                                "preferred_difficulty": 3
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Diff4",
+                    "label": "难度 4",
+                    "pipeline_override": {
+                        "CoopAssaultOptDifficulty": {
+                            "attach": {
+                                "preferred_difficulty": 4
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Diff5",
+                    "label": "难度 5",
+                    "pipeline_override": {
+                        "CoopAssaultOptDifficulty": {
+                            "attach": {
+                                "preferred_difficulty": 5
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "CoopMaxRuns": {
+            "type": "select",
+            "label": "本轮讨伐次数上限",
+            "description": "可用完今日剩余的免费讨伐次数，也可限制本轮最多挑战 1 次或 2 次。",
+            "default_case": "All",
+            "cases": [
+                {
+                    "name": "All",
+                    "label": "用完今日剩余次数",
+                    "pipeline_override": {
+                        "CoopAssaultOptMaxRuns": {
+                            "attach": {
+                                "max_runs": 0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "One",
+                    "label": "最多 1 次",
+                    "pipeline_override": {
+                        "CoopAssaultOptMaxRuns": {
+                            "attach": {
+                                "max_runs": 1
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Two",
+                    "label": "最多 2 次",
+                    "pipeline_override": {
+                        "CoopAssaultOptMaxRuns": {
+                            "attach": {
+                                "max_runs": 2
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "CoopClaimRewards": {
+            "type": "switch",
+            "label": "领取攻坚战果",
+            "description": "本轮讨伐结束或今日剩余次数为 0 时，逐个查看底部的 BOSS 页签，领取已达标的「攻坚战果」。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "CoopAssaultOptClaimRewards": {
+                            "attach": {
+                                "claim_rewards": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "CoopAssaultOptClaimRewards": {
+                            "attach": {
+                                "claim_rewards": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "CoopFormationMode": {
+            "type": "select",
+            "label": "编队方式",
+            "description": "可沿用当前阵容、只补空位，或按角色名单重新编队。",
+            "default_case": "Off",
+            "cases": [
+                {
+                    "name": "Off",
+                    "label": "沿用当前阵容，直接开战",
+                    "pipeline_override": {
+                        "CoopAssaultFormationEmpty": {
+                            "enabled": false
+                        },
+                        "CoopAssaultFormationStrict": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "EmptyOnly",
+                    "label": "只补空位，保留已有角色",
+                    "option": [
+                        "CoopFormationRoles"
+                    ],
+                    "pipeline_override": {
+                        "CoopAssaultFormationEmpty": {
+                            "enabled": true
+                        },
+                        "CoopAssaultFormationQuickSelect": {
+                            "attach": {
+                                "fill_empty_from": "CoopAssaultFormationEmpty"
+                            }
+                        },
+                        "CoopAssaultFormationStrict": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "Strict",
+                    "label": "严格按名单编队",
+                    "option": [
+                        "CoopFormationRoles"
+                    ],
+                    "pipeline_override": {
+                        "CoopAssaultFormationEmpty": {
+                            "enabled": false
+                        },
+                        "CoopAssaultFormationStrict": {
+                            "enabled": true
+                        },
+                        "CoopAssaultFormationQuickSelect": {
+                            "attach": {
+                                "fill_empty_from": ""
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "CoopFormationRoles": {
+            "type": "input",
+            "label": "上阵角色名单",
+            "description": "按优先级填写角色全名，用逗号或顿号分隔。留空会保留当前阵容。",
+            "inputs": [
+                {
+                    "name": "target_roles",
+                    "label": "角色优先级",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "CoopAssaultFormationQuickSelect": {
+                    "custom_action_param": {
+                        "target_roles": "{target_roles}",
+                        "max_team_size": 5
+                    }
+                },
+                "CoopAssaultFormationEmpty": {
+                    "custom_recognition_param": {
+                        "target_roles": "{target_roles}",
+                        "strict_match": false
+                    }
+                },
+                "CoopAssaultFormationStrict": {
+                    "custom_recognition_param": {
+                        "target_roles": "{target_roles}",
+                        "strict_match": true
+                    }
+                }
+            }
+        },
+        "CoopPreferNativeAuto": {
+            "type": "switch",
+            "label": "优先使用游戏自带的自动战斗",
+            "description": "开启后，支持自动战斗的关卡由游戏出牌，助手等待战斗结束。关卡禁用自动战斗或关闭本项时，由助手出牌。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "CoopAssaultBattleAutoOptPreferNativeAuto": {
+                            "attach": {
+                                "prefer_native_auto": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "CoopAssaultBattleAutoOptPreferNativeAuto": {
+                            "attach": {
+                                "prefer_native_auto": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "CoopLeaderSkill": {
+            "type": "switch",
+            "label": "自动出牌时优先释放队长得意技",
+            "description": "助手出牌时，如果队长得意技已就绪，会先用得意技。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "CoopAssaultBattleAutoOptLeaderSkill": {
+                            "attach": {
+                                "prefer_leader_skill": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "CoopAssaultBattleAutoOptLeaderSkill": {
+                            "attach": {
+                                "prefer_leader_skill": false
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

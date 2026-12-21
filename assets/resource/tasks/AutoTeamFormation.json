@@ -1,0 +1,48 @@
+{
+    "task": [
+        {
+            "name": "AutoTeamFormation",
+            "label": "自动编队",
+            "entry": "AutoTeamFormationStart",
+            "description": "在编队界面打开「快速编队」，按名单调整上阵角色，保留剧情锁定的角色。",
+            "group": [
+                "experimental"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "AutoTeamFormationRoles"
+            ]
+        }
+    ],
+    "option": {
+        "AutoTeamFormationRoles": {
+            "type": "input",
+            "label": "上阵角色名单",
+            "description": "按优先级填写角色全名，用逗号或顿号分隔。留空会保留当前阵容。",
+            "inputs": [
+                {
+                    "name": "target_roles",
+                    "label": "角色优先级",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "AutoTeamFormationQuickSelect": {
+                    "custom_action_param": {
+                        "target_roles": "{target_roles}",
+                        "max_team_size": 5
+                    }
+                }
+            }
+        }
+    }
+}

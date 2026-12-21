@@ -6,18 +6,22 @@ import hashlib
 import json
 import math
 import os
+import tempfile
 import re
 import sys
 import time
 import traceback
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from datetime import date
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
@@ -28,8 +32,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from agent.utils.action_helpers import ocr_roi
+from agent.utils.input_guard import (
+    _raw_screencap, check_pc_game_frame, get_effective_controller_info, is_win32_bg_controller_info,
+    run_guarded_click, sleep_with_stop, wait_mouse_button_released,
+)
 from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
+from maa_resonance.logic.numeric_glyphs import matches_numeric_strip, verify_drink_counter
+from maa_resonance.logic.numeric_ocr import (
+    entry_score, normalize_number, normalize_ratio, parse_amount, parse_cart, parse_fraction, parse_integer,
+    parse_percentage, read_fraction, selection_count, tax_rate_units, trusted_entry, unique_value,
+)
 from maa_resonance.logic.profile_parser import crew_page_signature
 from maa_resonance.logic.profile_parser import crew_sort_arrow_down
 from maa_resonance.logic.profile_parser import crew_sort_entry
@@ -38,6 +52,7 @@ from maa_resonance.logic.profile_parser import crew_warehouse_readiness
 from maa_resonance.logic.profile_parser import load_city_names
 from maa_resonance.logic.profile_parser import load_role_names
 from maa_resonance.logic.profile_parser import parse_account_uid
+from maa_resonance.logic.profile_parser import should_confirm_uid_via_drawer
 from maa_resonance.logic.profile_parser import parse_cargo_capacity
 from maa_resonance.logic.profile_parser import parse_city_prestige_values
 from maa_resonance.logic.profile_parser import parse_city_prestige_values_from_entries
@@ -51,7 +66,7 @@ from maa_resonance.logic.profile_parser import resolve_resonance_votes
 from maa_resonance.logic.profile_parser import role_resonance_max
 from maa_resonance.logic.profile_parser import save_role_badge_debug_crops
 from maa_resonance.logic.profile_parser import visible_role_names_from_entries
-from maa_resonance.logic.fatigue import huashi_daily_remaining
+from maa_resonance.logic.fatigue import huashi_daily_evidence
 from maa_resonance.logic.fatigue import huashi_exhausted_seen
 from maa_resonance.logic.fatigue import huashi_notice_from_texts
 from maa_resonance.logic.fatigue import medicine_inventory_count
@@ -59,31 +74,48 @@ from maa_resonance.logic.fatigue import medicine_no_inventory_seen
 from maa_resonance.logic.fatigue import strength_status_from_texts
 from maa_resonance.logic.manual_trade import calculate_auto_two_city_trade
 from maa_resonance.logic.manual_trade import calculate_manual_two_city_trade
+from maa_resonance.logic.manual_trade import _complete_product_buy_lot_by_city
+from maa_resonance.logic.manual_trade import quote_trade_cart
 from maa_resonance.logic.manual_trade import build_default_account_config
 from maa_resonance.logic.manual_trade import save_manual_two_city_result
 from maa_resonance.logic.navigation_runtime import run_navigation_transition
+from maa_resonance.logic.strength_entry import EntryFrame, classify_entry, picker_ready
 from maa_resonance.logic.planner import COLUMBA_LOCAL_MARKET_DATA_PATH
 from maa_resonance.logic.planner import COLUMBA_TRADE_DATA_PATH
+from maa_resonance.logic.planner import PRODUCT_SCAN_BUY_LOT_MIN_TRUST_RATIO
 from maa_resonance.logic.planner import RoutePlanOptions
+from maa_resonance.logic.planner import TradeMarketUnavailable
 from maa_resonance.logic.planner import WULINYUAN_CITY_NAME
 from maa_resonance.logic.planner import WULINYUAN_TRADE_ENABLED
 from maa_resonance.logic.planner import calculate_product_buy_lot
+from maa_resonance.logic.planner import effective_product_buy_lot
+from maa_resonance.logic.planner import get_observed_product_buy_lot
+from maa_resonance.logic.planner import js_round
 from maa_resonance.logic.planner import load_columba_trade_data
 from maa_resonance.logic.planner import load_default_tired_data
 from maa_resonance.logic.planner import load_station_world_coords
 from maa_resonance.logic.planner import normalize_city_name
-from maa_resonance.logic.trade_parser import match_trade_good
+from maa_resonance.logic.planner import product_buy_lot_trusted
+from maa_resonance.logic.trade_parser import in_exchange_cargo_row, verified_exchange_entries
+from maa_resonance.logic.trade_parser import initial_stock_depleted, match_trade_good, stock_overlays, trade_good_labels
 from maa_resonance.logic.trade_parser import parse_trade_tax_rate
+from maa_resonance.logic.trade_parser import trade_good_row_locked
 from maa_resonance.logic.trade_parser import trade_good_row_texts
 from maa_resonance.logic.trade_parser import trade_list_page_signature
 from maa_resonance.logic.trade_parser import trade_list_text_signature
 from maa_resonance.logic.trade_parser import visible_product_unlock_status
 from maa_resonance.logic.trade_parser import visible_product_unlock_status_from_texts
+from maa_resonance.logic.network_guard import is_network_poor_popup_pixels
 from maa_resonance.logic.travel_parser import travel_status_from_texts
-from maa_resonance.logic.travel_pickup import is_travel_hud
+from maa_resonance.logic.travel_pickup import cruise_hud_state, is_travel_hud
 from maa_resonance.logic.travel_pickup_runtime import run_pickup_window
+from maa_resonance.logic.pc_launch_recovery import classify_launch_screen
+from maa_resonance.logic.route_map import daily_checkin_ocr
 from utils.map_probe import destination_map_coordinate_probe
-from utils.map_probe import destination_map_vicinity_probe
+from utils.map_probe import (
+    DESTINATION_TITLE_ALIASES, destination_map_vicinity_probe, ensure_city_unlock_map_ready,
+    select_city_map_label,
+)
 
 
 TASK_ENTRY = "ReadAccountPrestige"
@@ -93,6 +125,7 @@ CARGO_TASK_ENTRY = "ReadAccountCargoCapacity"
 ACCOUNT_PROFILE_TASK_ENTRY = "ReadAccountProfile"
 LAUNCH_GAME_TASK_ENTRY = "LaunchGame"
 MANUAL_TWO_CITY_TASK_ENTRY = "ManualTwoCityBusiness"
+IMPACT_DRILL_BUTTON_LABELS = ["撞击脱离", "撞击脫离", "撞击脱離", "撞击脫離", "撞击准备"]
 AUTO_TWO_CITY_TASK_ENTRY = "AutoTwoCityBusiness"
 AUTO_TWO_CITY_EXCLUDE_OPTION = "AutoTwoCityExcludeCities"
 TRADE_WULINYUAN_DEFAULT_ENABLED = WULINYUAN_TRADE_ENABLED
@@ -137,20 +170,21 @@ BUY_BOOK_TOOL_TARGET = (1082, 104)
 BUY_BOOK_MENU_TARGET = (1082, 162)
 BUY_BOOK_INCREMENT_TARGET = (827, 387)
 BUY_BOOK_CONFIRM_TARGET = (966, 537)
-BUY_HAGGLE_BUTTON_TARGET = (1177, 461)
 BUY_BOOK_MENU_USE_BUTTON_X = 922
 BUY_BOOK_MENU_FALLBACK_TARGETS = ((1082, 162), (1082, 206), (1050, 162))
-BUY_BOOK_MENU_CLOSE_TARGETS = ((1082, 104), (450, 100), (83, 36))
+BUY_BOOK_MENU_CLOSE_TARGETS = ((1082, 104), (450, 100))
 BUY_BOOK_TOOL_ROI = [980, 70, 180, 65]
 BUY_BOOK_MENU_ROI = [880, 90, 330, 270]
 BUY_BOOK_MENU_PANEL_ROI = [560, 60, 480, 660]
 BUY_BOOK_POPUP_ROI = [300, 150, 720, 440]
 BUY_BOOK_CONFIRM_ROI = [880, 500, 200, 90]
 BUY_HAGGLE_BUTTON_ROI = [1080, 405, 190, 120]
-BUY_HAGGLE_PERCENT_ROI = [988, 450, 54, 25]
+BUY_HAGGLE_PERCENT_ROI = [988, 446, 68, 33]
 BUY_CART_SELECTED_ROI = [860, 80, 400, 90]
 BUY_GOODS_LIST_ROI = [500, 105, 430, 585]
-BUY_PAGE_READY_TEXTS = ["预计买入", "全部买入", "全部取消"]
+# Both pages have 全部取消 once anything is selected. It is a cart control,
+# never evidence for the direction of a trade.
+BUY_PAGE_READY_TEXTS = ["预计买入", "全部买入", "买入总价", "砍价幅度"]
 BUY_PAGE_CARGO_LOAD_ROI = [880, 360, 390, 72]
 BUY_PAGE_CARGO_LOAD_PROBE_ROI = [1070, 360, 210, 72]
 BUY_PAGE_TAX_RATE_ROI = [880, 480, 390, 75]
@@ -195,7 +229,7 @@ PRE_BUY_SKIP_RESTOCK_LOSS_RATIO = 0.50
 SELL_CART_SELECTED_ROI = [860, 80, 400, 90]
 SELL_CONFIRM_BUTTON_ROI = [880, 585, 360, 115]
 SELL_CONFIRM_BUTTON_TARGET = (1056, 647)
-SELL_PAGE_READY_TEXTS = ["预计卖出", "全部卖出", "全部出售", "全部取消"]
+SELL_PAGE_READY_TEXTS = ["预计卖出", "全部卖出", "全部出售", "卖出总价", "抬价幅度"]
 SELL_ALL_TEXTS = ["全部卖出", "全部出售"]
 SELL_CONFIRM_TEXTS = ["确认卖出", "确认出售", "卖出", "出售"]
 SELL_REPORT_TEXTS = ["卖出结算报告", "出售结算报告", "触碰空白区域退出"]
@@ -252,9 +286,8 @@ PRODUCT_SCAN_REQUIRED_STATUSES = {
     PRODUCT_STATUS_NEVER_SCANNED,
 }
 PRODUCT_SCAN_MAX_PAGES = 8
-PRODUCT_SCAN_BUY_LOT_TRUST_RATIO = 3.0
-PRODUCT_SCAN_BUY_LOT_MIN_TRUST_RATIO = 0.5
 PRODUCT_SCAN_OBSERVED_BUY_LOT_MAX = 99999
+PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO = 1.5  # Triggers conflict checks only, not a lot size cap.
 PRODUCT_SCAN_MISSING_TRADE_FIELD_RETRY_LIMIT = 2
 PRODUCT_SCAN_SCALED_LOT_ROI_LIMIT = 3
 PRODUCT_SCAN_SAVED_FALLBACK_MAX_MISSING = 1
@@ -262,6 +295,7 @@ PRODUCT_SCAN_SAVED_FALLBACK_MAX_DEVIATION_RATIO = 0.20
 BUY_BOOK_MENU_TEXTS = ["使用进货书", "使用进货采购书", "进货采购书", "进货采买书", "进货书", "采购书", "采买书"]
 BUY_BOOK_POPUP_TEXTS = ["是否使用", "增加交易品库存", "确认"]
 BUY_HAGGLE_BUTTON_TEXTS = ["议价", "砍价", "降价", "抬价"]
+HAGGLE_RETRY_BUTTON = r"^(?:再交涉|重新交涉)(?:\s*[xX×ｘＸ]\s*[1１])?$"
 BUY_HAGGLE_UNAVAILABLE_TEXTS = ["议价次数不足", "砍价次数不足", "降价次数不足", "抬价次数不足"]
 BUY_HAGGLE_BOOK_POPUP_TEXTS = [
     "议价次数不足",
@@ -275,10 +309,10 @@ BUY_HAGGLE_BOOK_POPUP_TEXTS = [
 ]
 BUY_HAGGLE_BOOK_POPUP_ROI = [250, 220, 780, 360]
 BUY_HAGGLE_BOOK_CONFIRM_ROI = [880, 500, 200, 90]
-BUY_HAGGLE_BOOK_CONFIRM_TARGET = (966, 537)
 BUY_HAGGLE_BOOK_CANCEL_ROI = [250, 500, 220, 90]
 BUY_HAGGLE_BOOK_CANCEL_TARGET = (315, 537)
 HAGGLE_ACTION_TIMEOUT_SECONDS = 180.0
+HAGGLE_SETTLE_MAX_READS = 8
 HAGGLE_BOOK_MAX_USES_PER_TRADE = 1
 FATIGUE_MEDICINE_RESOURCES = {
     "提神棒棒糖": {"restore": 60, "limit_key": "lollipop_use_limit"},
@@ -339,7 +373,7 @@ FATIGUE_BENTO_PAGE_TEXTS = ["BENTOCABINET", "BOXMEAL", "工作餐", "全部使�
 FATIGUE_BENTO_ALL_TEXTS = ["全部使用", "全都使用", "全部使"]
 FATIGUE_BENTO_ALL_ROI = [780, 360, 420, 130]
 FATIGUE_BENTO_SHORTAGE_TEXTS = ["便当余量不足", "余量不足", "数量不足", "不足"]
-FATIGUE_BENTO_CONFIRM_TEXTS = ["补充", "确认", "确定"]
+FATIGUE_CONFIRM_TEXTS = ["补充", "确认", "确定"]
 FATIGUE_BENTO_SUCCESS_TEXTS = ["疲劳值已消除", "已消除", "恢复成功", "疲劳已恢复"]
 FATIGUE_BENTO_CONFIRM_PROMPT_TEXTS = ["确定", "确认", "完成", "关闭", "知道了"]
 FATIGUE_MEDICINE_POPUP_TEXTS = ["请选择补充次数", "当前疲劳值", "补充后疲劳值", "持有数量", "拥有数量", "补充"]
@@ -355,43 +389,19 @@ FATIGUE_MEDICINE_CARD_ROIS = {
     "仙人掌提神跳糖": [540, 450, 240, 210],
 }
 FATIGUE_MEDICINE_COUNT_ROIS = {
-    "提神棒棒糖": [
-        [690, 248, 75, 75],
-        [650, 220, 135, 110],
-        [630, 210, 160, 125],
-    ],
-    "提神口香糖": [
-        [930, 248, 85, 75],
-        [890, 220, 155, 110],
-        [865, 210, 180, 125],
-    ],
-    "仙人掌提神跳糖": [
-        [690, 508, 75, 75],
-        [650, 480, 135, 110],
-        [630, 470, 160, 125],
-    ],
+    "提神棒棒糖": [[658, 284, 87, 30], [658, 282, 84, 34]],
+    "提神口香糖": [[898, 284, 87, 30], [898, 282, 84, 34]],
+    "仙人掌提神跳糖": [[658, 541, 87, 30], [658, 539, 84, 34]],
 }
 FATIGUE_MEDICINE_CARD_UNAVAILABLE_TEXTS = ["获取途径", "不在范围内", "库存不足", "数量不足", "无库存", "没有可用"]
-FATIGUE_MEDICINE_FALLBACK_TARGETS = {
-    "提神棒棒糖": (660, 354),
-    "提神口香糖": (900, 354),
-    "仙人掌提神跳糖": (660, 613),
-}
 FATIGUE_HUASHI_ROI = [760, 420, 260, 235]
-FATIGUE_HUASHI_FALLBACK_TARGET = (900, 613)
 FATIGUE_HUASHI_SHOP_PROMPT_TEXTS = ["购买次数不足", "月度商会支援礼包", "商会支援礼包", "前往购买"]
-FATIGUE_HUASHI_NOTICE_TEXTS = ["本次消耗", "桦石", "恢复", "疲劳"]
-FATIGUE_HUASHI_CANCEL_TARGET = (345, 503)
+FATIGUE_HUASHI_NOTICE_TEXTS = ["消耗", "桦石", "恢复", "疲劳", *FATIGUE_CONFIRM_TEXTS]
 FATIGUE_DRINK_INFO_ANCHOR_TEXTS = ["前往休息区", "REST AREA", "RESTAREA", "休息区"]
 FATIGUE_DRINK_INFO_DISMISS_TARGET = (640, 650)
 FATIGUE_DRINK_INFO_TEXTS = ["剩余次数", "剩余", "次数", "今日", "每日", "喝酒", "饮酒", r"\d+\s*/\s*\d+"]
 FATIGUE_DRINK_INFO_COUNT_KEYWORDS = ["银枝气泡水", "气泡水", "免材料次数", "材料次数", "免费次数", "剩余次数", "休息区"]
-FATIGUE_DRINK_INFO_RATIO_RE = re.compile(r"(\d{1,2})\s*[/／|｜丨\\lI]\s*(\d{1,2})")
-FATIGUE_DRINK_ENTRY_TARGET = (1112, 343)
-FATIGUE_DRINK_SKIP_CONFIRM_CHECKBOX_TARGET = (562, 670)
-FATIGUE_DRINK_SKIP_CONFIRM_BUTTON_TARGET = (963, 505)
-FATIGUE_DRINK_REPEAT_CONFIRM_CHECKBOX_TARGET = (580, 672)
-FATIGUE_DRINK_REPEAT_CONFIRM_BUTTON_TARGET = (963, 505)
+FATIGUE_DRINK_INFO_RATIO_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[/／|｜丨\\lI]\s*(\d{1,2})(?!\d)")
 MANUAL_TWO_CITY_TRAVEL_STALL_SECONDS = 75.0
 MANUAL_TWO_CITY_TRAVEL_STALL_MIN_HITS = 8
 MANUAL_TWO_CITY_TRAVEL_STALL_MAX_RESTARTS = 1
@@ -449,11 +459,19 @@ CITY_UNLOCK_TARGETS = (
     "云岫桥基地",
     "栖羽站",
     "岚心城",
+    "黑月游乐城",
+    "维蒂林场",
+    "塔图站",
 )
 CITY_UNLOCK_STATUS_LABELS = {
     "available": "开放",
     "unavailable": "未开放",
     "unknown": "未知",
+}
+CITY_PANEL_NAMES = {
+    alias: city
+    for city in CITY_UNLOCK_TARGETS
+    for alias in DESTINATION_TITLE_ALIASES.get(city, [city])
 }
 
 _PRESTIGE_STATE: dict[str, Any] = {}
@@ -556,6 +574,13 @@ def _append_user_log(
     data: dict[str, Any] | None = None,
 ) -> None:
     try:
+        # The two entries share the downstream trade pipeline. An explicit
+        # startup run ID takes precedence over the preceding task's state.
+        if task_entry == MANUAL_TWO_CITY_TASK_ENTRY and (
+            not run_id or run_id == _MANUAL_TWO_CITY_STATE.get("run_id")
+        ):
+            task_entry = _manual_two_city_current_task_entry()
+            run_id = run_id or str(_MANUAL_TWO_CITY_STATE.get("run_id") or "")
         log_dir = _task_dir(task_entry)
         log_dir.mkdir(parents=True, exist_ok=True)
         record: dict[str, Any] = {
@@ -588,9 +613,121 @@ def _start_user_log(task_entry: str, run_id: str, message: str) -> None:
 class LaunchGameStartAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         run_id = f"launch-{int(time.time())}"
-        _start_user_log(LAUNCH_GAME_TASK_ENTRY, run_id, "启动游戏：正在检查游戏是否已在前台运行。")
+        _start_user_log(LAUNCH_GAME_TASK_ENTRY, run_id, "启动游戏：正在检查游戏画面。")
         _json_payload("launch_game_start", {"ok": True, "run_id": run_id})
         return True
+
+
+
+
+@AgentServer.custom_action("pc_launch_game_recover")
+class PcLaunchGameRecoverAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        started = time.monotonic()
+        deadline = started + 60.0
+        hard_deadline = started + 3600.0
+        prompts = {"title": "已点击进入游戏的标题提示。", "download": "已点击游戏内资源更新确认。",
+                   "notice": "已点击公告退出区域。", "reward": "已点击登录奖励的退出区域。",
+                   "promotion": "已点击活动宣传页退出区域，等待确认主界面。"}
+        attempts = dict.fromkeys(prompts, 0)
+        high_water = {}
+        waiting_for_update = False
+        received_frame = False
+        activity_returns = 0
+        awaiting_lobby_confirmation = False
+        while time.monotonic() < min(deadline, hard_deadline):
+            # The generic screenshot guard may click network dialogs. LaunchGame only handles
+            # its own recognised prompts after checking the same frame for authentication.
+            image = _raw_screencap(context)
+            if image is not None and image.shape[:2] != (720, 1280):
+                height, width = image.shape[:2]
+                _append_user_log(
+                    LAUNCH_GAME_TASK_ENTRY,
+                    f"PC 控制器输出 {width}×{height}，请将游戏客户区调整为 16:9 并保持短边缩放到 720。",
+                    level="error", event="pc_launch_game_frame_failed",
+                )
+                return False
+            delay = 1.0
+            saw_lobby = False
+            if image is not None and image.any():
+                received_frame = True
+                entries = ocr_roi(context, image, "PcLaunchGameScreenOcr", [0, 0, 1280, 720], include_score=True)
+                screen = classify_launch_screen(entries)
+                if screen.kind == "auth":
+                    _append_user_log(LAUNCH_GAME_TASK_ENTRY, "请在游戏窗口手工完成账号登录或身份验证，然后重新运行启动游戏。",
+                                     level="error", event="pc_launch_game_manual_login")
+                    return False
+                if screen.kind == "manual":
+                    _append_user_log(LAUNCH_GAME_TASK_ENTRY, "游戏提示需要人工处理客户端更新、下载异常或退出，请查看当前窗口。",
+                                     level="error", event="pc_launch_game_manual_update")
+                    return False
+                if screen.kind == "progress":
+                    previous = high_water.get(screen.stage)
+                    if previous is None or any(now > old for now, old in zip(screen.progress, previous)):
+                        deadline = time.monotonic() + 300.0
+                        high_water[screen.stage] = screen.progress if previous is None else tuple(
+                            max(now, old) for now, old in zip(screen.progress, previous)
+                        )
+                        if not waiting_for_update:
+                            _append_user_log(LAUNCH_GAME_TASK_ENTRY, "游戏正在下载、安装或校验资源，等待更新完成。",
+                                             event="pc_launch_game_update_progress")
+                    waiting_for_update = True
+                    delay = 2.0
+                # The prompt can linger over a loading transition. Exhausting the
+                # input budget only stops further clicks, not observation. Never
+                # extend the existing deadline for an exhausted prompt.
+                elif screen.point is not None and attempts[screen.kind] < 3:
+                    attempts[screen.kind] += 1
+                    if not run_guarded_click(context, "PcLaunchGamePromptClick", *screen.point):
+                        return False
+                    if attempts[screen.kind] == 1:
+                        _append_user_log(LAUNCH_GAME_TASK_ENTRY, prompts[screen.kind],
+                                         event=f"pc_launch_game_clicked_{screen.kind}")
+                    if screen.kind == "download":
+                        deadline = time.monotonic() + 300.0
+                        waiting_for_update = True
+                    else:
+                        deadline = time.monotonic() + 60.0
+                        waiting_for_update = False
+                    delay = 4.0 if screen.kind == "download" else 2.0
+                elif screen.kind == "activity":
+                    from maa_resonance.logic.daily_routine import (
+                        TOP_HOME_POINT, is_top_back_button_visible, is_top_home_button_visible,
+                    )
+                    if (activity_returns < 2 and is_top_home_button_visible(image)
+                            and is_top_back_button_visible(image)):
+                        activity_returns += 1
+                        if not run_guarded_click(context, "PcLaunchActivityHome", *TOP_HOME_POINT):
+                            return False
+                        delay = 2.0
+                elif screen.kind == "exchange":
+                    # Already in-game. WakeUp owns navigation out of the exchange.
+                    return True
+                elif screen.kind == "observe":
+                    saw_lobby = any(getattr(context.run_recognition(node, image), "hit", False) for node in
+                                    ("StateRecoveryMainMapReadyByTemplate", "StateRecoveryMainMapReadyByOcr"))
+                    if saw_lobby:
+                        if awaiting_lobby_confirmation:
+                            return True
+                        # A cold login can briefly show the lobby before the daily calendar covers it.
+                        delay = 3.0
+                    elif any(getattr(context.run_recognition(node, image), "hit", False) for node in (
+                            "LaunchGameAlreadyRunningTravelEvent", "LaunchGameAlreadyRunningTravelHud",
+                            "LaunchGameAlreadyRunningBattleSelector", "LaunchGameAlreadyRunningFightActive")):
+                        return True
+            awaiting_lobby_confirmation = saw_lobby
+            if not sleep_with_stop(context, delay):
+                return False
+        if waiting_for_update:
+            _append_user_log(LAUNCH_GAME_TASK_ENTRY, "游戏资源更新未在限定时间内完成，请检查下载进度、网络和可用空间。",
+                             level="error", event="pc_launch_game_update_timeout")
+        elif received_frame:
+            _append_user_log(LAUNCH_GAME_TASK_ENTRY, "未能确认游戏已进入主界面、行车或战斗，请检查当前窗口并手工处理。",
+                             level="error", event="pc_launch_game_unrecognized")
+        else:
+            _append_user_log(LAUNCH_GAME_TASK_ENTRY, "等待 PC 游戏画面超时，一直没有截图或仅收到纯黑截图，请还原游戏窗口并重试。",
+                             level="error", event="pc_launch_game_frame_failed")
+        return False
 
 
 @AgentServer.custom_action("launch_game_already_running")
@@ -598,7 +735,9 @@ class LaunchGameAlreadyRunningAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _argv_param(argv)
         source = str(params.get("source") or "unknown").strip()
-        if source.startswith("travel"):
+        if source == "battle_selector":
+            message = "启动游戏：当前在作战选关页，跳过启动应用。"
+        elif source.startswith("travel"):
             message = "启动游戏：检测到游戏已在行车途中，跳过启动应用。"
         else:
             message = "启动游戏：检测到游戏已在运行，跳过启动应用，直接进入状态恢复。"
@@ -795,11 +934,19 @@ def _texts_contain_any(texts: list[str], expected: list[str]) -> bool:
     return any(clean_text(item) and clean_text(item) in text for item in expected for text in cleaned)
 
 
-def _ocr_entries_from_detail(detail: Any) -> list[dict[str, Any]]:
+def _ocr_entries_from_detail(
+    detail: Any, *, verified: bool = False, include_score: bool = False,
+) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    seen: set[tuple[str, int, int, int, int]] = set()
+    seen: dict[tuple[str, int, int, int, int], int] = {}
 
     def add_result(result: Any) -> None:
+        score = result.get("score") if isinstance(result, dict) else getattr(result, "score", None)
+        if verified:
+            # all_results also contains candidates rejected by MaaFramework.
+            # A hit elsewhere in the frame does not qualify this individual box.
+            if not trusted_entry({"score": score}, min_score=0.7):
+                return
         text = getattr(result, "text", None)
         if text is None and isinstance(result, dict):
             text = result.get("text")
@@ -832,10 +979,18 @@ def _ocr_entries_from_detail(detail: Any) -> list[dict[str, Any]]:
             "center_x": x + w / 2,
             "center_y": y + h / 2,
         }
+        if include_score:
+            item["score"] = entry_score({"score": score})
         key = (item["text"], x, y, w, h)
         if key not in seen:
-            seen.add(key)
+            seen[key] = len(entries)
             entries.append(item)
+        elif include_score and item["score"] is not None:
+            # Maa returns a box in all/filtered/best. A repeated box is one
+            # observation. Keep different texts at that position for vetoes.
+            old = entries[seen[key]]
+            if old["score"] is None or item["score"] > old["score"]:
+                old["score"] = item["score"]
 
     def visit(value: Any) -> None:
         if value is None:
@@ -854,8 +1009,8 @@ def _ocr_entries_from_detail(detail: Any) -> list[dict[str, Any]]:
     return entries
 
 
-def _ocr_entries(argv: CustomAction.RunArg) -> list[dict[str, Any]]:
-    return _ocr_entries_from_detail(getattr(argv, "reco_detail", None))
+def _ocr_entries(argv: CustomAction.RunArg, *, include_score: bool = False) -> list[dict[str, Any]]:
+    return _ocr_entries_from_detail(getattr(argv, "reco_detail", None), include_score=include_score)
 
 
 def _int_param(params: dict[str, Any], key: str, default: int, *, minimum: int | None = None) -> int:
@@ -1341,6 +1496,22 @@ def _city_trade_read_meta_by_city(*values: Any) -> dict[str, dict[str, Any]]:
     }
 
 
+def _city_panel_titles(texts: list[str]) -> set[str]:
+    return {CITY_PANEL_NAMES[name] for text in texts if (name := clean_text(text)) in CITY_PANEL_NAMES}
+
+
+def _city_panel_texts(detail: Any, city: str) -> list[str]:
+    """Bind the status to one title from the same OCR frame, never the map or description."""
+    entries = _ocr_entries_from_detail(detail, verified=True)
+    titles = _city_panel_titles([
+        item["text"] for item in entries
+        if 720 <= item["center_x"] <= 1060 and 90 <= item["center_y"] <= 150
+    ])
+    if titles != {normalize_city_name(city)}:
+        return []
+    return [item["text"] for item in entries]
+
+
 def _city_unlock_probe_map(value: Any) -> dict[str, dict[str, Any]]:
     probes: dict[str, dict[str, Any]] = {}
     if not isinstance(value, dict):
@@ -1356,6 +1527,11 @@ def _city_unlock_probe_map(value: Any) -> dict[str, dict[str, Any]]:
             "status": status,
             "texts": [str(text) for text in (raw_item.get("texts") or []) if str(text).strip()][:40],
         }
+        # Legacy scans can contain evidence from a different city's panel.
+        # Only invalidate an explicit conflict, not older status-only caches.
+        titles = _city_panel_titles(item["texts"])
+        if titles and city_name not in titles:
+            continue
         for key in ("observed_at", "source"):
             if str(raw_item.get(key) or "").strip():
                 item[key] = str(raw_item[key]).strip()
@@ -1378,6 +1554,8 @@ def _profile_result_from_account_config(payload: dict[str, Any]) -> dict[str, An
         result["cargo_capacity"] = trade.get("cargo_capacity")
     if isinstance(trade.get("prestige_by_city"), dict):
         result["prestige_by_city"] = dict(trade.get("prestige_by_city") or {})
+    if isinstance(trade.get("prestige_value_by_city"), dict):
+        result["prestige_value_by_city"] = dict(trade["prestige_value_by_city"])
     if isinstance(trade.get("role_resonance"), dict):
         result["role_resonance"] = dict(trade.get("role_resonance") or {})
     if isinstance(trade.get("available_cities"), list):
@@ -1568,6 +1746,7 @@ def _compact_account_profile(result: dict[str, Any], *, uid: str) -> dict[str, A
         "trade": {
             "cargo_capacity": cargo_capacity,
             "prestige_by_city": prestige,
+            "prestige_value_by_city": dict(result.get("prestige_value_by_city") or {}),
             "available_cities": available,
             "unavailable_cities": unavailable,
             "unknown_cities": unknown,
@@ -1717,6 +1896,7 @@ def _initial_city_unlock_state() -> dict[str, Any]:
     return {
         "ok": False,
         "task_entry": CITY_UNLOCK_TASK_ENTRY,
+        "check_initial_zoom": True,
         "uid": _current_profile_uid(),
         "profile_read_run_id": time.strftime("%Y%m%d_%H%M%S"),
         "completed_parts": [],
@@ -1865,6 +2045,7 @@ def _city_unlock_should_probe(city: str, *, reset: bool = False, probe_mode: str
 
 def _record_city_unlock_probe(city: str, texts: list[str], *, reset: bool = False) -> dict[str, Any]:
     state = _city_unlock_state(reset=reset)
+    state.pop("select_city_label", None)
     run_id = str(state.get("profile_read_run_id") or "")
     city_name = str(city or "").strip()
     if normalize_city_name(city_name) == WULINYUAN_CITY_NAME and _trade_wulinyuan_disabled():
@@ -1904,10 +2085,11 @@ def _record_city_unlock_probe(city: str, texts: list[str], *, reset: bool = Fals
     effective_status = status
     if status == "unknown" and previous_status in {"available", "unavailable"}:
         effective_status = previous_status
-    state.setdefault("city_unlock_probe", {})[probe_key] = {
-        "status": effective_status,
-        "texts": texts[:20],
-    }
+    if effective_status == status:
+        state.setdefault("city_unlock_probe", {})[probe_key] = {
+            "status": effective_status,
+            "texts": texts[:20],
+        }
     stored_texts = state.setdefault("unavailable_city_texts", [])
     for text in texts[:20]:
         if text not in stored_texts:
@@ -2054,10 +2236,10 @@ def _configured_role_resonance_roles(uid: Any) -> set[str]:
 
 
 def _role_catalog_fingerprint(role_names: tuple[str, ...] | None = None) -> str:
-    """Identify the role names and resonance limits understood by this scanner."""
+    """Refresh earlier badge readings once when smart scanning is enabled."""
     roles = sorted(set(load_role_names() if role_names is None else role_names))
     catalog = [(role, role_resonance_max(role)) for role in roles]
-    payload = json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    payload = json.dumps(["corner-v1", catalog], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
@@ -2116,6 +2298,7 @@ def _parse_role_resonance_page(
     texts: list[str],
     entries: list[dict[str, Any]],
     image: Any = None,
+    context: Context | None = None,
 ) -> dict[str, Any]:
     visible_roles = visible_role_names_from_entries(entries, role_names)
     page_roles = parse_role_resonance_from_entries(entries, role_names, weighted=True)
@@ -2124,6 +2307,23 @@ def _parse_role_resonance_page(
     if image is not None and entries:
         try:
             badge_roles = parse_role_badges_from_image(image, entries, role_names, weighted=True)
+            # Re-read visible cards once before swiping. Use name boxes and
+            # badges from the same fresh frame so a settling list cannot pair
+            # an old name with the portrait now occupying that position.
+            uncertain = {role for role in visible_roles if badge_roles.get(role, (0, 0))[1] < 8}
+            if uncertain and context is not None:
+                fresh = _manual_two_city_screencap(context)
+                detail = _manual_two_city_ocr_detail_from_image(
+                    context, f"RoleBadgeRecheck{page_index:03d}", ".+", fresh,
+                )
+                fresh_entries = _ocr_entries_from_detail(detail, verified=True)
+                if fresh_entries:
+                    fresh_badges = parse_role_badges_from_image(
+                        fresh, fresh_entries, role_names, weighted=True,
+                    )
+                    for role in uncertain & fresh_badges.keys():
+                        if fresh_badges[role][1] > badge_roles.get(role, (0, 0))[1]:
+                            badge_roles[role] = fresh_badges[role]
         except Exception as exc:
             _append_user_log(
                 ROLE_RESONANCE_TASK_ENTRY,
@@ -2232,7 +2432,7 @@ def _role_page_image_from_context(context: Context, page_index: int, detail: Any
         )
 
     try:
-        image = context.tasker.controller.post_screencap().wait().result
+        image = _raw_screencap(context)
         if _image_size(image) > 0:
             return image
     except Exception as exc:
@@ -2592,7 +2792,9 @@ def _complete_role_resonance_read(role_names: tuple[str, ...], *, scan_mode: str
         unresolved_roles = sorted(role for role in role_names if role not in resonance)
     if seen_roles:
         for role in unresolved_roles:
-            resonance[role] = previous_roles.get(role, -1) if partial_scan else -1
+            # A missing badge on a visible card cannot disprove an earlier
+            # result for this account. Leave it unresolved for the next scan.
+            resonance[role] = previous_roles.get(role, -1) if partial_scan or role in seen_roles else -1
     if partial_scan:
         # A missing-role/catalog scan must not erase previously read roles or
         # invent ownership for catalog entries that were never seen.
@@ -2686,7 +2888,20 @@ class ProfilePrestigeReadAction(CustomAction):
 @AgentServer.custom_action("profile_uid_read")
 class ProfileUidReadAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        payload = _record_profile_uid(_ocr_texts(argv))
+        identity_state = _MANUAL_TWO_CITY_STATE or {}
+        expected_uid = (
+            str(identity_state.get("account_identity_uid") or "").strip()
+            if identity_state.get("account_identity_confirmed")
+            else ""
+        )
+        texts = _resolve_account_uid_texts_with_drawer_fallback(
+            context,
+            argv,
+            _ocr_texts(argv),
+            prefix="ProfileUidDrawer",
+            expected_uid=expected_uid,
+        )
+        payload = _record_profile_uid(texts)
         _json_payload("profile_uid_read", payload)
         return bool(payload.get("ok"))
 
@@ -2694,9 +2909,18 @@ class ProfileUidReadAction(CustomAction):
 @AgentServer.custom_action("profile_cargo_read")
 class ProfileCargoReadAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        payload = _record_cargo_capacity(_ocr_texts(argv))
+        entries = _ocr_entries_from_detail(getattr(argv, "reco_detail", None), include_score=True)
+        # Shared by the prestige drawer and the exchange. In particular the
+        # exchange fallback is a full-frame OCR, also containing the wallet.
+        left, top, width, height = ((500, 248, 180, 58)
+                                    if getattr(argv, "node_name", "") == "AccountProfilePrestigeCargoOcr"
+                                    else BUY_PAGE_CARGO_LOAD_PROBE_ROI)
+        field = [e for e in entries if left <= e["center_x"] < left + width and top <= e["center_y"] < top + height
+                 and re.search(r"\d", e["text"])]
+        texts = [e["text"] for e in field] if all(trusted_entry(e, min_score=.7) for e in field) else []
+        payload = _record_cargo_capacity(texts)
         _json_payload("profile_cargo_read", payload)
-        return True
+        return bool(payload.get("ok"))
 
 
 @AgentServer.custom_action("profile_cargo_start")
@@ -2810,6 +3034,7 @@ class ProfileRoleResonancePageReadAction(CustomAction):
                 texts=texts,
                 entries=entries,
                 image=image,
+                context=context,
             )
             elapsed_ms = int((time.perf_counter() - started_at) * 1000)
             payload["elapsed_ms"] = elapsed_ms
@@ -2901,7 +3126,7 @@ class ProfileCityUnlockProbeAction(CustomAction):
         params = _argv_param(argv)
         city = str(params.get("city") or "").strip()
         reset = bool(params.get("reset"))
-        texts = _ocr_texts(argv)
+        texts = _city_panel_texts(getattr(argv, "reco_detail", None), city)
         payload = _record_city_unlock_probe(city, texts, reset=reset)
         _json_payload("profile_city_unlock_probe", payload)
         return True
@@ -2924,6 +3149,7 @@ class ProfileCityUnlockMoveToCityAction(CustomAction):
         params = _argv_param(argv)
         city = str(params.get("city") or params.get("destination_city") or "").strip()
         state = _city_unlock_state(reset=bool(params.get("reset")))
+        state.pop("select_city_label", None)
         run_id = str(state.get("profile_read_run_id") or "")
         if normalize_city_name(city) == WULINYUAN_CITY_NAME and _trade_wulinyuan_disabled():
             _mark_wulinyuan_disabled_for_city_unlock(state)
@@ -2958,7 +3184,12 @@ class ProfileCityUnlockMoveToCityAction(CustomAction):
                 data={"city": city, "city_index": city_index, "target_count": len(CITY_UNLOCK_TARGETS)},
             )
         try:
-            payload = destination_map_vicinity_probe(context, {**params, "destination_city": city})
+            # Smart scans can skip the first N cities. Only the first actual
+            # probe after opening this map can retry the pipeline's zoom click.
+            payload = destination_map_vicinity_probe(context, {
+                **params, "destination_city": city, "city_unlock_scan": True,
+                "check_initial_zoom": state.pop("check_initial_zoom", False),
+            })
         except Exception as exc:
             payload = {
                 "ok": False,
@@ -2966,6 +3197,22 @@ class ProfileCityUnlockMoveToCityAction(CustomAction):
                 "error": f"{type(exc).__name__}: {exc}",
                 "traceback": traceback.format_exc(limit=6),
             }
+        if getattr(context.tasker, "stopping", False) is True or payload.get("reason") == "stopped":
+            return False
+        if payload.get("reason") == "city_overlay_unresolved":
+            _append_user_log(
+                CITY_UNLOCK_TASK_ENTRY, f"{city} 定位前地图仍被遮挡，停止本次扫描。",
+                run_id=run_id, level="error", event="city_unlock_overlay_unresolved",
+            )
+            _json_payload("profile_city_unlock_move_to_city", payload)
+            return False
+        if (payload.get("reason") in {"locate_map_failed", "initial_zoom_unconfirmed",
+                                      "map_drag_stalled", "drag_plan_unavailable", "max_steps_reached",
+                                      "station_without_world_coordinate", "target_visible_not_verified"}
+                and payload.get("zoom_retry") not in {"click_failed", "stopped", "screencap_failed"}
+                and len(payload.get("clicked_points", [])) < _int_param(params, "click_count", 3)):
+            # Permit at most one fallback and only within the station budget.
+            state["select_city_label"] = city
         if city:
             if payload.get("ok"):
                 _append_user_log(
@@ -2988,12 +3235,44 @@ class ProfileCityUnlockMoveToCityAction(CustomAction):
         return True
 
 
+@AgentServer.custom_action("profile_city_unlock_select")
+class ProfileCityUnlockSelectAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        city = _argv_param(argv).get("city")
+        if not city or _city_unlock_state().pop("select_city_label", None) != city:
+            return False
+        return select_city_map_label(context, argv.box, city)
+
+
+@AgentServer.custom_action("profile_city_unlock_close_detail")
+class ProfileCityUnlockCloseDetailAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        # The game may open a merchandise tooltip above a station. Confirm
+        # the map even for the last station before returning to the lobby.
+        ok = ensure_city_unlock_map_ready(context)
+        if not ok:
+            _append_user_log(
+                CITY_UNLOCK_TASK_ENTRY, "城市详情关闭后未能确认地图，停止本次扫描。",
+                level="error", event="city_unlock_close_detail_failed",
+            )
+        return ok
+
+
 @AgentServer.custom_action("profile_city_unlock_complete")
 class ProfileCityUnlockCompleteAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         payload = _complete_city_unlock_read()
         _json_payload("profile_city_unlock_complete", payload)
         return True
+
+
+def _trade_market_log_suffix(result: dict[str, Any]) -> str:
+    market = result.get("market") or {}
+    if not market.get("refresh_time"):
+        return ""
+    stamp = time.strftime("%m-%d %H:%M", time.localtime(market["refresh_time"]))
+    source = "本地缓存" if market["source"] == "cache" else "国服接口"
+    return f" 行情来自{source}（{stamp}）。"
 
 
 @AgentServer.custom_action("manual_two_city_business_calculate")
@@ -3092,6 +3371,7 @@ class ManualTwoCityBusinessCalculateAction(CustomAction):
             state["account_profile_read_mode"] = account_read_mode
             state["account_profile_smart_scan_interval"] = smart_scan_interval
             state["completed_rounds"] = 0
+            state["round_legs_completed"] = 0
             state["strength_recovery_stop_pending"] = False
             state["product_scan_completed_cities"] = []
             state["transient_product_status_by_city"] = {}
@@ -3106,7 +3386,7 @@ class ManualTwoCityBusinessCalculateAction(CustomAction):
                 MANUAL_TWO_CITY_TASK_ENTRY,
                 (
                     f"手动双城预期收益：利润 {profit}，参考利润 {reference_profit}，"
-                    f"疲劳 {tired}，进货书 {restock}"
+                    f"疲劳 {tired}，进货书 {restock}。{_trade_market_log_suffix(result)}"
                 ),
                 run_id=run_id,
                 event="manual_two_city_business_calculated",
@@ -3259,6 +3539,7 @@ class AutoTwoCityBusinessCalculateAction(CustomAction):
             state["account_profile_read_mode"] = account_read_mode
             state["account_profile_smart_scan_interval"] = smart_scan_interval
             state["completed_rounds"] = 0
+            state["round_legs_completed"] = 0
             state["strength_recovery_stop_pending"] = False
             state["product_scan_completed_cities"] = []
             state["transient_product_status_by_city"] = {}
@@ -3270,7 +3551,7 @@ class AutoTwoCityBusinessCalculateAction(CustomAction):
                 (
                     f"自动双城规划完成：{result.get('start_city')} <-> {result.get('target_city')}，"
                     f"利润 {summary.get('profit')}，参考利润 {summary.get('reference_profit')}，"
-                    f"疲劳 {summary.get('tired')}，进货书 {summary.get('restock')}。"
+                    f"疲劳 {summary.get('tired')}，进货书 {summary.get('restock')}。{_trade_market_log_suffix(result)}"
                 ),
                 run_id=run_id,
                 event="auto_two_city_business_calculated",
@@ -3444,15 +3725,15 @@ def _fatigue_log_skip_once(state: dict[str, Any], resource: str, reason: str) ->
 
 
 def _fatigue_option_config_paths() -> list[Path]:
-    option_paths: list[Path] = []
-    for path in (
-        PROJECT_ROOT / "config" / "mxu-MaaResonance.json",
-        PROJECT_ROOT / "install" / "config" / "mxu-MaaResonance.json",
-        PROJECT_ROOT.parent / "install" / "config" / "mxu-MaaResonance.json",
-    ):
-        if path not in option_paths:
-            option_paths.append(path)
-    return option_paths
+    # Only the running installation owns the current task. A sibling or nested
+    # install may belong to a different account even if its task name matches.
+    path = PROJECT_ROOT / "config" / "mxu-MaaResonance.json"
+    try:
+        if path.resolve() == PROJECT_ROOT.resolve() / "config" / path.name:
+            return [path]
+    except (OSError, RuntimeError):
+        pass
+    return []
 
 
 def _mxu_config_api_ports() -> list[int]:
@@ -3465,12 +3746,14 @@ def _mxu_config_api_ports() -> list[int]:
         except Exception:
             continue
         settings = data.get("settings", {}) if isinstance(data, dict) else {}
+        if not isinstance(settings, dict):
+            continue
         try:
             port = int(settings.get("webServerPort") or 0)
         except (TypeError, ValueError):
             port = 0
-        if port > 0 and port not in ports:
-            ports.append(port)
+        if 0 < port <= 65535:
+            ports.extend(range(port, min(65536, port + MXU_WEB_API_MAX_PORT_ATTEMPTS)))
     for offset in range(MXU_WEB_API_MAX_PORT_ATTEMPTS):
         port = MXU_WEB_API_DEFAULT_PORT + offset
         if port not in ports:
@@ -3498,48 +3781,33 @@ def _mxu_http_json(
     return json.loads(body.decode("utf-8"))
 
 
-def _mxu_project_paths() -> set[str]:
-    paths: set[str] = set()
-    for path in (
-        PROJECT_ROOT,
-        PROJECT_ROOT / "install",
-        PROJECT_ROOT.parent / "install",
-    ):
-        try:
-            if path.exists():
-                paths.add(str(path.resolve()).lower())
-        except Exception:
-            paths.add(str(path).lower())
-    return paths
-
-
 def _mxu_interface_matches_project(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
     interface = payload.get("interface")
-    project_name = interface.get("name") if isinstance(interface, dict) else ""
-    if str(project_name or "").strip() != "MaaResonance":
+    if not isinstance(interface, dict) or interface.get("name") != "MaaResonance":
         return False
-    base_path = str(payload.get("basePath") or payload.get("dataPath") or "").strip()
-    if not base_path:
-        return True
     try:
-        normalized = str(Path(base_path).resolve()).lower()
-    except Exception:
-        normalized = base_path.lower()
-    project_paths = _mxu_project_paths()
-    if not project_paths:
-        return True
-    return (
-        normalized in project_paths
-        or normalized.endswith("\\maaresonance\\install")
-        or normalized.endswith("/maaresonance/install")
-    )
+        paths = [Path(payload[k]) for k in ("basePath", "dataPath") if payload.get(k)]
+        return bool(paths) and all(p.is_absolute() and p.resolve() == PROJECT_ROOT.resolve() for p in paths)
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return False
+
+
+def _mxu_save_checked(endpoint: str, original: dict, data: dict) -> None:
+    # MXU 2.3.0 replaces the whole snapshot. Refuse a stale write and check
+    # that the new values are visible to subsequent requests in this process.
+    if _mxu_http_json(endpoint) != original:
+        raise ValueError("config_changed")
+    receipt = _mxu_http_json(endpoint, method="PUT", payload=data, timeout=1.2)
+    if not isinstance(receipt, dict) or receipt.get("ok") is not True or _mxu_http_json(endpoint) != data:
+        raise ValueError("config_write_not_verified")
 
 
 def _mxu_find_config_api() -> tuple[str | None, dict[str, Any]]:
     global _MXU_CONFIG_API_BASE_URL
     errors: list[dict[str, Any]] = []
+    previously_connected = bool(_MXU_CONFIG_API_BASE_URL)
     candidate_bases: list[str] = []
     if _MXU_CONFIG_API_BASE_URL:
         candidate_bases.append(_MXU_CONFIG_API_BASE_URL)
@@ -3553,8 +3821,8 @@ def _mxu_find_config_api() -> tuple[str | None, dict[str, Any]]:
             payload = _mxu_http_json(f"{base_url}/interface", timeout=0.6)
         except Exception as exc:
             errors.append({"base_url": base_url, "error": f"{type(exc).__name__}: {exc}"})
-            if base_url == _MXU_CONFIG_API_BASE_URL:
-                _MXU_CONFIG_API_BASE_URL = None
+            # Keep the last known host as a hint, never as authorization.
+            # A transient outage must not switch later writes to the file.
             continue
         if _mxu_interface_matches_project(payload):
             _MXU_CONFIG_API_BASE_URL = base_url
@@ -3569,7 +3837,7 @@ def _mxu_find_config_api() -> tuple[str | None, dict[str, Any]]:
                 "errors": errors,
             }
         errors.append({"base_url": base_url, "error": "project_mismatch", "payload": payload})
-    return None, {"available": False, "errors": errors}
+    return None, {"available": False, "errors": errors, "previously_connected": previously_connected}
 
 
 def _fatigue_read_option_config_values_from_payload(
@@ -3633,6 +3901,16 @@ def _fatigue_read_option_config_values_via_mxu_api(
     }
 
 
+def _fatigue_has_unique_task(data: Any, task_name: str) -> bool:
+    # Maa task IDs are not MXU instance/selected-task UUIDs. Only a single
+    # matching entry in the active configuration can be identified by name.
+    instances = data.get("instances", []) if isinstance(data, dict) else []
+    return sum(
+        1 for instance in instances if isinstance(instance, dict)
+        for task in instance.get("tasks", []) if isinstance(task, dict) and task.get("taskName") == task_name
+    ) == 1
+
+
 def _fatigue_decrement_option_config_limit_via_mxu_api(
     resource: str,
     resource_type: str,
@@ -3675,10 +3953,11 @@ def _fatigue_decrement_option_config_limit_via_mxu_api(
             "api": api_info,
         }
     try:
-        data = _mxu_http_json(endpoint, timeout=0.8)
+        original = _mxu_http_json(endpoint, timeout=0.8)
+        data = copy.deepcopy(original)
     except Exception as exc:
         return {
-            "available": False,
+            "available": True,
             "updated": False,
             "resource": resource,
             "resource_type": resource_type,
@@ -3691,6 +3970,8 @@ def _fatigue_decrement_option_config_limit_via_mxu_api(
             "api": api_info,
         }
 
+    if not _fatigue_has_unique_task(data, task_name):
+        return {"available": True, "updated": False, "reason": "task_not_uniquely_identified"}
     changed = False
     updates: list[dict[str, Any]] = []
     observations: list[dict[str, Any]] = []
@@ -3731,7 +4012,7 @@ def _fatigue_decrement_option_config_limit_via_mxu_api(
     errors: list[dict[str, str]] = []
     if changed:
         try:
-            _mxu_http_json(endpoint, method="PUT", payload=data, timeout=1.2)
+            _mxu_save_checked(endpoint, original, data)
         except Exception as exc:
             errors.append({"path": endpoint, "error": f"{type(exc).__name__}: {exc}"})
     return {
@@ -3787,10 +4068,11 @@ def _fatigue_write_option_config_values_via_mxu_api(
             "api": api_info,
         }
     try:
-        data = _mxu_http_json(endpoint, timeout=0.8)
+        original = _mxu_http_json(endpoint, timeout=0.8)
+        data = copy.deepcopy(original)
     except Exception as exc:
         return {
-            "available": False,
+            "available": True,
             "updated": False,
             "paths": [endpoint],
             "updates": [],
@@ -3799,6 +4081,8 @@ def _fatigue_write_option_config_values_via_mxu_api(
             "api": api_info,
         }
 
+    if not _fatigue_has_unique_task(data, task_name):
+        return {"available": True, "updated": False, "reason": "task_not_uniquely_identified"}
     changed = False
     matched = False
     updates: list[dict[str, Any]] = []
@@ -3839,7 +4123,7 @@ def _fatigue_write_option_config_values_via_mxu_api(
     errors: list[dict[str, str]] = []
     if changed:
         try:
-            _mxu_http_json(endpoint, method="PUT", payload=data, timeout=1.2)
+            _mxu_save_checked(endpoint, original, data)
         except Exception as exc:
             errors.append({"path": endpoint, "error": f"{type(exc).__name__}: {exc}"})
     return {
@@ -3853,6 +4137,20 @@ def _fatigue_write_option_config_values_via_mxu_api(
         "errors": errors,
         "api": api_info,
     }
+
+
+def _mxu_save_file_checked(path: Path, original: str, data: dict) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        pending = Path(temp.name)
+    try:
+        pending.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        if path.read_text(encoding="utf-8") != original:
+            raise ValueError("config_changed")
+        os.replace(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
+    if json.loads(path.read_text(encoding="utf-8")) != data:
+        raise ValueError("disk_write_not_verified")
 
 
 def _fatigue_write_option_config_values_to_files(
@@ -3875,17 +4173,22 @@ def _fatigue_write_option_config_values_to_files(
             "updated": False,
             "reason": "empty_values",
             "paths": [str(path) for path in existing_paths],
-            "updates": updates,
+            "updates": [] if errors else updates,
             "observations": observations,
             "errors": errors,
         }
 
+    if len(existing_paths) != 1:
+        return {"updated": False, "reason": "config_not_uniquely_identified"}
     for option_path in existing_paths:
         try:
-            data = json.loads(option_path.read_text(encoding="utf-8"))
+            original = option_path.read_text(encoding="utf-8")
+            data = json.loads(original)
         except Exception as exc:
             errors.append({"path": str(option_path), "error": f"{type(exc).__name__}: {exc}"})
             continue
+        if not _fatigue_has_unique_task(data, task_name):
+            return {"updated": False, "reason": "task_not_uniquely_identified"}
         changed = False
         matched = False
         for instance in data.get("instances", []):
@@ -3922,13 +4225,13 @@ def _fatigue_write_option_config_values_to_files(
             observations.append({"path": str(option_path), "option_name": option_name, "reason": "missing_option"})
         if changed:
             try:
-                option_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                _mxu_save_file_checked(option_path, original, data)
             except Exception as exc:
                 errors.append({"path": str(option_path), "error": f"{type(exc).__name__}: {exc}"})
     return {
-        "updated": bool(updates),
+        "updated": bool(updates) and not errors,
         "paths": [str(path) for path in existing_paths],
-        "updates": updates,
+        "updates": [] if errors else updates,
         "observations": observations,
         "errors": errors,
     }
@@ -3986,21 +4289,16 @@ def _fatigue_decrement_option_config_limit(
         option_name=option_name,
     )
     if api_result.get("available"):
-        exact_values: dict[str, Any] = {}
-        for update in (api_result.get("updates") or api_result.get("pending_updates") or []):
-            if isinstance(update, dict) and update.get("key"):
-                exact_values[str(update["key"])] = update.get("new_value")
-        if exact_values:
-            api_result["file_sync"] = _fatigue_write_option_config_values_to_files(
-                task_name=task_name,
-                option_name=option_name,
-                values=exact_values,
-            )
+        # MXU owns persistence of its accepted update.
         return api_result
+    if _MXU_CONFIG_API_BASE_URL:
+        return {"updated": False, "reason": "mxu_disconnected"}
 
     key = _fatigue_limit_key_for_resource(resource, resource_type)
     decrement = max(1, int(count or 1))
     existing_paths = [path for path in _fatigue_option_config_paths() if path.exists()]
+    if len(existing_paths) != 1:
+        return {"updated": False, "reason": "config_not_uniquely_identified"}
     if not key:
         return {
             "updated": False,
@@ -4016,10 +4314,13 @@ def _fatigue_decrement_option_config_limit(
     errors: list[dict[str, str]] = []
     for option_path in existing_paths:
         try:
-            data = json.loads(option_path.read_text(encoding="utf-8"))
+            original = option_path.read_text(encoding="utf-8")
+            data = json.loads(original)
         except Exception as exc:
             errors.append({"path": str(option_path), "error": f"{type(exc).__name__}: {exc}"})
             continue
+        if not _fatigue_has_unique_task(data, task_name):
+            return {"updated": False, "reason": "task_not_uniquely_identified"}
         changed = False
         for instance in data.get("instances", []):
             tasks = instance.get("tasks", []) if isinstance(instance, dict) else []
@@ -4056,17 +4357,17 @@ def _fatigue_decrement_option_config_limit(
                     )
         if changed:
             try:
-                option_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                _mxu_save_file_checked(option_path, original, data)
             except Exception as exc:
                 errors.append({"path": str(option_path), "error": f"{type(exc).__name__}: {exc}"})
     return {
-        "updated": bool(updates),
+        "updated": bool(updates) and not errors,
         "resource": resource,
         "resource_type": resource_type,
         "count": decrement,
         "key": key,
         "paths": [str(path) for path in existing_paths],
-        "updates": updates,
+        "updates": [] if errors else updates,
         "observations": observations,
         "errors": errors,
         "api_result": api_result,
@@ -4158,13 +4459,10 @@ def _fatigue_write_option_config_values(
         values=normalized_values,
     )
     if api_result.get("available"):
-        api_result["file_sync"] = _fatigue_write_option_config_values_to_files(
-            task_name=task_name,
-            option_name=option_name,
-            values=normalized_values,
-        )
         return api_result
 
+    if _MXU_CONFIG_API_BASE_URL:
+        return {"updated": False, "reason": "mxu_disconnected"}
     file_result = _fatigue_write_option_config_values_to_files(
         task_name=task_name,
         option_name=option_name,
@@ -4176,60 +4474,51 @@ def _fatigue_write_option_config_values(
 
 
 
+def _mxu_read_mode_option(data: Any, name: str) -> tuple[tuple[Any, Any], dict]:
+    if not _fatigue_has_unique_task(data, name):
+        raise ValueError("task_not_uniquely_identified")
+    instance, task = next(
+        (instance, task) for instance in data["instances"] if isinstance(instance, dict)
+        for task in instance.get("tasks", []) if isinstance(task, dict) and task.get("taskName") == name
+    )
+    option = task.get("optionValues", {}).get("ManualTwoCityAccountProfileReadMode")
+    if not isinstance(option, dict) or option.get("caseName") != MANUAL_TWO_CITY_ACCOUNT_READ_FULL:
+        raise ValueError("mode_no_longer_full")
+    return (instance.get("id"), task.get("id")), option
+
+
 def _manual_two_city_reset_account_read_mode_to_smart() -> dict[str, Any]:
     task_entry = _manual_two_city_current_task_entry()
-    existing_paths = [path for path in _fatigue_option_config_paths() if path.exists()]
-    updates: list[dict[str, Any]] = []
-    observations: list[dict[str, Any]] = []
-    errors: list[dict[str, str]] = []
-    for option_path in existing_paths:
-        try:
-            data = json.loads(option_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            errors.append({"path": str(option_path), "error": f"{type(exc).__name__}: {exc}"})
-            continue
-        changed = False
-        for instance in data.get("instances", []):
-            tasks = instance.get("tasks", []) if isinstance(instance, dict) else []
-            for task in tasks:
-                if not isinstance(task, dict) or task.get("taskName") != task_entry:
-                    continue
-                option_values = task.get("optionValues", {})
-                if not isinstance(option_values, dict):
-                    option_values = {}
-                    task["optionValues"] = option_values
-                option = option_values.get("ManualTwoCityAccountProfileReadMode")
-                if not isinstance(option, dict):
-                    option = {}
-                    option_values["ManualTwoCityAccountProfileReadMode"] = option
-                old_case = str(option.get("caseName") or "").strip()
-                if old_case == MANUAL_TWO_CITY_ACCOUNT_READ_SMART:
-                    observations.append({"path": str(option_path), "reason": "already_smart"})
-                    continue
-                option["type"] = "select"
-                option["caseName"] = MANUAL_TWO_CITY_ACCOUNT_READ_SMART
-                changed = True
-                updates.append(
-                    {
-                        "path": str(option_path),
-                        "task_name": task_entry,
-                        "option_name": "ManualTwoCityAccountProfileReadMode",
-                        "old_case": old_case,
-                        "new_case": MANUAL_TWO_CITY_ACCOUNT_READ_SMART,
-                    }
-                )
-        if changed:
-            try:
-                option_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            except Exception as exc:
-                errors.append({"path": str(option_path), "error": f"{type(exc).__name__}: {exc}"})
-    return {
-        "updated": bool(updates),
-        "paths": [str(path) for path in existing_paths],
-        "updates": updates,
-        "observations": observations,
-        "errors": errors,
-    }
+    existing_paths = [path for path in _fatigue_option_config_paths() if path.is_file()]
+    if len(existing_paths) != 1:
+        return {"updated": False, "reason": "config_not_uniquely_identified"}
+    path = existing_paths[0]
+    try:
+        original = path.read_text(encoding="utf-8")
+        data = json.loads(original)
+        identity, option = _mxu_read_mode_option(data, task_entry)
+        base_url, info = _mxu_find_config_api()
+        if base_url:
+            endpoint = f"{base_url}/config"
+            snapshot = _mxu_http_json(endpoint)
+            data = copy.deepcopy(snapshot)
+            live_identity, option = _mxu_read_mode_option(data, task_entry)
+            if identity != live_identity:
+                return {"updated": False, "reason": "task_changed"}
+        elif info.get("previously_connected"):
+            return {"updated": False, "reason": "mxu_disconnected"}
+        option.update(type="select", caseName=MANUAL_TWO_CITY_ACCOUNT_READ_SMART)
+        if path.read_text(encoding="utf-8") != original:
+            return {"updated": False, "reason": "config_changed"}
+        if base_url:
+            _mxu_save_checked(endpoint, snapshot, data)
+            if json.loads(path.read_text(encoding="utf-8")) != data:
+                return {"updated": False, "reason": "disk_write_not_verified"}
+        else:
+            _mxu_save_file_checked(path, original, data)
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        return {"updated": False, "reason": "config_error", "error": str(exc)}
+    return {"updated": True, "path": str(path), "task_name": task_entry, "via": "mxu_api" if base_url else "file"}
 
 
 def _manual_two_city_defaults() -> dict[str, Any]:
@@ -4317,9 +4606,8 @@ def _manual_two_city_collect_city_options(params: dict[str, Any], prefix: str, f
         cities.extend(item.strip() for item in raw.replace("，", ",").split(","))
     elif isinstance(raw, (list, tuple, set)):
         cities.extend(str(item).strip() for item in raw)
-    for key, value in params.items():
-        if not str(key).startswith(prefix):
-            continue
+    for key in sorted(key for key in params if str(key).startswith(prefix)):
+        value = params[key]
         if isinstance(value, bool) and not value:
             continue
         if value in (None, "", False):
@@ -4422,7 +4710,7 @@ def _manual_two_city_recalculate_after_account_profile(*, allow_default_account:
             (
                 f"已按当前账号配置重算{task_label}收益："
                 f"利润 {summary.get('profit')}，参考利润 {summary.get('reference_profit')}，"
-                f"疲劳 {summary.get('tired')}，耗时 {elapsed_ms}ms。"
+                f"疲劳 {summary.get('tired')}，耗时 {elapsed_ms}ms。{_trade_market_log_suffix(new_result)}"
             ),
             run_id=str(state.get("run_id") or ""),
             event="manual_two_city_account_profile_recalculated",
@@ -4449,10 +4737,44 @@ def _manual_two_city_recalculate_after_account_profile(*, allow_default_account:
         return False
 
 
+@AgentServer.custom_action("pc_manual_business_check_frame")
+class PcManualBusinessCheckFrameAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        ok, reason = check_pc_game_frame(context)
+        if ok or not reason:
+            return ok
+
+        state = _manual_two_city_state()
+        state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_FAILED
+        state["terminal_reason"] = reason
+        _append_user_log(
+            _manual_two_city_current_task_entry(state),
+            f"PC {_manual_two_city_log_label(state)}已停止，{reason}。请确认已连接雷索纳斯游戏窗口，将游戏客户区设为 "
+            "16:9（例如 1280×720 或 1920×1080），控制器缩放后的截图应为 1280×720。",
+            level="error",
+            event="pc_manual_business_check_frame_failed",
+        )
+        return False
+
+
 @AgentServer.custom_action("manual_two_city_business_config")
 class ManualTwoCityBusinessConfigAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _argv_param(argv)
+        required_options = params.get("required_attached_trade_options")
+        if required_options:
+            try:
+                node_data = context.get_node_data(argv.node_name)
+            except Exception:
+                node_data = None
+            attached = node_data.get("attach") if isinstance(node_data, dict) else None
+            if not isinstance(attached, dict) or not all(key in attached for key in required_options):
+                _append_user_log(
+                    AUTO_TWO_CITY_TASK_ENTRY, "无法读取本次自动跑商选项，已在规划前停止。",
+                    level="error", event="auto_two_city_options_unavailable",
+                )
+                return False
+            params = attached
         state = _manual_two_city_state(reset=bool(params.get("reset")))
         for key in (
             "task_entry",
@@ -4609,10 +4931,117 @@ class ManualTwoCityBusinessAccountIdentityMainMapReadyAction(CustomAction):
         return False
 
 
+def _extract_uid_digit_min_score(detail: Any) -> float | None:
+    """Return lowest OCR confidence score among digit-bearing entries in reco_detail."""
+    scores: list[float] = []
+
+    def visit(value: Any) -> None:
+        if value is None:
+            return
+        text = getattr(value, "text", None)
+        score = getattr(value, "score", None)
+        if isinstance(value, dict):
+            if text is None:
+                text = value.get("text")
+            if score is None:
+                score = value.get("score")
+        if text is not None and score is not None and re.search(r"\d{4,}", clean_text(str(text))):
+            try:
+                scores.append(float(score))
+            except (TypeError, ValueError):
+                pass
+        if isinstance(value, dict):
+            for item in value.values():
+                visit(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item)
+
+    for result in _collect_ocr_result_objects(detail):
+        visit(result)
+    return min(scores) if scores else None
+
+
+def _read_uid_via_avatar_drawer(context: Context | None, prefix: str) -> str:
+    """Open the left avatar drawer to read clear large-font UID, then return to lobby."""
+    if context is None:
+        return ""
+    try:
+        from agent.utils.lobby_nav import open_drawer, return_to_lobby
+        from agent.utils.mall_nav import read_drawer_uid
+    except ImportError:
+        from utils.lobby_nav import open_drawer, return_to_lobby
+        from utils.mall_nav import read_drawer_uid
+
+    uid = ""
+    try:
+        drawer_img, _entries = open_drawer(context, prefix)
+        if drawer_img is not None:
+            uid = str(read_drawer_uid(context, prefix, drawer_img) or "").strip()
+    finally:
+        tasker = getattr(context, "tasker", None)
+        returned_to_lobby = (
+            getattr(tasker, "stopping", False) is not True
+            and return_to_lobby(context, f"{prefix}BackLobby", max_steps=4)
+        )
+    return uid if returned_to_lobby and re.fullmatch(r"\d{6,14}", uid) else ""
+
+
+def _resolve_account_uid_texts_with_drawer_fallback(
+    context: Context | None,
+    argv: Any,
+    texts: list[str],
+    *,
+    prefix: str,
+    expected_uid: str = "",
+) -> list[str]:
+    """Confirm UID via the avatar drawer when main-map tiny UID OCR fails or is low-confidence."""
+    if context is None:
+        return texts
+    detail = getattr(argv, "reco_detail", None)
+    if not texts:
+        # Both UID entries reach this action even when the tiny label is blank.
+        # A fresh frame keeps a prior account's cached UID out of the fast path.
+        image = _raw_screencap(context)
+        if image is not None:
+            detail = context.run_recognition("AccountProfileMainMapUidOcr", image)
+            texts = _ocr_texts_from_detail(detail)
+    parsed = parse_account_uid(texts)
+    has_local = bool(_load_account_config(parsed)) if parsed else False
+    min_score = _extract_uid_digit_min_score(detail)
+    if not should_confirm_uid_via_drawer(
+        parsed,
+        has_local_account=has_local,
+        min_digit_score=min_score,
+        expected_uid=expected_uid,
+    ):
+        return texts
+    drawer_uid = _read_uid_via_avatar_drawer(context, prefix)
+    if drawer_uid:
+        _append_user_log(
+            _manual_two_city_current_task_entry(_manual_two_city_state()),
+            f"主界面小字 UID 识别存疑，已通过头像抽屉确认账号 UID：{drawer_uid}。",
+            event="account_uid_drawer_fallback_confirmed",
+            data={
+                "main_map_uid": parsed or "",
+                "drawer_uid": drawer_uid,
+                "min_digit_score": min_score,
+            },
+        )
+        return [f"UID:{drawer_uid}"]
+    return []
+
+
 @AgentServer.custom_action("manual_two_city_business_account_identity_read")
 class ManualTwoCityBusinessAccountIdentityReadAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        return _manual_two_city_confirm_account_identity(_ocr_texts(argv))
+        texts = _resolve_account_uid_texts_with_drawer_fallback(
+            context,
+            argv,
+            _ocr_texts(argv),
+            prefix="TradeUidDrawer",
+        )
+        return _manual_two_city_confirm_account_identity(texts)
 
 
 @AgentServer.custom_action("manual_two_city_business_account_identity_read_failed")
@@ -4750,6 +5179,10 @@ class ManualTwoCityBusinessRequestRecoveryAction(CustomAction):
         state = _manual_two_city_state()
         task_entry = _manual_two_city_current_task_entry(state)
         target = str(params.get("target") or "trade_page").strip()
+        if state.get("buy_book_confirmation_failed"):
+            # UseBuyBooks shares the generic trade-entry failure route. A new
+            # trip to the exchange cannot resolve a pending consumption.
+            return False
         if target not in MANUAL_TWO_CITY_RECOVERY_TARGET_LABELS:
             target = "trade_page"
         max_attempts = _int_param(
@@ -4893,8 +5326,8 @@ class ManualTwoCityBusinessAccountProfileWarmupDoneAction(CustomAction):
         mode = _manual_two_city_account_read_mode(state.get("account_profile_read_mode"))
         interval = _manual_two_city_smart_scan_interval(state.get("account_profile_smart_scan_interval"))
         state["account_profile_warmup_pending"] = False
-        state["account_profile_warmup_done"] = True
         ok = _manual_two_city_recalculate_after_account_profile()
+        state["account_profile_warmup_done"] = ok
         config_update: dict[str, Any] | None = None
         read_meta_update: dict[str, Any] | None = None
         if ok:
@@ -4907,7 +5340,7 @@ class ManualTwoCityBusinessAccountProfileWarmupDoneAction(CustomAction):
                     event="manual_two_city_account_profile_read_date_saved",
                     data={"read_meta_update": read_meta_update},
                 )
-        if mode == MANUAL_TWO_CITY_ACCOUNT_READ_FULL:
+        if ok and mode == MANUAL_TWO_CITY_ACCOUNT_READ_FULL:
             config_update = _manual_two_city_reset_account_read_mode_to_smart()
             state["account_profile_read_mode"] = MANUAL_TWO_CITY_ACCOUNT_READ_SMART
             if config_update.get("updated"):
@@ -4921,7 +5354,7 @@ class ManualTwoCityBusinessAccountProfileWarmupDoneAction(CustomAction):
             else:
                 _append_user_log(
                     task_entry,
-                    "账号配置全部读取已完成；未找到需要写回的前端配置项，本轮内已切回智能读取。",
+                    "账号配置全部读取已完成，本轮内已切回智能读取。未改动前端设置，请核对当前实例的读取模式。",
                     run_id=str(state.get("run_id") or ""),
                     event="manual_two_city_account_profile_full_reset_to_smart_noop",
                     data={"config_update": config_update},
@@ -4942,12 +5375,14 @@ class ManualTwoCityBusinessStageAction(CustomAction):
         should_fail = bool(params.get("fail"))
         terminal_status = str(params.get("terminal_status") or "").strip()
         state = _manual_two_city_state()
+        if terminal_status == MANUAL_TWO_CITY_TERMINAL_FAILED and state.get("buy_book_confirmation_failed"):
+            stage, detail = "进货书确认失败", state["buy_book_confirmation_failed"]
         if (
             "道中事件面板" in detail
             and _manual_two_city_bool(state.get("auto_use_impact_drill"), False)
         ):
             texts = _ocr_texts(argv)
-            if _texts_contain_any(texts, ["撞击脱离", "撞击准备", "疲劳度+0"]) or (
+            if _texts_contain_any(texts, [*IMPACT_DRILL_BUTTON_LABELS, "疲劳度+0"]) or (
                 _texts_contain_any(texts, ["请选择", "应对方式"])
                 and not _texts_contain_any(texts, ["敌方等级", "护卫队迎击"])
             ):
@@ -4971,7 +5406,7 @@ class ManualTwoCityBusinessStageAction(CustomAction):
             state["terminal_reason"] = detail or stage
         message = f"{stage}：{detail}" if detail else stage
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
+            _manual_two_city_current_task_entry(state),
             message,
             level=str(params.get("level") or ("error" if should_fail else "info")),
             event="manual_two_city_business_stage",
@@ -5122,14 +5557,6 @@ def _manual_two_city_reco_box(detail: Any, expected: list[str] | None = None) ->
     return None
 
 
-MANUAL_TWO_CITY_DAILY_CHECKIN_TEXTS = [
-    "每日签到奖励",
-    "DAILY CHECK-IN CALENDAR",
-    "本月累计签到",
-    "今日奖励",
-]
-
-
 @AgentServer.custom_recognition("manual_two_city_business_recovery_target")
 class ManualTwoCityBusinessRecoveryTargetRecognition(CustomRecognition):
     def analyze(
@@ -5170,6 +5597,29 @@ class ManualTwoCityBusinessRecoveryTargetRecognition(CustomRecognition):
         )
 
 
+@AgentServer.custom_recognition("manual_two_city_business_haggle_exit_popup")
+class ManualTwoCityBusinessHaggleExitPopupRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        # The reset warning uses wider buttons than ordinary dialogs. Scope
+        # the extended ROI to the full prompt and its own confirm button.
+        detail = _manual_two_city_ocr_detail_from_image(
+            context, "ManualTwoCityHaggleExitDialog", r".+", getattr(argv, "image", None),
+            roi=[224, 200, 860, 410],
+        )
+        entries = _ocr_entries_from_detail(detail, verified=True)
+        prompt = "".join(clean_text(e["text"]) for e in sorted(entries, key=lambda e: e["center_x"])
+                         if 250 <= e["center_y"] <= 440)
+        buttons = [e for e in entries if 880 <= e["center_x"] <= 1060 and 445 <= e["center_y"] <= 595
+                   and clean_text(e["text"]) in {"确认", "确定"}]
+        raw = "".join(_ocr_texts_from_detail(detail))
+        box = None
+        if ("退出后议价幅度将重置是否继续" in prompt and len(buttons) == 1
+                and not re.search(r"消耗|支付|花费|购买|扣除|使用道具|确认买入|确认卖出|再交涉", raw)):
+            button = buttons[0]
+            box = tuple(button[k] for k in ("x", "y", "w", "h"))
+        return CustomRecognition.AnalyzeResult(box=box, detail={"ok": box is not None})
+
+
 @AgentServer.custom_recognition("manual_two_city_business_daily_checkin_popup")
 class ManualTwoCityBusinessDailyCheckinPopupRecognition(CustomRecognition):
     def analyze(
@@ -5192,8 +5642,7 @@ class ManualTwoCityBusinessDailyCheckinPopupRecognition(CustomRecognition):
                 {
                     f"{argv.node_name}DailyCheckinProbe": {
                         "recognition": "OCR",
-                        "expected": "",
-                        "roi": [120, 40, 1040, 640],
+                        **daily_checkin_ocr(),
                         "action": "DoNothing",
                     }
                 },
@@ -5204,9 +5653,7 @@ class ManualTwoCityBusinessDailyCheckinPopupRecognition(CustomRecognition):
                 detail={"ok": False, "reason": "probe_error", "error": str(exc)},
             )
         texts = _ocr_texts_from_detail(detail)
-        joined = " ".join(clean_text(text) for text in texts)
-        hit = any(text in joined for text in MANUAL_TWO_CITY_DAILY_CHECKIN_TEXTS)
-        if not hit:
+        if not (detail and detail.hit):
             return CustomRecognition.AnalyzeResult(
                 box=None,
                 detail={"ok": False, "reason": "not_daily_checkin", "texts": texts[:20]},
@@ -5292,7 +5739,7 @@ class ManualTwoCityBusinessRouteItemAvailableRecognition(CustomRecognition):
         expected: list[str] | None = None
         fallback_box: tuple[int, int, int, int] | None = None
         if item == "impact_drill":
-            expected = ["撞击脱离", "撞击准备"]
+            expected = IMPACT_DRILL_BUTTON_LABELS
             fallback_box = (820, 250, 460, 300)
             node: dict[str, Any] = {
                 "recognition": "OCR",
@@ -5586,7 +6033,7 @@ def _manual_two_city_route_item_still_visible(context: Context, item: str) -> bo
     if item == "impact_drill":
         node = {
             "recognition": "OCR",
-            "expected": ["撞击脱离", "撞击准备"],
+            "expected": IMPACT_DRILL_BUTTON_LABELS,
             "roi": [820, 250, 460, 300],
             "action": "DoNothing",
         }
@@ -5680,6 +6127,7 @@ class ManualTwoCityBusinessAutoPickupUsedAction(CustomAction):
                 should_stop=lambda: bool(context.tasker.stopping),
                 on_click=record_click,
                 start_index=_fatigue_int(state.get("auto_pickup_next_point_index"), 0),
+                hud_interval=0,  # A popup can appear between consecutive pickup taps.
             )
             if "next_point_index" in result:
                 state["auto_pickup_next_point_index"] = _fatigue_int(result.get("next_point_index"), 0)
@@ -5726,8 +6174,10 @@ def _manual_two_city_legs() -> list[dict[str, Any]]:
     return [leg for leg in legs if isinstance(leg, dict)]
 
 
-def _manual_two_city_detect_current_city(texts: list[str], legs: list[dict[str, Any]]) -> str:
-    cleaned_texts = [clean_text(text) for text in texts if str(text).strip()]
+def _manual_two_city_detect_current_city(
+    texts: list[str], legs: list[dict[str, Any]], *, when_absent: str = "",
+) -> str:
+    cleaned_texts = [normalize_city_name(clean_text(text)) for text in texts if str(text).strip()]
     candidates: list[str] = []
     for leg in legs:
         for key in ("buy_city", "sell_city"):
@@ -5738,11 +6188,19 @@ def _manual_two_city_detect_current_city(texts: list[str], legs: list[dict[str, 
         city_name = normalize_city_name(str(city or "").strip())
         if city_name and city_name not in candidates:
             candidates.append(city_name)
-    for city in candidates:
-        city_text = clean_text(city)
-        if any(city_text and city_text in text for text in cleaned_texts):
-            return city
-    return ""
+    # Dialogue and mission text frequently mention other stations.
+    matches = {city for city in candidates if clean_text(city) in cleaned_texts}
+    if not matches:
+        return when_absent
+    return matches.pop() if len(matches) == 1 else ""
+
+
+def _manual_two_city_opening_transfer_allowed(state: dict[str, Any]) -> bool:
+    # The first paid leg can start at either endpoint. Its index is not a
+    # completion counter. A deliberate replan has its own transfer state.
+    return not any(state.get(key) for key in (
+        "initial_transfer_done", "initial_transfer_in_progress", "round_legs_completed", "completed_rounds",
+    ))
 
 
 def _manual_two_city_set_active_leg_by_city(city: str) -> dict[str, Any]:
@@ -5788,16 +6246,39 @@ def _manual_two_city_route_required_fatigue(from_city: Any, to_city: Any) -> tup
 
 def _manual_two_city_choose_initial_transfer_destination(current_city: str) -> dict[str, Any]:
     start_city, target_city = _manual_two_city_endpoint_cities()
+    state = _manual_two_city_state()
+    profile = _manual_two_city_destination_profile(state)
     options: list[dict[str, Any]] = []
     for endpoint in (start_city, target_city):
         if not endpoint:
             continue
+        status = _manual_two_city_destination_status(state, profile, endpoint)
+        if endpoint != current_city and status in {"unavailable", "unconfirmed"}:
+            continue
         fatigue, estimated = _manual_two_city_route_required_fatigue(current_city, endpoint)
-        options.append({"city": endpoint, "fatigue": fatigue, "estimated": estimated})
+        options.append({"city": endpoint, "fatigue": fatigue, "estimated": estimated, "status": status})
     if not options:
         return {}
-    options.sort(key=lambda item: (int(item.get("fatigue") or 999), 0 if item.get("city") == start_city else 1))
+    options.sort(key=lambda item: (
+        item["fatigue"] != 0, item["status"] != "available", item["fatigue"], item["city"] != start_city,
+    ))
     return {**options[0], "options": options, "start_city": start_city, "target_city": target_city}
+
+
+def _manual_two_city_set_transfer(
+    state: dict[str, Any], current_city: str, transfer: dict[str, Any], *, pending_buy: bool,
+) -> None:
+    base_required = int(transfer["fatigue"])
+    state.update(
+        initial_transfer_pending=pending_buy,
+        initial_transfer_in_progress=not pending_buy,
+        initial_transfer_source_city=current_city,
+        initial_transfer_destination_city=transfer["city"],
+        initial_transfer_required_fatigue=_manual_two_city_required_fatigue_with_buffer(base_required),
+        initial_transfer_base_required_fatigue=base_required,
+        initial_transfer_required_estimated=bool(transfer.get("estimated")),
+        initial_transfer_needs_recovery=False,
+    )
 
 
 def _manual_two_city_known_city_names() -> list[str]:
@@ -5825,16 +6306,26 @@ def _manual_two_city_city_from_texts(texts: list[str], *, preferred_keywords: tu
     return ""
 
 
-def _manual_two_city_startup_travel_destination(texts: list[str], status: dict[str, Any]) -> str:
+def _manual_two_city_startup_travel_destination(status: dict[str, Any]) -> str:
+    texts = status["texts"]
+    remaining_km = status["remaining_km"]
+    if remaining_km is None:
+        # A confirmed cruise badge can survive a missing distance row. An
+        # unreadable or conflicting distance row cannot establish progress.
+        cruise_badge = any(text in {"自动巡航中", "巡航中"} for text in texts)
+        if not cruise_badge or any("剩余行程" in text for text in texts):
+            return ""
+    elif remaining_km <= 0:
+        return ""
+
     raw_destination = str(status.get("destination") or "").strip()
     if raw_destination:
-        city = _manual_two_city_city_from_texts([raw_destination])
-        if city:
-            return city
-        normalized = normalize_city_name(raw_destination)
-        if normalized in _manual_two_city_known_city_names():
-            return normalized
-    return _manual_two_city_city_from_texts(texts, preferred_keywords=("目的地",))
+        return _manual_two_city_city_from_texts([normalize_city_name(raw_destination)])
+    if not any(text.rstrip(":：") == "目的地" for text in texts):
+        return ""
+    # Split OCR can put the label and city in different boxes on this HUD.
+    candidates = {normalize_city_name(text) for text in texts} & set(_manual_two_city_known_city_names())
+    return candidates.pop() if len(candidates) == 1 else ""
 
 
 def _manual_two_city_return_city_from_popup_texts(texts: list[str]) -> str:
@@ -5855,7 +6346,7 @@ def _manual_two_city_distance_to_route_endpoint(city: str) -> dict[str, Any]:
         options.append({"endpoint": endpoint, "fatigue": fatigue, "estimated": estimated})
     if not options:
         return {"city": city, "endpoint": "", "fatigue": 999, "estimated": True, "options": []}
-    options.sort(key=lambda item: int(item.get("fatigue") or 999))
+    options.sort(key=lambda item: item["fatigue"])
     return {**options[0], "city": city, "options": options}
 
 
@@ -5871,7 +6362,7 @@ def _manual_two_city_choose_startup_travel_direction(destination_city: str, retu
                 "direction": direction,
                 "city": city_name,
                 "nearest_endpoint": score.get("endpoint") or "",
-                "fatigue": int(score.get("fatigue") or 999),
+                "fatigue": score["fatigue"],
                 "estimated": bool(score.get("estimated")),
                 "options": score.get("options") or [],
             }
@@ -5879,7 +6370,7 @@ def _manual_two_city_choose_startup_travel_direction(destination_city: str, retu
     if not candidates:
         return {}
     # Equal distance prefers continuing forward, because an already-correct route should not be undone.
-    candidates.sort(key=lambda item: (int(item.get("fatigue") or 999), 0 if item.get("direction") == "continue" else 1))
+    candidates.sort(key=lambda item: (item["fatigue"], 0 if item.get("direction") == "continue" else 1))
     return {**candidates[0], "candidates": candidates}
 
 
@@ -5913,17 +6404,13 @@ def _manual_two_city_prepare_startup_travel_monitor(
     }
 
 
-def _manual_two_city_travel_target_city() -> str:
+def _manual_two_city_travel_target_city(leg: dict[str, Any] | None = None) -> str:
     state = _manual_two_city_state()
     if state.get("startup_travel_in_progress"):
-        destination = str(state.get("startup_travel_target_city") or "").strip()
-        if destination:
-            return destination
-    if state.get("initial_transfer_in_progress"):
-        destination = str(state.get("initial_transfer_destination_city") or "").strip()
-        if destination:
-            return destination
-    leg = _manual_two_city_active_leg()
+        return str(state.get("startup_travel_target_city") or "").strip()
+    if state.get("initial_transfer_in_progress") or state.get("initial_transfer_pending") or state.get("trade_phase") == "transfer":
+        return str(state.get("initial_transfer_destination_city") or "").strip()
+    leg = leg or _manual_two_city_active_leg()
     return str(leg.get("sell_city") or "").strip()
 
 
@@ -5951,20 +6438,29 @@ def _manual_two_city_sell_raise_percent(leg: dict[str, Any]) -> int:
     return _manual_two_city_haggle_count(result.get("target_raise_percent", result.get("target_haggle_percent")))
 
 
-def _manual_two_city_next_leg_after_current() -> tuple[int, dict[str, Any]]:
-    state = _manual_two_city_state()
-    legs = _manual_two_city_legs()
+def _manual_two_city_next_leg_index(state: dict[str, Any], legs: list[dict[str, Any]]) -> int:
+    # A new round may start at either endpoint. Keep the original indices
+    # for each city's goods, book allocation and haggle settings.
     try:
-        next_index = int(state.get("active_leg_index") or 0) + 1
+        index = int(state.get("active_leg_index") or 0)
     except (TypeError, ValueError):
-        next_index = 1
-    if 0 <= next_index < len(legs):
-        return next_index, legs[next_index]
-    return -1, {}
+        index = 0
+    # Resuming a sale from a legacy state without a counter preserves its leg.
+    completed = _int_param(state, "round_legs_completed", index, minimum=0)
+    if not 0 <= index < len(legs) or completed + 1 >= len(legs):
+        return -1
+    return (index + 1) % len(legs)
+
+
+def _manual_two_city_next_leg_after_current() -> tuple[int, dict[str, Any]]:
+    legs = _manual_two_city_legs()
+    index = _manual_two_city_next_leg_index(_manual_two_city_state(), legs)
+    return (index, legs[index]) if index >= 0 else (-1, {})
 
 
 def _manual_two_city_run_mode(value: Any) -> str:
-    text = str(value or "").strip().lower()
+    text = "" if value is None else str(value).strip().lower()
+    # v1.5.5 的独立任务可能没有保存执行方式，仅明确选择连续跑商时才开始下一轮。
     if text in {
         MANUAL_TWO_CITY_RUN_MODE_UNTIL_FATIGUE_EXHAUSTED,
         "until_fatigue",
@@ -6101,6 +6597,11 @@ def _manual_two_city_smart_scan_status(state: dict[str, Any], interval: Any) -> 
             "missing_city_unlock_cities": missing_city_unlock_cities,
         }
     meta = _manual_two_city_account_profile_read_meta(account)
+    # Old snapshots retained only one-based reward indices. Refresh them once
+    # instead of subtracting one from potentially hand-edited player settings.
+    if (account_trade.get("prestige_by_city") and "read_prestige" in (account.get("completed_parts") or [])
+            and not account_trade.get("prestige_value_by_city")):
+        return {"due": True, "reason": "missing_prestige_values", "interval": interval_key, "uid": uid}
     current_fingerprint = _role_catalog_fingerprint()
     if meta.get("role_catalog_fingerprint") != current_fingerprint:
         return {
@@ -6206,7 +6707,7 @@ def _manual_two_city_drink_city(state: dict[str, Any], phase: str, leg: dict[str
 
 
 def _manual_two_city_until_fatigue_exhausted(state: dict[str, Any] | None = None) -> bool:
-    current_state = state or _manual_two_city_state()
+    current_state = _manual_two_city_state() if state is None else state
     return _manual_two_city_run_mode(current_state.get("run_mode")) == MANUAL_TWO_CITY_RUN_MODE_UNTIL_FATIGUE_EXHAUSTED
 
 
@@ -6225,7 +6726,9 @@ def _manual_two_city_bool(value: Any, default: bool = False) -> bool:
     return default
 
 
-def _manual_two_city_drink_remaining_from_texts(texts: list[str]) -> dict[str, Any] | None:
+def _manual_two_city_drink_remaining_from_texts(
+    texts: list[str], entries: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
     normalized_texts = [
         clean_text(text)
         .translate(str.maketrans("０１２３４５６７８９Ｏｏ", "012345678900"))
@@ -6238,23 +6741,24 @@ def _manual_two_city_drink_remaining_from_texts(texts: list[str]) -> dict[str, A
     if not joined:
         return None
 
-    candidates: list[tuple[int, int, int, int, str]] = []
-    for match in FATIGUE_DRINK_INFO_RATIO_RE.finditer(joined):
-        remaining = int(match.group(1))
-        total = int(match.group(2))
-        if total <= 0 or remaining < 0 or remaining > total:
-            continue
-        if total > FATIGUE_DRINK_MAX_ATTEMPTS:
-            continue
-        context = joined[max(0, match.start() - 28) : match.end() + 28]
-        priority = 0 if any(keyword in context for keyword in FATIGUE_DRINK_INFO_COUNT_KEYWORDS) else 1
-        candidates.append((priority, match.start(), remaining, total, context))
-    if candidates:
-        _, _, remaining, total, context = sorted(candidates, key=lambda item: (item[0], item[1]))[0]
-        return {"remaining": remaining, "total": total, "texts": texts[:30], "context": context}
-
     if any(keyword in joined for keyword in ("次数不足", "次数已用完", "没有可用次数", "今日次数已用完", "每日次数已用完")):
         return {"remaining": 0, "total": None, "texts": texts[:30]}
+    # 银枝 0/1 (left) is the crafting ingredient. Only the right-hand
+    # counter under 免材料次数 describes the six daily free drinks.
+    if not any(key in joined.replace(" ", "") for key in FATIGUE_DRINK_INFO_COUNT_KEYWORDS):
+        return None
+    counter = joined
+    if entries is not None:
+        cells = sorted((e for e in entries if 933 <= e["center_x"] <= 1035
+                        and 218 <= e["center_y"] <= 269), key=lambda e: e["center_x"])
+        counter = " ".join(clean_text(e["text"]) for e in cells)
+    counter = " ".join(normalize_ratio(cell.replace("O", "0").replace("o", "0"))
+                       for cell in counter.split())
+    counts = {int(m[1]) for m in FATIGUE_DRINK_INFO_RATIO_RE.finditer(counter)
+              if int(m[2]) == FATIGUE_DRINK_MAX_ATTEMPTS and int(m[1]) <= int(m[2])}
+    if len(counts) == 1:
+        return {"remaining": counts.pop(), "total": FATIGUE_DRINK_MAX_ATTEMPTS,
+                "texts": texts[:30], "context": counter}
     return None
 
 
@@ -6320,11 +6824,11 @@ def _manual_two_city_next_required_fatigue(
     active_index = min(max(active_index, 0), len(legs) - 1)
     current_phase = str(phase or current_state.get("trade_phase") or "buy").strip().lower()
     if current_phase == "sell":
-        next_index = active_index + 1
-        if next_index >= len(legs):
+        next_index = _manual_two_city_next_leg_index(current_state, legs)
+        if next_index < 0:
             if not _manual_two_city_until_fatigue_exhausted(current_state):
                 return 0
-            next_index = 0
+            next_index = (active_index + 1) % len(legs)
         return _manual_two_city_required_fatigue_with_buffer(_manual_two_city_leg_required_fatigue(legs[next_index]))
     return _manual_two_city_required_fatigue_with_buffer(_manual_two_city_leg_required_fatigue(legs[active_index]))
 
@@ -6554,7 +7058,7 @@ def _manual_two_city_theoretical_medicine_restore_budget(
     for resource in FATIGUE_MEDICINE_RESOURCES:
         count, payload = _manual_two_city_config_remaining_count(state, resource, "medicine")
         restore = _manual_two_city_resource_restore(resource, "medicine")
-        if count >= 999 and gap > 0 and restore > 0:
+        if payload["allowed"] and payload["limit"] < 0 and gap > 0 and restore > 0:
             count = max(1, math.ceil(gap / restore))
             payload["count_for_budget"] = count
         total_restore += count * restore
@@ -6613,6 +7117,27 @@ def _manual_two_city_mark_recovery_budget_insufficient(
     )
 
 
+def _manual_two_city_medicine_count_roi(image: Any, roi: list[int]) -> list[int]:
+    # Counts are right-aligned white digits next to a much larger colored
+    # recovery amount. Crop blank space, keeping the full run of digits.
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] < 3:
+        return roi
+    x, y, w, h = roi
+    strip = image[y:y+h, x:x+w, :3]
+    columns = np.flatnonzero((strip.min(axis=2) >= 218).sum(axis=0) >= 3)
+    if not columns.size:
+        return roi
+    left = max(0, int(columns[0]) - 6)
+    return [x+left, y, w-left, h]
+
+
+@dataclass
+class _MedicineBudget:
+    available: dict[str, int | None] = field(default_factory=dict)
+    huashi_daily: int | None = None
+    huashi_conflict: bool = False
+
+
 def _manual_two_city_probe_medicine_actual_budget(
     context: Context,
     state: dict[str, Any],
@@ -6620,6 +7145,7 @@ def _manual_two_city_probe_medicine_actual_budget(
     status: dict[str, int] | None,
     required: int,
     phase: str,
+    budget: _MedicineBudget | None = None,
 ) -> bool:
     remaining, gap = _manual_two_city_strength_gap(status, required)
     if gap <= 0:
@@ -6641,55 +7167,23 @@ def _manual_two_city_probe_medicine_actual_budget(
     actual_details: list[dict[str, Any]] = []
     recovery = _manual_two_city_strength_recovery_state(state)
 
-    def parse_inventory_count_values(texts: list[str]) -> list[int]:
-        values: list[int] = []
-        for text in texts:
-            normalized = (
-                clean_text(text)
-                .replace("I", "1")
-                .replace("l", "1")
-                .replace("|", "1")
-                .replace("｜", "1")
-                .replace("丨", "1")
-            )
-            for match in re.finditer(r"\d{1,4}", normalized):
-                values.append(int(match.group()))
-        return values
-
-    def choose_inventory_count(values: list[int], config_count: int) -> int | None:
-        candidates = [value for value in values if 0 <= value <= 9999]
-        if not candidates:
-            return None
-        if 0 < config_count < 999:
-            enough_candidates = [value for value in candidates if value >= config_count]
-            if enough_candidates:
-                return min(enough_candidates)
-        return max(candidates)
-
     def read_inventory_count(
         name: str,
         rois: list[list[int]],
-        config_count: int,
     ) -> tuple[int | None, list[str], list[dict[str, Any]]]:
         all_texts: list[str] = []
-        all_values: list[int] = []
+        candidates: set[int] = set()
         roi_details: list[dict[str, Any]] = []
-        for index, roi in enumerate(rois):
-            _, entries, texts = _manual_two_city_ocr_entries(
-                context,
-                f"{name}Roi{index + 1}",
-                r"\d{1,4}",
-                roi=roi,
+        image = _manual_two_city_screencap(context)
+        for index, base in enumerate(rois):
+            roi = _manual_two_city_medicine_count_roi(image, base) if index == 0 else base
+            detail = _manual_two_city_ocr_detail_from_image(
+                context, f"{name}Roi{index + 1}", r"^\d{1,6}$", image, roi=roi, only_rec=True,
             )
-            roi_texts = list(
-                dict.fromkeys(
-                    [str(entry.get("text") or "") for entry in entries if str(entry.get("text") or "").strip()]
-                    + [text for text in texts if str(text).strip()]
-                )
-            )
-            values = parse_inventory_count_values(roi_texts)
+            roi_texts = _verified_texts(_ocr_entries_from_detail(detail, verified=True))
+            values = [int(t.strip()) for t in roi_texts if re.fullmatch(r"\d{1,6}", t.strip())]
             all_texts.extend(roi_texts)
-            all_values.extend(values)
+            candidates.update(values)
             roi_details.append(
                 {
                     "roi": roi,
@@ -6697,7 +7191,8 @@ def _manual_two_city_probe_medicine_actual_budget(
                     "values": values[:10],
                 }
             )
-        return choose_inventory_count(all_values, config_count), list(dict.fromkeys(all_texts)), roi_details
+        count = next(iter(candidates)) if len(candidates) == 1 else None
+        return count, list(dict.fromkeys(all_texts)), roi_details
 
     for resource in FATIGUE_MEDICINE_RESOURCES:
         allowed, skip_reason, limit, used = _manual_two_city_medicine_limit_state(state, resource)
@@ -6727,7 +7222,6 @@ def _manual_two_city_probe_medicine_actual_budget(
         inventory, inventory_texts, inventory_roi_details = read_inventory_count(
             f"ManualTwoCityStrengthBudget{resource_key}Count",
             FATIGUE_MEDICINE_COUNT_ROIS.get(resource, []),
-            config_count,
         )
         detail["inventory"] = inventory
         detail["texts"] = inventory_texts[:20]
@@ -6749,9 +7243,7 @@ def _manual_two_city_probe_medicine_actual_budget(
             actual_details.append(detail)
             continue
 
-        actual_count = min(config_count, max(0, inventory))
-        if config_count >= 999 and inventory is not None:
-            actual_count = max(0, inventory)
+        actual_count = inventory if limit < 0 else min(config_count, inventory)
         restore_budget = max(0, actual_count) * restore
         actual_restore += restore_budget
         detail.update(
@@ -6777,13 +7269,18 @@ def _manual_two_city_probe_medicine_actual_budget(
         "restore_budget": 0,
     }
     if allowed:
-        _, _, daily_texts = _manual_two_city_ocr_entries(
+        _, daily_entries, daily_raw = _manual_two_city_ocr_entries(
             context,
             "ManualTwoCityStrengthBudgetHuashiDaily",
             ["每日限购", "限购", r"\d+\s*/\s*8"],
             roi=[790, 385, 230, 90],
+            verified=True,
         )
-        daily_remaining = huashi_daily_remaining(daily_texts) if daily_texts else None
+        daily_texts = _verified_texts(daily_entries)
+        daily_remaining, conflict = huashi_daily_evidence(daily_texts, daily_raw)
+        if budget is not None:
+            budget.huashi_daily = daily_remaining
+            budget.huashi_conflict = conflict
         detail["daily_remaining"] = daily_remaining
         detail["daily_texts"] = daily_texts[:20]
         if daily_remaining is None:
@@ -6807,6 +7304,9 @@ def _manual_two_city_probe_medicine_actual_budget(
 
     budget_parts: list[str] = []
     for detail in actual_details:
+        if budget is not None and detail["allowed"]:
+            unknown = detail.get("reason") in {"未识别页面数量", "daily_remaining_missing"}
+            budget.available[detail["resource"]] = None if unknown else detail["restore_budget"]
         try:
             detail_count = int(detail.get("actual_count") or 0)
             detail_restore = int(detail.get("restore") or 0)
@@ -6914,6 +7414,8 @@ def _manual_two_city_resource_used(
             state[limit_key] = new_limit
             state_limit_update = {"key": limit_key, "old_value": current_limit, "new_value": new_limit}
     config_note = _fatigue_config_decrement_note_from_state_update(state_limit_update)
+    if config_note and not config_update.get("updated"):
+        config_note = config_note.replace("配置剩余", "本次运行剩余")
     if not config_note:
         config_note = _fatigue_config_decrement_note(config_update)
     if resource_type == "huashi":
@@ -6947,32 +7449,74 @@ def _manual_two_city_resource_used(
     )
 
 
+def _strength_field_texts(detail: Any, *, picker: bool, verified: bool) -> list[str]:
+    # Trade HUD shows the wallet on the right and the cargo fraction below.
+    left, top, right, bottom = (20, 480, 450, 700) if picker else (935, 0, 1070, 58)
+    return list(dict.fromkeys(
+        e["text"] for e in _ocr_entries_from_detail(detail, verified=verified)
+        if left <= e["center_x"] <= right and top <= e["center_y"] <= bottom
+    ))
+
+
+def _manual_two_city_strength_from_detail(
+    detail: Any, *, picker: bool = False,
+) -> tuple[dict[str, int] | None, list[str]]:
+    texts = _strength_field_texts(detail, picker=picker, verified=False)
+    status = strength_status_from_texts(_strength_field_texts(detail, picker=picker, verified=True))
+    return (status if status == strength_status_from_texts(texts) else None), texts
+
+
+def _manual_two_city_verify_merged_strength(
+    context: Context, name: str, image: Any, detail: Any, texts: list[str],
+) -> tuple[dict[str, int] | None, list[str]]:
+    # MuMu can read 777/904+ as 7771904+. Do not infer a split from the
+    # digits. Require a literal slash in a second, tightly cropped same-frame read.
+    if getattr(image, "shape", ())[:2] != (720, 1280):
+        return None, []
+    raw = {normalize_number(text).removesuffix("+") for text in texts}
+    if len(raw) != 1 or not re.fullmatch(r"[0-9]{4,9}", merged := next(iter(raw))):
+        return None, []
+    if not _strength_field_texts(detail, picker=False, verified=True):
+        return None, []
+    probe = _manual_two_city_ocr_detail_from_image(
+        context, name + "Gauge", TRADE_STRENGTH_STATUS_TEXT, image, roi=[963, 18, 69, 19], only_rec=True,
+    )
+    status, values = _manual_two_city_strength_from_detail(probe)
+    if not status or len(values) != 1:
+        return None, values
+    match = re.fullmatch(r"([0-9]{1,4})/([0-9]{3,4})", normalize_number(values[0]))
+    if not match or merged not in (match[1] + match[2], match[1] + "1" + match[2]):
+        return None, values
+    return status, values
+
+
 def _manual_two_city_read_strength_status(context: Context, name: str) -> tuple[dict[str, int] | None, list[str]]:
-    _, _, texts = _manual_two_city_ocr_entries(
-        context,
-        name,
-        TRADE_STRENGTH_STATUS_TEXT,
-        roi=TRADE_STRENGTH_STATUS_ROI,
-    )
-    status = strength_status_from_texts(texts)
-    if status:
-        return status, texts
-    _, _, fallback_texts = _manual_two_city_ocr_entries(
-        context,
-        f"{name}Full",
-        ["疲劳值", TRADE_STRENGTH_STATUS_TEXT],
-        roi=[780, 0, 500, 95],
-    )
-    status = strength_status_from_texts(fallback_texts)
-    if status:
-        return status, fallback_texts
-    _, _, fatigue_page_texts = _manual_two_city_ocr_entries(
-        context,
-        f"{name}FatiguePage",
-        ["列车长疲劳值", "疲劳值", TRADE_STRENGTH_STATUS_TEXT],
-        roi=[20, 480, 430, 220],
-    )
-    return strength_status_from_texts(fatigue_page_texts), fatigue_page_texts or fallback_texts or texts
+    seen = []
+    top_patterns = [TRADE_STRENGTH_STATUS_TEXT, r"^[0-9]{4,9}\s*[+＋]?$"]
+    for suffix, expected, roi in (
+        ("", top_patterns, TRADE_STRENGTH_STATUS_ROI),
+        ("Full", ["疲劳值", *top_patterns], [780, 0, 500, 95]),
+        ("FatigueLine", TRADE_STRENGTH_STATUS_TEXT, [120, 579, 175, 52]),
+        ("FatiguePage", ["列车长疲劳值", "疲劳值", TRADE_STRENGTH_STATUS_TEXT], [20, 480, 430, 220]),
+    ):
+        # On the picker the current and maximum use different font sizes.
+        # Read the whole line before attempting separate boxes.
+        image = _manual_two_city_screencap(context)
+        detail = _manual_two_city_ocr_detail_from_image(
+            context, name + suffix, expected, image,
+            roi=roi, only_rec=suffix == "FatigueLine",
+        )
+        picker = suffix.startswith("Fatigue")
+        status, texts = _manual_two_city_strength_from_detail(detail, picker=picker)
+        seen.extend(texts)
+        if status:
+            return status, texts
+        if not picker:
+            status, values = _manual_two_city_verify_merged_strength(context, name + suffix, image, detail, texts)
+            seen.extend(values)
+            if status:
+                return status, texts + values
+    return None, list(dict.fromkeys(seen))
 
 
 def _manual_two_city_read_strength_status_with_retry(
@@ -6997,10 +7541,30 @@ def _manual_two_city_strength_enough(status: dict[str, int] | None, required: in
     return bool(status and required > 0 and int(status.get("remaining") or 0) >= required)
 
 
+def _manual_two_city_cargo_capacity(cargo: dict[str, Any] | None) -> int:
+    try:
+        capacity = int((cargo or {}).get("capacity") or 0)
+    except (ValueError, TypeError):
+        return 0
+    return capacity if 100 <= capacity <= 9999 else 0
+
+
+def _manual_two_city_cargo_candidate_key(
+    item: dict[str, Any],
+    expected_capacity: int | None = None,
+) -> tuple[bool, bool, int, int, int]:
+    priority = int(item.get("priority", 0))
+    capacity = int(item.get("capacity", 0))
+    used = int(item.get("used", 0))
+    # Prefer visible separators and split OCR fields over guessed digit boundaries.
+    return (priority >= 3, capacity == expected_capacity, priority, capacity, used)
+
+
 def _manual_two_city_parse_buy_page_cargo_load(
     entries: list[dict[str, Any]],
     *,
     roi: list[int] | None = None,
+    expected_capacity: int | None = None,
 ) -> dict[str, Any] | None:
     candidates: list[dict[str, Any]] = []
     roi_x, roi_y, roi_w, roi_h = roi or BUY_PAGE_CARGO_LOAD_ROI
@@ -7009,14 +7573,13 @@ def _manual_two_city_parse_buy_page_cargo_load(
     capacity_fragments: list[int] = []
 
     def cargo_text_variants(raw_text: str) -> set[str]:
-        text = clean_text(raw_text)
+        text = normalize_number(clean_text(raw_text)).replace("U", "0").replace("u", "0")
         normalized_digit_text = (
-            text.replace("U", "0")
-            .replace("u", "0")
-            .replace("I", "1")
+            text.replace("I", "1")
             .replace("l", "1")
         )
         return {
+            normalize_ratio(text),
             text,
             text.replace(".", "").replace("·", "").replace("。", ""),
             text.replace("／", "/").replace("|", "/").replace("I", "/").replace("l", "/"),
@@ -7036,7 +7599,7 @@ def _manual_two_city_parse_buy_page_cargo_load(
     ) -> None:
         if not 100 <= capacity <= 9999 or used < 0:
             return
-        if used > capacity * 2:
+        if used > capacity * 2 or (used > capacity and "+" in normalize_number(raw_text)):
             return
         x = int(float(entry.get("x") or 0))
         y = int(float(entry.get("y") or 0))
@@ -7062,22 +7625,22 @@ def _manual_two_city_parse_buy_page_cargo_load(
             continue
         roi_entries.append(entry)
         raw_text = str(entry.get("text") or "")
+        if not trusted_entry(entry, min_score=.7):
+            if x >= BUY_PAGE_CARGO_LOAD_PROBE_ROI[0] and re.search(r"[\d/＋+]", raw_text):
+                return None
+            continue
         for candidate_text in cargo_text_variants(raw_text):
-            for match in re.finditer(r"(\d{1,5})\s*\+\s*(\d{1,5})\s*/\s*(\d{2,5})", candidate_text):
-                base_used = int(match.group(1))
-                selected_used = int(match.group(2))
-                capacity = int(match.group(3))
-                add_candidate(
-                    base_used + selected_used,
-                    capacity,
-                    raw_text,
-                    f"{base_used}+{selected_used}/{capacity}",
-                    entry,
-                    priority=5,
-                )
-            for match in re.finditer(r"(\d{1,5})\+(\d{1,5})", candidate_text):
+            if "+" in candidate_text and "/" in candidate_text:
+                # An impossible cart must not re-enter as an ordinary fraction
+                # or supply a spurious capacity to a different box.
+                cart = parse_cart(candidate_text.replace("/.", "/"), buying=True)
+                if cart:
+                    base, delta, capacity = cart
+                    add_candidate(base + delta, capacity, raw_text, candidate_text, entry, priority=5)
+                continue
+            for match in re.finditer(r"(\d{1,5})\+(\d{1,5})(?!\d)", candidate_text):
                 used_fragments.append((int(match.group(1)) + int(match.group(2)), entry, raw_text))
-            for match in re.finditer(r"(?:^|[^\d])0?\+(\d{2,5})", candidate_text):
+            for match in re.finditer(r"(?:^|[^\d])\+(\d{2,5})(?!\d)", candidate_text):
                 used_fragments.append((int(match.group(1)), entry, raw_text))
             digits = re.sub(r"\D+", "", candidate_text)
             if "%" not in candidate_text:
@@ -7093,10 +7656,10 @@ def _manual_two_city_parse_buy_page_cargo_load(
                 elif len(digits) == 6 and 100 <= int(digits[-4:]) <= 9999:
                     capacity_fragments.append(int(digits[-4:]))
 
-            for match in re.finditer(r"(\d{1,5})\s*/\s*[^\d]{0,3}(\d{1,5})\+?", candidate_text):
+            for match in re.finditer(r"(\d{1,5})\s*/\s*[^\d]{0,3}(\d{1,5})(?!\d)\+?", candidate_text):
                 used = int(match.group(1))
                 capacity = int(match.group(2))
-                add_candidate(used, capacity, raw_text, candidate_text, entry)
+                add_candidate(used, capacity, raw_text, candidate_text, entry, priority=3)
             digits = re.sub(r"\D+", "", candidate_text)
             if len(digits) < 4 or "%" in candidate_text:
                 continue
@@ -7107,7 +7670,7 @@ def _manual_two_city_parse_buy_page_cargo_load(
                         continue
                     used_with_separator = digits[:-capacity_width]
                     capacity_text = digits[-capacity_width:]
-                    if not used_with_separator.endswith("1"):
+                    if capacity_text.startswith("0") or not used_with_separator.endswith("1"):
                         continue
                     used_text = used_with_separator[:-1]
                     if not used_text:
@@ -7120,6 +7683,41 @@ def _manual_two_city_parse_buy_page_cargo_load(
                         entry,
                         priority=1,
                     )
+            if not raw_has_separator and "+" in candidate_text and "%" not in candidate_text:
+                for match in re.finditer(r"(\d{1,5})\s*\+\s*(\d{4,9})", candidate_text):
+                    base_text = match.group(1)
+                    tail_digits = match.group(2)
+                    for capacity_width in (4, 3):
+                        if len(tail_digits) <= capacity_width + 1:
+                            continue
+                        selected_with_separator = tail_digits[:-capacity_width]
+                        capacity_text = tail_digits[-capacity_width:]
+                        if capacity_text.startswith("0") or not selected_with_separator.endswith("1"):
+                            continue
+                        selected_text = selected_with_separator[:-1]
+                        if not selected_text:
+                            continue
+                        add_candidate(
+                            int(base_text) + int(selected_text),
+                            int(capacity_text),
+                            raw_text,
+                            f"{base_text}+{selected_text}/{capacity_text}",
+                            entry,
+                            priority=2,
+                        )
+                    if expected_capacity is not None and 100 <= expected_capacity <= 9999:
+                        cap_str = str(expected_capacity)
+                        if len(tail_digits) > len(cap_str) and tail_digits.endswith(cap_str):
+                            selected_text = tail_digits[:-len(cap_str)]
+                            if selected_text:
+                                add_candidate(
+                                    int(base_text) + int(selected_text),
+                                    expected_capacity,
+                                    raw_text,
+                                    f"{base_text}+{selected_text}/{cap_str}",
+                                    entry,
+                                    priority=1,
+                                )
             if digits.startswith("0") and "+" not in candidate_text:
                 for start in (1, 2):
                     capacity_text = digits[start:]
@@ -7128,20 +7726,23 @@ def _manual_two_city_parse_buy_page_cargo_load(
                     capacity = int(capacity_text)
                     if 100 <= capacity <= 9999:
                         add_candidate(0, capacity, raw_text, f"0/{capacity_text}", entry, priority=1)
-            for split in range(1, len(digits)):
-                used = int(digits[:split])
-                capacity = int(digits[split:])
-                if 100 <= capacity <= 9999:
-                    add_candidate(used, capacity, raw_text, f"{digits[:split]}/{digits[split:]}", entry, priority=-1)
+            if "+" not in candidate_text:
+                for split in range(1, len(digits)):
+                    used = int(digits[:split])
+                    capacity = int(digits[split:])
+                    if 100 <= capacity <= 9999:
+                        add_candidate(used, capacity, raw_text, f"{digits[:split]}/{digits[split:]}", entry, priority=-1)
 
     if used_fragments and capacity_fragments:
         used = max(item[0] for item in used_fragments)
         valid_capacities = sorted({capacity for capacity in capacity_fragments if capacity >= used})
-        capacity = valid_capacities[0] if valid_capacities else max(capacity_fragments)
+        capacity = expected_capacity if expected_capacity in capacity_fragments else (
+            valid_capacities[0] if valid_capacities else max(capacity_fragments)
+        )
         valid_used_fragments = [
             item
             for item in used_fragments
-            if 0 <= item[0] <= capacity * 2
+            if 0 <= item[0] <= capacity
         ]
         if valid_used_fragments:
             used, entry, raw_text = max(valid_used_fragments, key=lambda item: item[0])
@@ -7155,34 +7756,177 @@ def _manual_two_city_parse_buy_page_cargo_load(
             )
     if not candidates:
         return None
-    return max(candidates, key=lambda item: (item.get("priority", 0), item["capacity"], item["used"]))
+    # Never let capacity or used as tie-breakers resolve contradictory
+    # explicit readings in one frame. A narrower probe may resolve them.
+    explicit = {(c["used"], c["capacity"]) for c in candidates if c["priority"] in (3, 5)}
+    if len(explicit) > 1:
+        return None
+    if explicit and not used_fragments:
+        # A detached "1+" or "1" alongside "941/1096" makes the apparent
+        # fraction a possible suffix. Leave the decision to the other crop.
+        # A complete base+delta and a repeated last digit use the merge above.
+        complete = {tuple(c["box"]) for c in candidates if c["priority"] in (3, 5)}
+        for item in roi_entries:
+            if not in_exchange_cargo_row(item) or not trusted_entry(item, min_score=.7):
+                continue
+            box = tuple(int(item.get(k) or 0) for k in ("x", "y", "w", "h"))
+            if box not in complete and re.search(r"[0-9+-]", normalize_ratio(item["text"])):
+                return None
+    best = max(candidates, key=lambda item: _manual_two_city_cargo_candidate_key(item, expected_capacity))
+    if not expected_capacity and best["priority"] == 2:
+        # e.g. 3+1111950 could mean 3+111/950 or 3+11/1950.
+        if any(item["priority"] == 2 and item["capacity"] != best["capacity"] for item in candidates):
+            return None
+    return best
 
 
 def _manual_two_city_read_buy_page_tax_rate(context: Context, name: str) -> tuple[float | None, list[str]]:
-    _hit, _entries, texts = _manual_two_city_ocr_entries(
+    _hit, entries, texts = _manual_two_city_ocr_entries(
         context,
         name,
         r"(税率|\d{1,2}(?:\.\d{1,2})?\s*%)",
-        roi=BUY_PAGE_TAX_RATE_ROI,
+        roi=BUY_PAGE_TAX_RATE_ROI, verified=True,
     )
-    return parse_trade_tax_rate(texts), texts
+    rate = parse_trade_tax_rate(_verified_texts(entries))
+    return (rate if rate == parse_trade_tax_rate(texts) else None), texts
+
+
+def _manual_two_city_initial_load_candidates(entries: list[dict[str, Any]]) -> set[tuple[int, int]]:
+    # Before selection there must be an explicit used/capacity field. Guesses
+    # useful for planning (e.g. treating a digit as a slash) are not evidence
+    # for an opening transfer or an automatic sale.
+    pairs = set()
+    for item in verified_exchange_entries(entries):
+        if not in_exchange_cargo_row(item):
+            continue
+        pair = parse_fraction(item["text"], max_digits=5)
+        if pair and 100 <= pair[1] <= 9999 and pair[0] <= pair[1] * 2:
+            pairs.add(pair)
+        elif re.search(r"[0-9+-]", normalize_ratio(item["text"])):
+            # OCR can split a selected cart into "5+703" and "3/1170".
+            # Its suffix cannot authorize cleanup. Require a clean re-read.
+            return set()
+    return pairs
+
+
+def _manual_two_city_pending_cart_strip(image: Any) -> bool:
+    """Yellow digits mark an unsubmitted cart, even when OCR sees just its white suffix."""
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3):
+        return False
+    strip = image[385:406, 1100:1250]
+    yellow = (strip[:, :, 0] < 100) & (strip[:, :, 1] > 115) & (strip[:, :, 2] > 160)
+    cols = np.flatnonzero(yellow.any(axis=0))
+    # At 720p the '+' in the captured cart is 8x9 (33 yellow pixels);
+    # digits are about 8x13. Ignore isolated dots and thin gauge edges.
+    for part in np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1):
+        if len(part) < 3:
+            continue
+        glyph = yellow[:, part]
+        rows = np.flatnonzero(glyph.any(axis=1))
+        if glyph.sum() >= 12 and np.any(rows[5:] - rows[:-5] == 5):
+            return True
+    return False
+
+
+def _manual_two_city_reread_cargo_fraction(
+    context: Context, image: Any, field: list[dict[str, Any]], *, route_map: bool = False,
+) -> tuple[int, int] | None:
+    """Recover a slash lost to OCR only when it is independently visible in this frame."""
+    if len(field) != 1 or not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3):
+        return None
+    source = field[0]
+    merged = normalize_ratio(source.get("text", ""))
+    if ("score" not in source or not trusted_entry(source, min_score=.8)
+            or not re.fullmatch(r"[0-9]{4,9}", merged)):
+        return None
+
+    # Inspect the entire number strip, including anything missed to the left
+    # of the detected box. Yellow text is a pending cart, never a baseline.
+    x, y, right = (950, 22, 1045) if route_map else (1100, 385, 1250)
+    strip = image[y:y+21, x:right]
+    if not route_map and _manual_two_city_pending_cart_strip(image):
+        return None
+    ink = strip.min(axis=2) > 128
+    cols = np.flatnonzero(ink.any(axis=0))
+    if not len(cols):
+        return None
+    start, stop = int(cols[0]), int(cols[-1]) + 1
+    if not (source.get("x", 1280) <= x + start and source.get("x", 0) + source.get("w", 0) >= x + stop
+            and y <= source.get("center_y", 0) < y + 21):
+        return None
+
+    # A free-standing forward slash has a thin, continuous diagonal stroke.
+    # A narrow '1', a broken stroke or more than one separator is ambiguous.
+    separators = []
+    for part in np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1):
+        if not 4 <= len(part) <= 7:
+            continue
+        stroke = ink[:, part]
+        rows = np.flatnonzero(stroke.any(axis=1))
+        if not (10 <= len(rows) <= 16 and rows[-1] - rows[0] + 1 == len(rows)
+                and stroke.sum(axis=1).max() <= 3):
+            continue
+        centers = np.array([np.flatnonzero(stroke[r]).mean() for r in rows])
+        if centers[:3].mean() - centers[-3:].mean() >= 2 and np.all(np.diff(centers) <= 0.5):
+            separators.append((int(part[0]), int(part[-1]) + 1, int(rows[0]), int(rows[-1]) + 1))
+    if len(separators) != 1:
+        return None
+    left, end, top, bottom = separators[0]
+    before, after = cols[cols < left], cols[cols >= end]
+    if not len(before) or not len(after):
+        return None
+    sides = ((start - 3, min(left, int(before[-1]) + 4), int(before[-1]) + 1 - start),
+             (max(end, int(after[0]) - 3), stop + 3, stop - int(after[0])))
+    digits = []
+    for name, (a, b, width) in zip(("Used", "Capacity"), sides):
+        roi = [x + a, y + top - 3, b - a, bottom - top + 6]
+        detail = _manual_two_city_ocr_detail_from_image(
+            context, "ManualTwoCityCargoDigits" + name, r".+", image, roi=roi, only_rec=True,
+        )
+        result = _ocr_entries_from_detail(detail, include_score=True)
+        if (not getattr(detail, "hit", False) or len(result) != 1
+                or not trusted_entry(result[0], min_score=.85)
+                or not re.fullmatch(r"0|[1-9][0-9]{0,3}", result[0]["text"])):
+            return None
+        # At 720p the digit pitch is about 9 pixels. Even a high-score
+        # '41' cannot fit in the single glyph to the left of the slash.
+        value = result[0]["text"]
+        if not 8 * len(value) - 4 <= width <= 10 * len(value):
+            return None
+        digits.append(value)
+    # The original digits may only omit the slash or read it as '1'.
+    # Neither the plan nor a remembered capacity can supply a missing digit.
+    if merged not in ("".join(digits), "1".join(digits)):
+        return None
+    used, capacity = map(int, digits)
+    return (used, capacity) if 100 <= capacity and used <= capacity else None
 
 
 def _manual_two_city_read_buy_page_cargo_load(
     context: Context,
     entries: list[dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, list[str], bool]:
-    cargo_load = _manual_two_city_parse_buy_page_cargo_load(entries)
-    if cargo_load is not None:
-        return cargo_load, [], False
-    _hit, probe_entries, probe_texts = _manual_two_city_ocr_entries(
-        context,
-        "ManualTwoCityBuyPageCargoLoadProbe",
-        r"\d{1,5}\s*/\s*\d{1,5}",
-        roi=BUY_PAGE_CARGO_LOAD_PROBE_ROI,
-    )
-    cargo_load = _manual_two_city_parse_buy_page_cargo_load(probe_entries, roi=BUY_PAGE_CARGO_LOAD_PROBE_ROI)
-    return cargo_load, probe_texts, True
+    initial = _manual_two_city_initial_load_candidates(entries)
+    pair = unique_value(initial)
+    probe_texts = []
+    probed = pair is None
+    if probed:
+        snapshots = []
+        _, probe_entries, probe_texts = _manual_two_city_ocr_entries(
+            context, "ManualTwoCityBuyPageCargoLoadProbe", r".+",
+            roi=BUY_PAGE_CARGO_LOAD_PROBE_ROI, include_score=True, snapshots=snapshots,
+        )
+        pair = unique_value(_manual_two_city_initial_load_candidates(probe_entries))
+        if pair and len(snapshots) == 1 and _manual_two_city_pending_cart_strip(snapshots[0]):
+            return None, probe_texts, True
+        if pair is None and not initial and len(snapshots) == 1:
+            pair = _manual_two_city_reread_cargo_fraction(context, snapshots[0], probe_entries)
+            if pair:
+                probe_texts.append(f"{pair[0]}/{pair[1]}")
+        if pair is None or (initial and pair not in initial):
+            return None, probe_texts, True
+    used, capacity = pair
+    return {"used": used, "capacity": capacity, "ratio": used / capacity}, probe_texts, probed
 
 
 def _manual_two_city_planned_goods_total(leg: dict[str, Any] | None) -> int:
@@ -7220,10 +7964,12 @@ def _manual_two_city_planned_goods_loads(leg: dict[str, Any] | None) -> dict[str
 
 def _manual_two_city_click_top_all_buy_target(
     context: Context,
-    entries: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int]:
     roi_x, roi_y, roi_w, roi_h = BUY_SELECTION_TOP_ALL_BUY_ROI
-    for entry in entries or []:
+    hit, entries, _ = _manual_two_city_ocr_entries(
+        context, "ManualTwoCityConfirmTopAllBuyButton", ["全部买入"], roi=BUY_SELECTION_TOP_ALL_BUY_ROI
+    )
+    for entry in entries if hit else []:
         text = clean_text(entry.get("text"))
         if "全部买入" not in text:
             continue
@@ -7233,11 +7979,9 @@ def _manual_two_city_click_top_all_buy_target(
         except (TypeError, ValueError):
             continue
         if roi_x <= x <= roi_x + roi_w and roi_y <= y <= roi_y + roi_h:
-            context.tasker.controller.post_click(x, y).wait()
+            _manual_two_city_click(context, (x, y), 0)
             return x, y
-    x, y = BUY_SELECTION_TOP_ALL_BUY_TARGET
-    context.tasker.controller.post_click(x, y).wait()
-    return int(x), int(y)
+    raise RuntimeError("未在当前买入页确认全部买入按钮")
 
 
 def _manual_two_city_clear_top_all_buy_selection(
@@ -7345,38 +8089,19 @@ def _manual_two_city_available_lots_for_leg(leg: dict[str, Any] | None) -> tuple
     state = _manual_two_city_state()
     result = state.get("result") if isinstance(state.get("result"), dict) else {}
     options = _manual_two_city_product_scan_plan_options(result)
-    observed_source = "result"
-    observed_lots = _product_buy_lot_by_city(result.get("product_buy_lot_by_city")).get(buy_city, {})
-    account_path = ""
-    if not observed_lots:
-        account_path_obj, account = _manual_two_city_load_account_config_for_result(result)
-        _account_rates, account_lots, _account_read_meta = _manual_two_city_city_trade_data_for_account(account)
-        account_observed_lots = account_lots.get(buy_city, {})
-        if account_observed_lots:
-            observed_lots = account_observed_lots
-            observed_source = "account_config"
-            account_path = str(account_path_obj)
     available: dict[str, int] = {}
     detail: dict[str, Any] = {
         "restock": restock,
         "per_good": {},
-        "observed_source": observed_source,
+        "observed_source": "account_config" if buy_city in options.verified_buy_lot_cities else "none",
     }
-    if account_path:
-        detail["account_config"] = account_path
     for good in planned_goods:
         product = products.get(good)
         calculated = None
         if product:
             calculated = calculate_product_buy_lot(trade_data, product, buy_city, options)
-        try:
-            observed = int(observed_lots.get(good) or 0)
-        except (TypeError, ValueError):
-            observed = 0
-        base_lot = max(
-            [value for value in (calculated, observed) if isinstance(value, int) and value > 0],
-            default=0,
-        )
+        observed = get_observed_product_buy_lot(options, buy_city, good)
+        base_lot = effective_product_buy_lot(options, buy_city, calculated, observed) or 0
         if base_lot > 0:
             available[good] = base_lot * (restock + 1)
         detail["per_good"][good] = {
@@ -7396,7 +8121,6 @@ def _manual_two_city_quick_buy_selection_plan(
         return {"ok": False, "reason": "invalid_leg"}
     buy_city = normalize_city_name(str(leg.get("buy_city") or "").strip())
     planned_goods = [str(item) for item in (leg.get("goods") or []) if str(item).strip()]
-    planned_set = set(planned_goods)
     if not buy_city or len(planned_goods) < 2:
         return {"ok": False, "reason": "not_enough_planned_goods", "buy_city": buy_city, "planned_goods": planned_goods}
     if not isinstance(cargo_load, dict):
@@ -7421,10 +8145,10 @@ def _manual_two_city_quick_buy_selection_plan(
             "capacity": capacity,
             "remaining_capacity": remaining_capacity,
         }
-    if planned_total / remaining_capacity < POST_BUY_CARGO_VERIFY_PLANNED_RATIO:
+    if planned_total != remaining_capacity:
         return {
             "ok": False,
-            "reason": "planned_not_near_remaining_full",
+            "reason": "planned_total_differs_from_remaining_capacity",
             "planned_total": planned_total,
             "capacity": capacity,
             "used": used,
@@ -7439,15 +8163,23 @@ def _manual_two_city_quick_buy_selection_plan(
     positions = sorted(order_index[good] for good in planned_goods)
     start, end = positions[0], positions[-1]
     block_goods = ordered_goods[start : end + 1]
-    if len(block_goods) != len(planned_set) or set(block_goods) != planned_set:
+    if block_goods != planned_goods:
         return {
             "ok": False,
-            "reason": "planned_goods_not_contiguous",
+            "reason": "trade_order_differs_from_plan",
             "planned_goods": planned_goods,
             "block_goods": block_goods,
         }
 
     status_by_good = _manual_two_city_product_status_for_city(buy_city)
+    if "purchase_candidates" in leg:
+        ranked = [item["name"] for item in leg["purchase_candidates"]]
+        buyable = [
+            good for good in ordered_goods
+            if status_by_good.get(good) not in {PRODUCT_STATUS_LOCKED, PRODUCT_STATUS_MISSING}
+        ]
+        if buyable != [good for good in ranked if good in buyable]:
+            return {"ok": False, "reason": "unpriced_or_out_of_order_stock"}
     unsafe_before = [
         good
         for good in ordered_goods[:start]
@@ -7490,10 +8222,10 @@ def _manual_two_city_quick_buy_selection_plan(
         for good in block_goods
         if 0 < planned_loads.get(good, 0) < available_lots.get(good, 0)
     ]
-    if len(partial_goods) > 1:
+    if partial_goods and partial_goods != [block_tail_good]:
         return {
             "ok": False,
-            "reason": "multiple_partial_goods",
+            "reason": "partial_good_not_at_end",
             "partial_goods": partial_goods,
             "block_tail_good": block_tail_good,
             "planned_loads": planned_loads,
@@ -7542,6 +8274,52 @@ def _manual_two_city_quick_buy_selection_plan(
     }
 
 
+def _manual_two_city_quoted_restock(state: dict[str, Any]) -> bool:
+    market = (state.get("result") or {}).get("market") or {}
+    limited = state.get("buy_selection_skip_restock_quick_buy") or state.get("buy_selection_had_cargo")
+    return bool(limited) and market.get("source") in {"live", "cache"}
+
+
+def _manual_two_city_market_stock_plan(
+    state: dict[str, Any], leg: dict[str, Any], cargo: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    remaining = _manual_two_city_cargo_remaining_capacity(cargo)
+    if remaining is None or remaining <= 0:
+        return None
+    usage = _manual_two_city_buy_book_usage(state, leg)
+    books = max(0, int(usage.get("used") or 0))
+    lots = {
+        item["name"]: min(remaining, int(item["base_lot"]) * (1 + books))
+        for item in leg.get("purchase_candidates") or []
+        if item.get("name") and item.get("single_profit", 0) > 0 and item.get("base_lot", 0) > 0
+    }
+    if not lots:
+        return None
+    return {
+        "lots": lots,
+        "restock": books,
+        "initial_used": int(cargo["used"]),
+        "capacity": int(cargo["capacity"]),
+        "expected_load": min(remaining, sum(lots.values())),
+        "unseen_goods": [],
+    }
+
+
+def _manual_two_city_market_load_verified(state: dict[str, Any], cargo: dict[str, Any] | None) -> bool:
+    plan = state.get("buy_selection_market_stock") or {}
+    loads = _manual_two_city_selected_buy_actual_loads(state)
+    actual = sum(loads.values())
+    # Cargo deltas prove what was selected. They cannot explain a missing row.
+    covered = set(loads) | set(state.get("buy_selection_locked_goods") or [])
+    covered.update(state.get("buy_selection_no_delta_goods") or [])
+    return bool(
+        plan and cargo and actual > 0
+        and (_manual_two_city_cargo_load_full(cargo) or set(plan["lots"]) <= covered)
+        and int(cargo["capacity"]) == plan["capacity"]
+        and int(cargo["used"]) == plan["initial_used"] + actual
+    )
+
+
 def _manual_two_city_cargo_load_full(cargo_load: dict[str, Any] | None) -> bool:
     if not isinstance(cargo_load, dict):
         return False
@@ -7566,6 +8344,15 @@ def _manual_two_city_cargo_remaining_capacity(cargo_load: dict[str, Any] | None)
     if capacity <= 0 or used < 0:
         return None
     return max(0, capacity - used)
+
+
+def _manual_two_city_cargo_full_message(cargo_load: dict[str, Any] | None) -> str:
+    if not _manual_two_city_cargo_load_full(cargo_load):
+        return ""
+    free = _manual_two_city_cargo_remaining_capacity(cargo_load)
+    if free:
+        return f"载量已达 {BUY_SELECTION_CARGO_FULL_RATIO:.1%} 阈值，剩余 {free} 格，跳过剩余计划商品"
+    return "载量已满，跳过剩余计划商品"
 
 
 def _manual_two_city_cargo_blocks_missing_goods(
@@ -7672,6 +8459,7 @@ def _manual_two_city_selected_buy_actual_loads(state: dict[str, Any]) -> dict[st
 def _manual_two_city_probe_buy_page_cargo_load(
     context: Context,
     name: str,
+    expected_capacity: int | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     all_texts: list[str] = []
     candidates: list[dict[str, Any]] = []
@@ -7680,17 +8468,26 @@ def _manual_two_city_probe_buy_page_cargo_load(
             context,
             f"{name}{index:03d}",
             r".+",
-            roi=roi,
+            roi=roi, include_score=True,
         )
         all_texts.extend(texts)
-        cargo_load = _manual_two_city_parse_buy_page_cargo_load(entries, roi=roi)
+        cargo_load = _manual_two_city_parse_buy_page_cargo_load(
+            entries,
+            roi=roi,
+            expected_capacity=expected_capacity,
+        )
         if cargo_load is not None:
             cargo_load = dict(cargo_load)
             cargo_load["probe_index"] = index
             candidates.append(cargo_load)
     if not candidates:
         return None, all_texts
-    return max(candidates, key=lambda item: (item.get("priority", 0), item.get("capacity", 0), item.get("used", 0))), all_texts
+    rank = lambda item: _manual_two_city_cargo_candidate_key(item, expected_capacity)[:3]
+    best = max(candidates, key=rank)
+    if any(rank(c) == rank(best) and (c["used"], c["capacity"]) != (best["used"], best["capacity"])
+           for c in candidates):
+        return None, all_texts
+    return best, all_texts
 
 
 def _manual_two_city_probe_buy_page_cargo_load_with_retry(
@@ -7712,6 +8509,7 @@ def _manual_two_city_probe_buy_page_cargo_load_with_retry(
         cargo_load, texts = _manual_two_city_probe_buy_page_cargo_load(
             context,
             f"{name}{attempt + 1:03d}",
+            expected_capacity or None,
         )
         all_texts.extend(texts)
         if not isinstance(cargo_load, dict):
@@ -7727,12 +8525,12 @@ def _manual_two_city_probe_buy_page_cargo_load_with_retry(
         capacity_matches = expected_capacity <= 0 or capacity == expected_capacity
         if capacity_matches and used >= minimum_used:
             return sample, list(dict.fromkeys(all_texts)), samples
-    if not samples:
-        return None, list(dict.fromkeys(all_texts)), []
+    matching_samples = [item for item in samples if not expected_capacity or item["capacity"] == expected_capacity]
+    if not matching_samples:
+        return None, list(dict.fromkeys(all_texts)), samples
     best = max(
-        samples,
+        matching_samples,
         key=lambda item: (
-            expected_capacity > 0 and int(item.get("capacity") or 0) == expected_capacity,
             int(item.get("priority") or 0),
             int(item.get("used") or 0),
         ),
@@ -7979,6 +8777,13 @@ def _manual_two_city_city_trade_read_status(city_name: Any) -> dict[str, Any]:
             "saved_product_buy_lots": completion.get("saved_product_buy_lots") or {},
             "saved_city_tax_rate": completion.get("saved_city_tax_rate"),
         }
+    # Old builds assigned icon quantities to unobserved rows by catalogue
+    # position. The planner rejects an inconsistent count, but the smart
+    # scanner also needs to invalidate the observation, even on the same day.
+    required = set(completion.get("required_buy_lot_goods") or [])
+    if required and (set(_lots.get(city) or {}) != required or meta.get("product_buy_lot_count") != len(required)):
+        return {"due": True, "reason": "inconsistent_saved_product_rows", "city": city,
+                "mode": mode, "interval": interval, "uid": uid, "account_config": str(path)}
     last_date = _parse_profile_read_date(
         meta.get("last_smart_scan_date")
         or meta.get("last_smart_scan_at")
@@ -7997,6 +8802,14 @@ def _manual_two_city_city_trade_read_status(city_name: Any) -> dict[str, Any]:
         }
     today = date.today()
     next_date = _manual_two_city_smart_scan_next_date(last_date, interval)
+    # Older builds could accept an extra trailing digit on a single OCR pass.
+    # Recheck a large cached lot, but never replace it solely on model distance.
+    if today < next_date:
+        expected = _manual_two_city_calculated_buy_lots_for_city(city, result)
+        if any(value > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * expected.get(good, 0) > 0
+               for good, value in (_lots.get(city) or {}).items()):
+            return {"due": True, "reason": "verify_large_saved_lot", "city": city,
+                    "mode": mode, "interval": interval, "uid": uid, "account_config": str(path)}
     return {
         "due": today >= next_date,
         "reason": "interval_elapsed" if today >= next_date else "interval_not_elapsed",
@@ -8304,6 +9117,26 @@ def _manual_two_city_update_city_unlock_status(
     }
 
 
+def _manual_two_city_drop_changed_row_lots(
+    account: dict[str, Any], city: str, previous: dict[str, str], current: dict[str, str],
+) -> None:
+    # A formerly locked/missing good can become available midway through a
+    # scan. Never let an old orphan quantity acquire a valid name this way.
+    changed = {name for name, status in current.items() if previous.get(name) != status}
+    if not changed:
+        return
+    for data in (account["trade"], account["planner"], account):
+        by_city = data.get("product_buy_lot_by_city")
+        lots = by_city.get(city) if isinstance(by_city, dict) else None
+        if isinstance(lots, dict):
+            for good in changed:
+                lots.pop(good, None)
+        metadata = data.get("city_trade_read")
+        meta = metadata.get(city) if isinstance(metadata, dict) else None
+        if isinstance(meta, dict):
+            meta.pop("product_buy_lot_count", None)
+
+
 def _manual_two_city_update_product_status(
     city_name: Any,
     good_name: Any,
@@ -8349,6 +9182,7 @@ def _manual_two_city_update_product_status(
             "reason": reason,
         }
 
+    _manual_two_city_drop_changed_row_lots(account, city, before.get(city, {}), {good: product_status})
     trade["product_status_by_city"] = copy.deepcopy(status_by_city)
     trade["product_unlock_status_by_city"] = copy.deepcopy(locked_only)
     planner["product_status_by_city"] = copy.deepcopy(status_by_city)
@@ -8357,7 +9191,7 @@ def _manual_two_city_update_product_status(
     completed_parts.add("read_product_status")
     account["completed_parts"] = sorted(completed_parts)
     account["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    account.setdefault("_source", {})["last_task_entry"] = MANUAL_TWO_CITY_TASK_ENTRY
+    account.setdefault("_source", {})["last_task_entry"] = _manual_two_city_current_task_entry()
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(account, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
@@ -8450,6 +9284,7 @@ def _manual_two_city_update_city_product_statuses(
     if not changed:
         return {"changed": False, "city": city, "updates": updates, "reason": reason}
 
+    _manual_two_city_drop_changed_row_lots(account, city, before.get(city, {}), updates)
     trade["product_status_by_city"] = copy.deepcopy(status_by_city)
     trade["product_unlock_status_by_city"] = copy.deepcopy(locked_only)
     planner["product_status_by_city"] = copy.deepcopy(status_by_city)
@@ -8458,7 +9293,7 @@ def _manual_two_city_update_city_product_statuses(
     completed_parts.add("read_product_status")
     account["completed_parts"] = sorted(completed_parts)
     account["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    account.setdefault("_source", {})["last_task_entry"] = MANUAL_TWO_CITY_TASK_ENTRY
+    account.setdefault("_source", {})["last_task_entry"] = _manual_two_city_current_task_entry()
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(account, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
@@ -8504,6 +9339,7 @@ def _manual_two_city_update_city_trade_observation(
     product_buy_lots: dict[str, Any] | None = None,
     city_tax_rate: Any = None,
     mark_read: bool = False,
+    invalidate_lots: tuple[str, ...] = (),
     reason: str,
 ) -> dict[str, Any]:
     city = normalize_city_name(str(city_name or "").strip())
@@ -8511,7 +9347,7 @@ def _manual_two_city_update_city_trade_observation(
         return {"changed": False, "reason": "missing_city"}
     lots_update = _product_buy_lot_by_city({city: product_buy_lots or {}}).get(city, {})
     tax_update = _city_tax_rate_by_city({city: city_tax_rate}).get(city) if city_tax_rate is not None else None
-    if not lots_update and tax_update is None and not mark_read:
+    if not lots_update and tax_update is None and not mark_read and not invalidate_lots:
         return {"changed": False, "city": city, "reason": "no_trade_observation"}
 
     state = _manual_two_city_state()
@@ -8539,9 +9375,19 @@ def _manual_two_city_update_city_trade_observation(
     }
     if tax_update is not None:
         tax_rates[city] = tax_update
-    if lots_update:
+    if mark_read:
+        # A complete scan replaces this city. Merging would retain historical
+        # quantities for missing/locked rows, ready to reappear on unlock.
+        buy_lots[city] = dict(lots_update)
+    elif lots_update or invalidate_lots:
         city_lots = buy_lots.setdefault(city, {})
+        for good in invalidate_lots:
+            city_lots.pop(good, None)
         city_lots.update(lots_update)
+        if city in read_meta:
+            # A partial refresh may reuse an older row. Do not let an old
+            # full-scan count certify a mixture of different observations.
+            read_meta[city].pop("product_buy_lot_count", None)
     if mark_read:
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         today = date.today().isoformat()
@@ -8590,6 +9436,11 @@ def _manual_two_city_update_city_trade_observation(
     planner["city_tax_rate_by_city"] = copy.deepcopy(tax_rates)
     planner["product_buy_lot_by_city"] = copy.deepcopy(buy_lots)
     planner["city_trade_read"] = copy.deepcopy(read_meta)
+    # Older profiles can also carry a top-level duplicate which takes
+    # precedence on read. Keep this city's timestamp and count consistent.
+    legacy = account.get("city_trade_read")
+    if isinstance(legacy, dict) and city in legacy:
+        legacy[city] = copy.deepcopy(read_meta.get(city, {}))
     completed_parts = set(account.get("completed_parts") or [])
     completed_parts.add("read_city_trade")
     account["completed_parts"] = sorted(completed_parts)
@@ -8615,6 +9466,7 @@ def _manual_two_city_update_city_trade_observation(
             "city_tax_rate": tax_update,
             "product_buy_lots": lots_update,
             "mark_read": mark_read,
+            "invalidated_lots": list(invalidate_lots),
             "reason": reason,
             "account_config": str(path),
             "city_trade_read": read_meta.get(city, {}),
@@ -8644,6 +9496,7 @@ def _manual_two_city_product_scan_plan_options(result: dict[str, Any]) -> RouteP
     for key, value in current_result.items():
         merged_result[key] = copy.deepcopy(value)
     overrides = _planner_overrides(merged_result)
+    verified_lots = _complete_product_buy_lot_by_city(account or {})
     return RoutePlanOptions(
         max_goods_num=overrides.get("max_goods_num"),
         prestige_by_city=overrides.get("prestige_by_city"),
@@ -8651,7 +9504,8 @@ def _manual_two_city_product_scan_plan_options(result: dict[str, Any]) -> RouteP
         use_default_roles=False,
         product_unlock_status_by_city=overrides.get("product_unlock_status_by_city"),
         city_tax_rate_by_city=overrides.get("city_tax_rate_by_city"),
-        product_buy_lot_by_city=overrides.get("product_buy_lot_by_city"),
+        product_buy_lot_by_city=verified_lots,
+        verified_buy_lot_cities=frozenset(verified_lots),
         events=overrides.get("events"),
         use_columba_onegraph=True,
     )
@@ -8702,19 +9556,9 @@ def _manual_two_city_calculated_buy_lots_for_city(
 
 
 def _manual_two_city_product_scan_buy_lot_trusted(observed: Any, expected_lot: Any) -> bool:
-    observed_lot = _manual_two_city_positive_int(observed)
-    if observed_lot <= 0:
-        return False
-    expected = _manual_two_city_positive_int(expected_lot)
-    if expected <= 0:
-        return True
-    min_trusted = int(math.floor(expected * PRODUCT_SCAN_BUY_LOT_MIN_TRUST_RATIO))
-    max_trusted = int(math.ceil(expected * PRODUCT_SCAN_BUY_LOT_TRUST_RATIO))
-    if min_trusted > 0 and observed_lot <= min_trusted:
-        return False
-    if max_trusted > 0 and observed_lot > max_trusted:
-        return False
-    return True
+    return product_buy_lot_trusted(
+        _manual_two_city_positive_int(observed), _manual_two_city_positive_int(expected_lot),
+    )
 
 
 def _manual_two_city_product_scan_buy_lot_plausible(observed: Any, expected_lot: Any) -> bool:
@@ -8745,7 +9589,7 @@ def _manual_two_city_select_product_lot_candidates(
         if not isinstance(candidate, dict):
             continue
         value = _manual_two_city_positive_int(candidate.get("value"))
-        if not _manual_two_city_product_scan_buy_lot_plausible(value, expected):
+        if not _manual_two_city_product_scan_observed_buy_lot_acceptable(value):
             continue
         source = str(candidate.get("source") or f"candidate:{index}").strip() or f"candidate:{index}"
         group = grouped.setdefault(
@@ -8762,6 +9606,12 @@ def _manual_two_city_select_product_lot_candidates(
     summaries = list(grouped.values())
     for summary in summaries:
         summary["votes"] = len(summary.get("sources") or [])
+        # Contrast, threshold and colour variants of a single digit crop are
+        # correlated. They cannot independently resolve a low/high conflict.
+        summary["independent_votes"] = len({
+            src.rsplit(":", 1)[0] if src.startswith("scaled:") else src
+            for src in summary["sources"]
+        })
         summary["expected_distance_ratio"] = (
             abs(int(summary["value"]) - expected) / expected
             if expected > 0
@@ -8776,6 +9626,11 @@ def _manual_two_city_select_product_lot_candidates(
         )
     )
 
+    # A partial batch is not a normal lot. Keep the observations as evidence
+    # against a stray high reading, even when only one crop returns a full lot.
+    low = [item for item in summaries
+           if not _manual_two_city_product_scan_buy_lot_plausible(item["value"], expected)]
+    summaries = [item for item in summaries if item not in low]
     selected: dict[str, Any] | None = None
     reason = "no_plausible_candidate"
     if summaries:
@@ -8783,18 +9638,11 @@ def _manual_two_city_select_product_lot_candidates(
         runner_up = summaries[1] if len(summaries) > 1 else None
         top_votes = int(top.get("votes") or 0)
         runner_votes = int(runner_up.get("votes") or 0) if runner_up else 0
-        if top_votes >= 2 and top_votes > runner_votes:
+        if low and top["independent_votes"] == 1 and top["value"] > expected * PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO:
+            reason = "conflicting_low_stock"
+        elif top_votes >= 2 and top_votes > runner_votes:
             selected = top
             reason = "candidate_consensus"
-        elif (
-            top_votes >= 2
-            and runner_up is not None
-            and top_votes == runner_votes
-            and bool(top.get("expected_trusted"))
-            and not bool(runner_up.get("expected_trusted"))
-        ):
-            selected = top
-            reason = "expected_consensus_tiebreak"
         elif (
             allow_single_expected
             and len(summaries) == 1
@@ -8811,174 +9659,123 @@ def _manual_two_city_select_product_lot_candidates(
         "expected_lot": expected or None,
         "selected": copy.deepcopy(selected) if selected else None,
         "candidates": copy.deepcopy(summaries),
+        "low_candidates": low,
     }
 
 
+def _manual_two_city_reject_conflicting_lots(
+    pages: list[dict[str, Any]], buy_lots: dict[str, int], expected_lots: dict[str, int],
+) -> None:
+    """A position match cannot override contrary evidence from a named row."""
+    suspect = {good for good, lot in buy_lots.items()
+               if lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * _manual_two_city_positive_int(expected_lots.get(good)) > 0}
+    if not suspect:
+        return
+    opposed, confirmed = set(), set()
+    for page in pages:
+        for record in page.get("records") or []:
+            good = record.get("good")
+            if good not in suspect:
+                continue
+            selection = (record.get("row_lot_ocr") or {}).get("candidate_selection") or {}
+            selected = selection.get("selected") or {}
+            if selected.get("value") == buy_lots[good] and selected.get("independent_votes", 0) >= 2:
+                confirmed.add(good)
+            if selection.get("low_candidates"):
+                opposed.add(good)
+    for good in opposed - confirmed:
+        buy_lots.pop(good, None)
+
+
+def _manual_two_city_confirmed_partial_stock(
+    pages: list[dict[str, Any]], expected_lots: dict[str, int],
+) -> dict[str, int]:
+    """Require the same positive remainder in two positions and two OCR paths."""
+    positions: dict[tuple[str, int], set[int]] = {}
+    excluded: set[str] = set()
+    for page in pages:
+        for record in page.get("records") or []:
+            good = record.get("good")
+            expected = _manual_two_city_positive_int(expected_lots.get(good))
+            if not expected:
+                continue
+            if record.get("locked") or record.get("out_of_stock"):
+                excluded.add(good)
+                continue
+            center = int(float(record.get("center_y") or 0))
+            if not 125 <= center <= 600:
+                continue
+            selection = (record.get("row_lot_ocr") or {}).get("candidate_selection") or {}
+            lot = _manual_two_city_positive_int(record.get("buy_lot"))
+            if _manual_two_city_product_scan_buy_lot_plausible(lot, expected) and (
+                lot <= expected * PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO
+                or (selection.get("selected") or {}).get("independent_votes", 0) >= 2
+            ):
+                # A complete number may have been truncated in the narrower crops.
+                excluded.add(good)
+                continue
+            for candidate in selection.get("low_candidates") or []:
+                value = _manual_two_city_positive_int(candidate.get("value"))
+                if not value or _manual_two_city_product_scan_buy_lot_plausible(value, expected):
+                    continue
+                sources = {src.split(":")[0] for src in candidate["sources"]}
+                if len(sources) >= 2 and sources.intersection({"direct", "row_ocr"}):
+                    positions.setdefault((good, value), set()).add(center)
+    confirmed: dict[str, int] = {}
+    for (good, value), centers in positions.items():
+        if max(centers) - min(centers) >= 12:
+            if good in confirmed:
+                excluded.add(good)
+            confirmed[good] = value
+    return {good: value for good, value in confirmed.items() if good not in excluded}
+
+
 def _manual_two_city_icon_lot_candidates(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    candidates: list[dict[str, Any]] = []
-    for entry in entries:
-        raw_text = str(entry.get("text") or "")
-        for text in _manual_two_city_icon_lot_text_variants(raw_text):
-            if "%" in text or "/" in text or "." in text:
-                continue
-            match = re.fullmatch(r"\D*(\d{1,5})\D*", text)
-            if not match:
-                continue
-            value = _manual_two_city_positive_int(match.group(1))
-            if value <= 0 or value > 99999:
-                continue
-            try:
-                center_x = float(entry.get("center_x") or 0)
-                center_y = float(entry.get("center_y") or 0)
-            except (TypeError, ValueError):
-                center_x = 0.0
-                center_y = 0.0
-            candidates.append(
-                {
-                    "value": value,
-                    "text": raw_text,
-                    "center_x": center_x,
-                    "center_y": center_y,
-                    "box": [
-                        int(entry.get("x") or 0),
-                        int(entry.get("y") or 0),
-                        int(entry.get("w") or 0),
-                        int(entry.get("h") or 0),
-                    ],
-                }
-            )
-    candidates.sort(key=lambda item: (float(item.get("center_y") or 0), float(item.get("center_x") or 0)))
+    """Keep per-row evidence separate. Discard weak or conflicting rows as a unit."""
+    rows = [e for e in entries if re.search(r"\d", str(e.get("text") or ""))]
+    candidates = []
+    for entry in sorted(rows, key=lambda e: float(e.get("center_y") or 0)):
+        cy = float(entry.get("center_y") or 0)
+        group = [e for e in rows if abs(float(e.get("center_y") or 0) - cy) <= 22]
+        value = _manual_two_city_parse_icon_lot_entries(group, max_width=120, max_height=70)
+        if value is None or (candidates and cy - candidates[-1]["center_y"] <= 22):
+            continue
+        candidates.append({
+            "value": value, "text": entry["text"], "score": entry.get("score"),
+            "center_x": float(entry.get("center_x") or 0), "center_y": cy,
+            "box": [int(entry.get(k) or 0) for k in ("x", "y", "w", "h")],
+        })
     return candidates
 
 
-def _manual_two_city_assign_icon_lots_by_order(
-    city_name: Any,
+def _manual_two_city_named_icon_lots(
     icon_lot_entries: list[dict[str, Any]],
     expected_buy_lots: dict[str, Any],
     visible_records: list[dict[str, Any]],
     focus_targets: list[str],
     existing_buy_lots: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    city = normalize_city_name(str(city_name or "").strip())
-    ordered_goods = _known_buy_goods_for_city(city)
-    if not city or not ordered_goods or not icon_lot_entries:
-        return []
-    order_index = {good: index for index, good in enumerate(ordered_goods)}
-    visible_rows: list[dict[str, Any]] = []
-    for record in visible_records:
-        good = str(record.get("good") or "").strip()
-        if good not in order_index:
-            continue
-        try:
-            center_y = float(record.get("center_y") or 0)
-        except (TypeError, ValueError):
-            center_y = 0.0
-        if center_y <= 0:
-            continue
-        visible_rows.append({"good": good, "order": order_index[good], "center_y": center_y})
-    if not visible_rows:
-        return []
-    visible_rows.sort(key=lambda item: (float(item.get("center_y") or 0), int(item.get("order") or 0)))
-
-    spacings: list[float] = []
-    for previous, current in zip(visible_rows, visible_rows[1:]):
-        order_delta = int(current["order"]) - int(previous["order"])
-        y_delta = float(current["center_y"]) - float(previous["center_y"])
-        if order_delta > 0 and y_delta > 20:
-            spacings.append(y_delta / order_delta)
-    row_spacing = sorted(spacings)[len(spacings) // 2] if spacings else 119.0
-    row_spacing = max(80.0, min(150.0, row_spacing))
-
+    """An icon can complete the named card above it, never a projected neighbour."""
     candidates = _manual_two_city_icon_lot_candidates(icon_lot_entries)
-    if not candidates:
-        return []
-
-    offsets: list[float] = []
-    for row in visible_rows:
-        expected = _manual_two_city_positive_int(expected_buy_lots.get(row["good"]))
-        if expected <= 0:
-            continue
-        matching = [
-            candidate
-            for candidate in candidates
-            if int(candidate.get("value") or 0) == expected
-            and 35.0 <= float(candidate.get("center_y") or 0) - float(row["center_y"]) <= 95.0
-        ]
-        if matching:
-            best = min(matching, key=lambda item: abs(float(item.get("center_y") or 0) - float(row["center_y"]) - 66.0))
-            offsets.append(float(best.get("center_y") or 0) - float(row["center_y"]))
-    digit_offset = sorted(offsets)[len(offsets) // 2] if offsets else 66.0
-    digit_offset = max(45.0, min(85.0, digit_offset))
-    tolerance = max(42.0, row_spacing * 0.42)
-
-    focus_set = {str(item) for item in focus_targets if str(item).strip()}
-    target_goods = [
-        good
-        for good in ordered_goods
-        if good in expected_buy_lots
-        and (not focus_set or good in focus_set)
-        and not _manual_two_city_product_scan_buy_lot_plausible(
-            existing_buy_lots.get(good),
-            expected_buy_lots.get(good),
-        )
-    ]
-    assignments: list[dict[str, Any]] = []
-    used_candidate_indices: set[int] = set()
-    for good in target_goods:
+    assignments = []
+    for row in visible_records:
+        good = row["good"]
+        y = float(row.get("center_y") or 0)
         expected = _manual_two_city_positive_int(expected_buy_lots.get(good))
-        if expected <= 0:
+        if (not expected or row.get("status") != PRODUCT_STATUS_NORMAL or row.get("out_of_stock")
+                or not 132 <= y <= 610 or (focus_targets and good not in focus_targets)
+                or _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lots.get(good), expected)):
             continue
-        good_order = order_index.get(good)
-        if good_order is None:
+        matches = [
+            c for c in candidates
+            if 555 <= c["center_x"] <= 640 and 40 <= c["center_y"] - y <= 84
+        ]
+        if len(matches) != 1 or not _manual_two_city_product_scan_buy_lot_plausible(matches[0]["value"], expected):
             continue
-        anchors: list[dict[str, Any]] = []
-        for row in visible_rows:
-            order_delta = good_order - int(row["order"])
-            projected_row_y = float(row["center_y"]) + order_delta * row_spacing
-            anchors.append(
-                {
-                    "anchor_good": row["good"],
-                    "projected_digit_y": projected_row_y + digit_offset,
-                    "projected_row_y": projected_row_y,
-                    "order_delta": order_delta,
-                }
-            )
-        best_assignment: dict[str, Any] | None = None
-        for candidate_index, candidate in enumerate(candidates):
-            if candidate_index in used_candidate_indices:
-                continue
-            candidate_value = _manual_two_city_positive_int(candidate.get("value"))
-            if not _manual_two_city_product_scan_buy_lot_plausible(candidate_value, expected):
-                continue
-            expected_trusted = _manual_two_city_product_scan_buy_lot_trusted(candidate_value, expected)
-            best_anchor = min(
-                anchors,
-                key=lambda item: abs(float(candidate.get("center_y") or 0) - float(item["projected_digit_y"])),
-            )
-            distance = abs(float(candidate.get("center_y") or 0) - float(best_anchor["projected_digit_y"]))
-            if distance > tolerance:
-                continue
-            score = distance + abs(int(best_anchor["order_delta"])) * 3.0 + (0.0 if expected_trusted else 12.0)
-            assignment = {
-                "good": good,
-                "buy_lot": candidate_value,
-                "expected_buy_lot": expected,
-                "expected_trusted": expected_trusted,
-                "candidate": candidate,
-                "anchor": best_anchor,
-                "distance": distance,
-                "tolerance": tolerance,
-                "row_spacing": row_spacing,
-                "digit_offset": digit_offset,
-                "score": score,
-                "source": "icon_lot_order_inference",
-            }
-            if best_assignment is None or score < float(best_assignment.get("score") or 999999):
-                best_assignment = assignment
-                best_assignment["candidate_index"] = candidate_index
-        if best_assignment is not None:
-            used_candidate_indices.add(int(best_assignment.pop("candidate_index")))
-            assignments.append(best_assignment)
+        assignments.append({
+            "good": good, "buy_lot": matches[0]["value"], "expected_buy_lot": expected,
+            "center_y": y, "candidate": matches[0], "source": "named_card_icon",
+        })
     return assignments
 
 
@@ -9097,95 +9894,30 @@ def _manual_two_city_product_icon_lot_digit_rois(center_y: Any, expected_lot: An
     return unique
 
 
-def _manual_two_city_icon_lot_text_variants(text: Any) -> list[str]:
-    normalized = clean_text(text).replace(",", "").replace("，", "")
-    variants = {
-        normalized,
-        normalized.replace("O", "0").replace("o", "0"),
-        normalized.replace("I", "1").replace("l", "1").replace("|", "1"),
-    }
-    return [item for item in variants if item]
-
-
 def _manual_two_city_parse_icon_lot_entries(
     entries: list[dict[str, Any]],
     *,
     max_width: int = 48,
     max_height: int = 32,
 ) -> int | None:
-    candidates: list[tuple[int, float, float, int, str]] = []
-    fragments: list[tuple[float, float, float, float, str, str]] = []
+    """A cropped lot is one numeric field. Do not concatenate competing OCR boxes."""
+    values = set()
     for entry in entries:
+        text = normalize_number(entry.get("text"))
+        if not re.search(r"\d", text):
+            continue
+        if not trusted_entry(entry, min_score=.7):
+            return None
         try:
-            width = float(entry.get("w") or 0)
-            height = float(entry.get("h") or 0)
+            if float(entry.get("w") or 0) > max_width or float(entry.get("h") or 0) > max_height:
+                return None
         except (TypeError, ValueError):
-            width = 0
-            height = 0
-        if width > max_width or height > max_height:
-            continue
-        raw_text = str(entry.get("text") or "")
-        for text in _manual_two_city_icon_lot_text_variants(raw_text):
-            if "%" in text or "/" in text or "." in text:
-                continue
-            match = re.fullmatch(r"\D*(\d{1,5})\D*", text)
-            if not match:
-                continue
-            try:
-                value = int(match.group(1))
-            except ValueError:
-                continue
-            if value <= 0 or value > 99999:
-                continue
-            digits = match.group(1)
-            try:
-                center_x = float(entry.get("center_x") or 0)
-                center_y = float(entry.get("center_y") or 0)
-            except (TypeError, ValueError):
-                center_x = 0
-                center_y = 0
-            candidates.append((len(digits), center_x, center_y, value, raw_text))
-            fragments.append((center_x, center_y, width, height, digits, raw_text))
-
-    fragments.sort(key=lambda item: (item[1], item[0]))
-    for start, fragment in enumerate(fragments):
-        group = [fragment]
-        base_y = fragment[1]
-        prev_x = fragment[0]
-        prev_w = max(1.0, fragment[2])
-        max_line_delta = max(8.0, fragment[3] * 0.85)
-        for next_fragment in fragments[start + 1:]:
-            next_x, next_y, next_w, next_h, _, _ = next_fragment
-            if abs(next_y - base_y) > max(max_line_delta, next_h * 0.85):
-                continue
-            edge_gap = next_x - prev_x - (prev_w + next_w) / 2
-            if edge_gap < -max(prev_w, next_w) * 0.35:
-                continue
-            if edge_gap > max(12.0, max(prev_w, next_w, fragment[3], next_h) * 1.8):
-                break
-            group.append(next_fragment)
-            prev_x = next_x
-            prev_w = max(1.0, next_w)
-            if sum(len(item[4]) for item in group) >= 5:
-                break
-        if len(group) < 2:
-            continue
-        digits = "".join(item[4] for item in group)
-        if not re.fullmatch(r"\d{2,5}", digits):
-            continue
-        try:
-            value = int(digits)
-        except ValueError:
-            continue
-        if value <= 0 or value > 99999:
-            continue
-        center_x = group[-1][0]
-        center_y = sum(item[1] for item in group) / len(group)
-        candidates.append((len(digits) + 1, center_x, center_y, value, "+".join(item[5] for item in group)))
-
-    if not candidates:
-        return None
-    return max(candidates, key=lambda item: (item[0], item[1], item[2]))[3]
+            return None
+        value = parse_integer(re.sub(r"^[×xX]", "", text), max_digits=5)
+        if not value:
+            return None
+        values.add(value)
+    return unique_value(values)
 
 
 def _manual_two_city_scaled_digit_lot_ocr(
@@ -9302,6 +10034,7 @@ def _manual_two_city_scaled_digit_lot_ocr(
             f"{name}{variant_name.title()}",
             r"\d{1,5}",
             variant_image,
+            include_score=True,
         )
         value = _manual_two_city_parse_icon_lot_entries(entries, max_width=max_width, max_height=max_height)
         variant_result = {
@@ -9332,7 +10065,7 @@ def _manual_two_city_scaled_digit_lot_ocr(
             if first_positive_value is None:
                 first_positive_value = value
                 first_positive_source = variant_name
-            if plausible:
+            if trusted:
                 lot_candidates.append(
                     {
                         "value": value,
@@ -9387,7 +10120,7 @@ def _manual_two_city_direct_digit_lot_ocr(
         name,
         r"\d{1,5}",
         image,
-        roi=roi,
+        roi=roi, include_score=True,
     )
     max_width = max(48, int(roi[2]) + 8)
     max_height = max(32, int(roi[3]) + 8)
@@ -9486,7 +10219,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
             direct_digit_ocr["expected_trusted"] = direct_expected_trusted
             direct_digit_ocr["plausible"] = direct_plausible
             digit_roi_attempts.append({"roi": digit_roi_item, "direct_digit_ocr": direct_digit_ocr})
-            if direct_value > 0 and direct_plausible:
+            if direct_trusted:
                 lot_candidates.append(
                     {
                         "value": direct_value,
@@ -9528,7 +10261,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
             scaled_variant_added = False
             for variant in scaled_digit_ocr.get("variants") or []:
                 variant_value = _manual_two_city_positive_int(variant.get("buy_lot"))
-                if not _manual_two_city_product_scan_buy_lot_plausible(variant_value, expected_lot):
+                if not _manual_two_city_product_scan_observed_buy_lot_acceptable(variant_value):
                     continue
                 variant_name = str(variant.get("variant") or "unknown")
                 lot_candidates.append(
@@ -9538,7 +10271,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
                     }
                 )
                 scaled_variant_added = True
-            if scaled_value > 0 and scaled_plausible and not scaled_variant_added:
+            if scaled_trusted and not scaled_variant_added:
                 lot_candidates.append(
                     {
                         "value": scaled_value,
@@ -9566,18 +10299,18 @@ def _manual_two_city_read_product_icon_lot_by_row(
             f"ManualTwoCityProductScanRowLot{page_index:03d}_{row_index:02d}",
             r"\d{1,5}",
             page_image,
-            roi=roi,
+            roi=roi, include_score=True,
         )
     else:
         _hit, entries, texts = _manual_two_city_ocr_entries(
             context,
             f"ManualTwoCityProductScanRowLot{page_index:03d}_{row_index:02d}",
             r"\d{1,5}",
-            roi=roi,
+            roi=roi, include_score=True,
         )
     value = _manual_two_city_parse_icon_lot_entries(entries)
     raw_value = _manual_two_city_positive_int(value)
-    if _manual_two_city_product_scan_buy_lot_plausible(raw_value, expected_lot):
+    if _manual_two_city_product_scan_observed_buy_lot_acceptable(raw_value):
         lot_candidates.append({"value": raw_value, "source": "row_ocr"})
     candidate_selection = _manual_two_city_select_product_lot_candidates(
         lot_candidates,
@@ -9619,19 +10352,49 @@ def _manual_two_city_product_locked_after_click(
     name: str,
     *,
     center_y: int | None = None,
-) -> tuple[bool, list[str]]:
+    good: str = "",
+    catalogue: list[str] | None = None,
+) -> tuple[bool | None, list[str]]:
     roi = TRADE_PRODUCT_LOCK_CHECK_ROI
     if center_y is not None:
         top = max(90, int(center_y) - 48)
-        bottom = min(620, int(center_y) + 64)
+        bottom = min(690, int(center_y) + 76)
         roi = [500, top, 360, max(42, bottom - top)]
-    hit, _, texts = _manual_two_city_ocr_entries(
-        context,
-        name,
-        TRADE_PRODUCT_LOCK_TEXTS,
-        roi=roi,
+    # Keep the unfiltered neighbours for vetoes only. A single trailing
+    # dot from the selection animation cannot authorize a new purchase.
+    _, raw, texts = _manual_two_city_ocr_entries(
+        context, name, r".+", roi=roi, include_score=True,
     )
-    return bool(hit), texts
+    entries = [e for e in raw if trusted_entry(e, min_score=.7)]
+    if any(keyword in clean_text(e["text"]) for e in entries for keyword in TRADE_PRODUCT_LOCK_TEXTS):
+        return True, texts
+    if center_y is None:
+        return False, texts
+    goods = catalogue or [good]
+    longer = [name for name in goods if good and good != name and good in name]
+    names = []
+    for item in raw:
+        if abs(item["center_y"] - center_y) > 45:
+            continue
+        title = clean_text(item["text"])
+        if title.endswith((".", "．", "。", "·")) and title not in goods:
+            title = title[:-1]
+        match = match_trade_good(title, goods)
+        reliable = trusted_entry(item, min_score=.7)
+        if longer and 680 <= item["center_x"] <= 850 and abs(item["center_y"] - center_y) <= 16:
+            # A weak piece of a longer name can contradict the selected row
+            # even if the short title was also returned with a high score.
+            if match != good and title and (
+                good in title or any(title in name for name in longer) or (reliable and match)
+            ):
+                return None, texts
+        if reliable and match == good:
+            names.append(item)
+    # The bottom row can move as scrolling settles. Re-anchor the lock.
+    if good and len(names) != 1:
+        return False, texts
+    row_y = names[0]["center_y"] if good else center_y
+    return trade_good_row_locked(entries, row_y, []), texts
 
 
 def _manual_two_city_close_product_detail_if_needed(context: Context) -> None:
@@ -9649,11 +10412,10 @@ def _manual_two_city_log_travel_progress(status: dict[str, Any], leg: dict[str, 
         return
     state["travel_progress_last_log_at"] = now
     remaining = status.get("remaining_km")
-    destination = status.get("destination") or leg.get("sell_city") or ""
-    if remaining is not None:
-        message = f"行车中：前往 {destination}，剩余 {remaining} km。"
-    else:
-        message = f"行车中：前往 {destination or '目标城市'}。"
+    destination = str(status.get("destination") or "").strip() or _manual_two_city_travel_target_city(leg)
+    target = f"前往 {destination}" if destination else "目的地未识别"
+    distance = f"，剩余 {remaining} km" if remaining is not None else ""
+    message = f"行车中：{target}{distance}。"
     _append_user_log(
         MANUAL_TWO_CITY_TASK_ENTRY,
         message,
@@ -9766,15 +10528,16 @@ def _manual_two_city_travel_stall_watchdog(context: Context) -> tuple[bool, dict
 def _manual_two_city_set_active_leg_by_visible_goods(entries: list[dict[str, Any]]) -> dict[str, Any]:
     state = _manual_two_city_state()
     legs = _manual_two_city_legs()
+    city = state.get("current_city")
+    if city and any(leg.get("buy_city") == city for leg in legs):
+        # Shared products and NPC dialogue must not rewind a verified return
+        # leg (or clear the cart and make book purchase eligible again).
+        return _manual_two_city_set_active_leg_by_city(city)
     best_index = -1
     best_score = 0
     for index, leg in enumerate(legs):
-        goods = [str(item) for item in (leg.get("goods") or []) if str(item).strip()]
-        matched = {
-            match_trade_good(entry.get("text"), goods)
-            for entry in entries
-        }
-        score = len({good for good in matched if good})
+        labels = trade_good_labels(entries, _known_buy_goods_for_city(leg.get("buy_city")))
+        score = len(set(leg.get("goods") or []).intersection(labels))
         if score > best_score:
             best_score = score
             best_index = index
@@ -9845,44 +10608,145 @@ def _manual_two_city_buy_book_shortfall(
                      and not usage.get("error") and requested > used) else {}
 
 
-def _manual_two_city_book_popup_counts_from_texts(texts: list[str]) -> dict[str, int | None]:
-    counts: dict[str, int | None] = {"owned": None, "selected": None, "limit": None}
+def _manual_two_city_book_popup_counts_from_texts(
+    texts: list[str], entries: list[dict[str, Any]] | None = None,
+) -> dict[str, int | None]:
+    """One picker frame. Raw text can veto a reading but cannot replace a scored box."""
+    unknown = {"owned": None, "selected": None, "limit": None}
+    owned = set()
+    quantities = []
+    rows = entries if entries is not None else [{"text": text} for text in texts]
+    seen = set()
+    for entry in rows:
+        raw = normalize_ratio(clean_text(entry.get("text")))
+        seen.add(raw)
+        if raw.startswith("拥有") and re.search(r"\d", raw):
+            value = parse_integer(raw.removeprefix("拥有").removeprefix(":"), max_digits=6)
+            if value is None or not trusted_entry(entry, min_score=.7):
+                return unknown
+            owned.add(value)
+        elif "/" in raw and re.search(r"\d", raw):
+            quantities.append(dict(entry, text=raw))
     for text in texts:
-        normalized = clean_text(text).replace("O", "0").replace("o", "0").replace("／", "/")
-        owned = re.fullmatch(r"拥有[:：]?(\d{1,6})", normalized)
-        if owned:
-            counts["owned"] = int(owned.group(1))
-        quantity = re.fullmatch(r"(\d{1,2})/(\d{1,6})", normalized)
-        if quantity:
-            selected, limit = map(int, quantity.groups())
-            if 1 <= selected <= min(limit, BUY_BOOK_MAX_PER_BATCH):
-                counts["selected"], counts["limit"] = selected, limit
-    return counts
+        raw = normalize_ratio(clean_text(text))
+        if raw not in seen and (raw.startswith("拥有") or "/" in raw) and re.search(r"\d", raw):
+            return unknown
+    if len(owned) > 1:
+        return unknown
+    inventory = unique_value(owned)
+    selected = limit = None
+    if quantities:
+        pair = read_fraction(quantities, min_score=.7, max_digits=6, require_score=False).value
+        if not pair or not 1 <= pair[0] <= min(pair[1], BUY_BOOK_MAX_PER_BATCH):
+            return unknown
+        selected, limit = pair
+        if inventory is not None and selected > inventory:
+            return unknown
+    return {"owned": inventory, "selected": selected, "limit": limit}
+
+
+def _manual_two_city_book_menu_row(entry: dict[str, Any]) -> bool:
+    return (620 <= entry.get("center_x", 0) <= 875 and 115 <= entry.get("center_y", 0) <= 215
+            and clean_text(entry["text"]) in BUY_BOOK_MENU_TEXTS)
+
+
+def _manual_two_city_book_overlay(entries: list[dict[str, Any]]) -> str:
+    """Distinguish the drawer and picker from the NPC mentioning a book."""
+    # The prompt can split across several boxes. The NPC is on the left
+    # and the normal 使用道具 button is at x=1082, outside the drawer.
+    prompt = "".join(clean_text(e["text"]) for e in sorted(entries, key=lambda e: e["center_x"])
+                     if 420 <= e["center_x"] <= 880 and 410 <= e["center_y"] <= 480)
+    if "增加交易品库存" in prompt or ("是否使用" in prompt and any(t in prompt for t in BUY_BOOK_MENU_TEXTS)):
+        return "picker"
+    if any(_manual_two_city_book_menu_row(e) for e in entries):
+        return "menu"
+    if (any(575 <= e["center_x"] <= 815 and 60 <= e["center_y"] <= 115
+            and clean_text(e["text"]) == "使用道具" for e in entries)
+            and any(875 <= e["center_x"] <= 970 and 120 <= e["center_y"] <= 680
+                    and clean_text(e["text"]) == "使用" for e in entries)):
+        return "menu"
+    return ""
+
+
+def _manual_two_city_same_book_picker(
+    entries: list[dict[str, Any]], texts: list[str], before: int, quantity: int, limit: int,
+) -> bool:
+    """A matching picker permits cancellation and a fresh inventory check only."""
+    trusted = [e for e in entries if e.get("score") is not None and trusted_entry(e, min_score=.7)]
+    if _manual_two_city_book_overlay(trusted) != "picker":
+        return False
+    for label, left, right in (("取消", 270, 430), ("确认", 880, 1080)):
+        if sum(clean_text(e["text"]) == label and left <= e["center_x"] <= right
+               and 500 <= e["center_y"] <= 580 for e in trusted) != 1:
+            return False
+    return _manual_two_city_book_popup_counts_from_texts(texts, trusted) == {
+        "owned": before, "selected": quantity, "limit": limit,
+    }
+
+
+def _manual_two_city_stop_unconfirmed_book(state: dict[str, Any]) -> bool:
+    reason = "进货书使用结果未能核实，已停止本次跑商，避免重复消耗。"
+    state["buy_book_confirmation_failed"] = reason
+    return _manual_two_city_stop_checkout(state, reason)
 
 
 def _manual_two_city_book_inventory_from_entries(entries: list[dict[str, Any]]) -> int | None:
-    book_entries = [entry for entry in entries if _manual_two_city_entry_matches(entry, BUY_BOOK_MENU_TEXTS)]
+    book_entries = [entry for entry in entries if _manual_two_city_book_menu_row(entry)]
     if not book_entries:
         return None
     book_entry = min(book_entries, key=lambda item: float(item.get("center_y") or 9999))
     book_y = float(book_entry.get("center_y") or 0)
-    candidates: list[tuple[float, int]] = []
+    candidates = set()
     for entry in entries:
         center_x = float(entry.get("center_x") or 0)
         center_y = float(entry.get("center_y") or 0)
         if not (600 <= center_x <= 710 and book_y - 5 <= center_y <= book_y + 60):
             continue
-        text = clean_text(entry.get("text")).replace("O", "0").replace("o", "0")
-        match = re.fullmatch(r"\D*(\d{1,4})\D*", text)
-        if not match:
+        text = normalize_number(entry.get("text"))
+        if not re.search(r"[0-9]", text):
             continue
-        value = int(match.group(1))
-        score = abs(center_y - (book_y + 25)) + abs(center_x - 665) * 0.05
-        candidates.append((score, value))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: item[0])
-    return candidates[0][1]
+        value = parse_integer(re.sub(r"^[×xX]", "", text), max_digits=4)
+        if value is None or not trusted_entry(entry, min_score=.7):
+            return None
+        candidates.add(value)
+    return unique_value(candidates)
+
+
+def _manual_two_city_verify_book_inventory(context: Context, name: str, expected: int) -> None:
+    opened, _ = _manual_two_city_click_ocr_text(
+        context, f"{name}Open", ["使用道具"], roi=BUY_BOOK_TOOL_ROI, fallback=BUY_BOOK_TOOL_TARGET, delay=1.0
+    )
+    if not opened:
+        raise RuntimeError("cannot reopen book inventory to verify confirmation")
+    hit, entries, _ = _manual_two_city_ocr_entries(
+        context, f"{name}Menu", BUY_BOOK_MENU_TEXTS, roi=BUY_BOOK_MENU_PANEL_ROI, include_score=True,
+    )
+    row = next((entry for entry in entries if _manual_two_city_book_menu_row(entry)), None)
+    if not hit or row is None:
+        raise RuntimeError("cannot verify buy book inventory row")
+    remaining = _manual_two_city_book_inventory_from_entries(entries)
+    if remaining is None:
+        _, counted, digits = _manual_two_city_ocr_entries(
+            context, f"{name}Counter", r"^\d{1,4}$", roi=[608, int(row["center_y"]) + 5, 96, 50], verified=True,
+        )
+        values = {int(text) for item in digits if re.fullmatch(r"\d{1,4}", text := clean_text(item))}
+        verified = unique_value(parse_integer(e["text"], max_digits=4) for e in counted)
+        if len(values) == 1 and verified in values:
+            remaining = values.pop()
+    if remaining is None and expected > 0:
+        # The small menu counter can disappear at any stock level. Open the
+        # quantity picker without confirming it to read the independent owned count.
+        _manual_two_city_click(context, (BUY_BOOK_MENU_USE_BUTTON_X, int(row["center_y"])), 1.0)
+        popup, picker, texts = _manual_two_city_ocr_entries(
+            context, f"{name}Picker", BUY_BOOK_POPUP_TEXTS, roi=BUY_BOOK_POPUP_ROI, include_score=True,
+        )
+        if popup and _manual_two_city_texts_contain(texts, BUY_BOOK_POPUP_TEXTS):
+            remaining = _manual_two_city_book_popup_counts_from_texts(texts, picker)["owned"]
+    if remaining != expected:
+        raise RuntimeError(f"buy book inventory after confirmation: expected={expected}, observed={remaining}")
+    closed, _ = _manual_two_city_close_buy_book_menu(context, f"{name}Close")
+    if not closed:
+        raise RuntimeError("cannot close verified book inventory")
 
 
 def _manual_two_city_clear_buy_selection_state(state: dict[str, Any]) -> None:
@@ -9895,8 +10759,20 @@ def _manual_two_city_clear_buy_selection_state(state: dict[str, Any]) -> None:
     state["buy_selection_full_cargo"] = False
     for key in (
         "buy_selection_last_cargo_load",
+        "buy_selection_initial_cargo_load",
+        "buy_selection_rechecked_plan",
+        "buy_selection_zero_stock",
+        "buy_selection_verification_error",
         "buy_selection_verified_cargo_load",
         "buy_selection_quick_all_buy",
+        "buy_selection_deferred_goods",
+        "buy_selection_scan_start_count",
+        "buy_selection_resume_priority_scan",
+        "buy_selection_price_exclusions",
+        "buy_selection_market_stock",
+        "buy_selection_market_stock_error",
+        "buy_selection_cargo_error",
+        "buy_selection_had_cargo",
         "buy_selection_replan_pending",
         "buy_selection_replan_city",
         "buy_selection_replan_missing",
@@ -9911,19 +10787,31 @@ def _manual_two_city_close_buy_book_menu(
     probe_prefix: str,
 ) -> tuple[bool, list[str]]:
     seen_texts: list[str] = []
-    overlay_texts = list(dict.fromkeys(BUY_BOOK_MENU_TEXTS + BUY_BOOK_POPUP_TEXTS))
     for attempt in range(len(BUY_BOOK_MENU_CLOSE_TARGETS) + 1):
-        menu_hit, _, menu_texts = _manual_two_city_ocr_entries(
+        _, entries, menu_texts = _manual_two_city_ocr_entries(
             context,
             f"{probe_prefix}Menu{attempt:03d}",
-            overlay_texts,
+            r".+",
+            verified=True,
         )
         seen_texts.extend(menu_texts)
-        if not menu_hit and not _manual_two_city_texts_contain(menu_texts, overlay_texts):
+        overlay = _manual_two_city_book_overlay(entries)
+        if not overlay:
+            if attempt and not entries:
+                return False, seen_texts
             return True, seen_texts
         if attempt >= len(BUY_BOOK_MENU_CLOSE_TARGETS):
             break
-        _manual_two_city_click(context, BUY_BOOK_MENU_CLOSE_TARGETS[attempt], 0.55)
+        if overlay == "picker":
+            cancel = [(int(e["center_x"]), int(e["center_y"])) for e in entries
+                      if 270 <= e["center_x"] <= 430 and 490 <= e["center_y"] <= 580
+                      and clean_text(e["text"]) == "取消"]
+            if len(cancel) != 1:
+                return False, seen_texts
+            target = cancel[0]
+        else:
+            target = BUY_BOOK_MENU_CLOSE_TARGETS[attempt]
+        _manual_two_city_click(context, target, 0.55)
     return False, seen_texts
 
 
@@ -9936,25 +10824,47 @@ def _manual_two_city_haggle_count(value: Any) -> int:
 
 
 def _manual_two_city_read_percent_from_texts(texts: list[str]) -> float | None:
+    values = set()
     for text in texts:
-        normalized = str(text or "").replace("O", "0").replace("o", "0")
-        match = re.search(r"\d{1,3}(?:\.\d+)?", normalized)
-        if not match:
+        raw = normalize_number(text)
+        value = parse_percentage(raw[1:] if raw.startswith(("+", "-")) else raw)
+        if value is None:
+            if re.search(r"[%％\d]", str(text or "")):
+                return None
             continue
-        value = float(match.group())
-        if 0 <= value <= 100:
-            return value
-    return None
+        values.add(round(value * 100, 2))
+    return unique_value(values)
 
 
 def _manual_two_city_read_buy_haggle_percent(context: Context) -> float | None:
-    _, _, texts = _manual_two_city_ocr_entries(
+    snapshots = []
+    _, entries, texts = _manual_two_city_ocr_entries(
         context,
         "ManualTwoCityReadBuyHagglePercent",
         "",
         roi=BUY_HAGGLE_PERCENT_ROI,
+        verified=True,
+        snapshots=snapshots,
     )
-    return _manual_two_city_read_percent_from_texts(texts)
+    percent = _manual_two_city_read_percent_from_texts(_verified_texts(entries))
+    if percent is not None:
+        return percent if percent == _manual_two_city_read_percent_from_texts(texts) else None
+    # Some PC frames clip the % into a digit. Re-read the labelled row on
+    # this exact frame. Never convert a suffix such as "9" to a percent sign.
+    numeric = [t for t in texts if re.search(r"[%％\d]", t)]
+    if not snapshots or len(numeric) > 1 or any(re.search("[%％]", t) for t in numeric):
+        return None
+    detail = _manual_two_city_ocr_detail_from_image(
+        context, "ManualTwoCityReadHaggleLabelledRow", r".+", snapshots[0], roi=[855, 440, 210, 47],
+    )
+    row = sorted(_ocr_entries_from_detail(detail, verified=True), key=lambda e: e["center_x"])
+    if row != sorted(_ocr_entries_from_detail(detail), key=lambda e: e["center_x"]):
+        return None
+    match = re.fullmatch(r"(?:砍价|抬价|议价)幅度[:：]?(\d{1,3}(?:\.\d+)?[%％])",
+                         "".join(clean_text(e["text"]) for e in row))
+    if not match or (numeric and not re.fullmatch(re.escape(match[1][:-1]) + r"\d?", clean_text(numeric[0]))):
+        return None
+    return _manual_two_city_read_percent_from_texts([match[1]])
 
 
 def _manual_two_city_format_percent(value: float | int | None) -> str:
@@ -9970,16 +10880,39 @@ def _manual_two_city_format_percent(value: float | int | None) -> str:
 
 
 def _manual_two_city_haggle_book_inventory_from_texts(texts: list[str]) -> int | None:
-    for text in texts:
-        normalized = str(text or "").replace("O", "0").replace("o", "0").replace("／", "/")
-        match = re.search(r"(?<!\d)(\d{1,5})\s*/\s*(\d{1,3})(?!\d)", normalized)
-        if not match:
-            continue
-        available = int(match.group(1))
-        required = int(match.group(2))
-        if required > 0:
-            return available
-    return None
+    normalized = " ".join(texts).replace("／", "/")
+    if normalized.count("/") != 1:
+        return None
+    match = re.search(r"(?<![\d.])(\d{1,5})\s*/\s*[1１](?![\d.])", normalized)
+    if not match:
+        return None
+    # A trailing digit may be the second half of a split /12. Only an
+    # explicitly labelled single book may coexist with the inventory ratio.
+    extra = normalized[:match.start()] + " " + normalized[match.end():]
+    extra = re.sub(r"(?:使用|消耗)\s*[1１一]\s*本", "", extra)
+    if re.search(r"\d|[两二三四五六七八九十百千]\s*(?:本|张|个)", extra):
+        return None
+    return int(match.group(1))
+
+
+def _manual_two_city_retry_target(entries: list[dict[str, Any]], texts: list[str]) -> tuple[int, int] | None:
+    labels = [e for e in entries if re.fullmatch(HAGGLE_RETRY_BUTTON, e["text"].strip())]
+    if len(labels) != 1:
+        return None
+    label = labels[0]
+    # The multiplier can be a separate OCR box. A weak or conflicting multiplier
+    # can veto a click but only a verified ×1 on this row can authorize one.
+    candidates = [text for text in texts if not re.fullmatch(r"\s*\d+(?:\.\d+)?\s*[%％]\s*", text)]
+    if re.findall(r"\d+", " ".join(candidates)) not in (["1"], ["１"]):
+        return None
+    row = sorted(
+        (e for e in entries if abs(e["center_y"] - label["center_y"]) <= max(e["h"], label["h"]) * 0.6),
+        key=lambda entry: entry["center_x"],
+    )
+    line = "".join(e["text"].strip() for e in row)
+    if not re.fullmatch(r"(?:再交涉|重新交涉)\s*[xX×ｘＸ]\s*[1１]", line):
+        return None
+    return int(label["center_x"]), int(label["center_y"])
 
 
 def _manual_two_city_haggle_book_budget(
@@ -10002,6 +10935,88 @@ def _manual_two_city_haggle_book_budget(
     return budgets[phase]
 
 
+def _manual_two_city_click_haggle_button(
+    context: Context,
+    name: str,
+    current_percent: float | None,
+    use_haggle_book: bool,
+    budget: dict[str, int],
+) -> str:
+    """Return a normal stop reason or click one verified negotiation button."""
+    if current_percent is None:
+        raise RuntimeError("cannot verify current haggle percent")
+    clicked, texts = _manual_two_city_click_ocr_text(
+        context, name, BUY_HAGGLE_BUTTON_TEXTS,
+        roi=BUY_HAGGLE_BUTTON_ROI, verified=True, delay=1.65,
+    )
+    if clicked:
+        return ""
+    if not any(re.fullmatch(HAGGLE_RETRY_BUTTON, t.strip()) for t in texts):
+        raise RuntimeError(f"cannot verify haggle button and current percent: {texts[:12]}")
+    if not use_haggle_book:
+        return "book_disabled"
+    if budget["used"] >= HAGGLE_BOOK_MAX_USES_PER_TRADE or budget.get("requested"):
+        return "book_limit_reached"
+
+    # An explicit re-negotiation can spend a book. Re-read the button, and
+    # reserve this attempt across page recovery even if the click loses its receipt.
+    hit, entries, retry_texts = _manual_two_city_ocr_entries(
+        context, f"{name}Retry", ["再交涉", "重新交涉"], roi=BUY_HAGGLE_BUTTON_ROI, verified=True,
+    )
+    target = _manual_two_city_retry_target(entries, retry_texts)
+    if not hit or not target or not _manual_two_city_retry_target(entries, texts):
+        raise RuntimeError("cannot verify re-negotiation button")
+    budget["requested"] = 1
+    _manual_two_city_click(context, target, delay=1.65)
+    return ""
+
+
+def _manual_two_city_read_haggle_state(
+    context: Context, *, leg: dict[str, Any], target_percent: int, current_percent: float | None,
+    click_count: int, probe_name: str, allow_confirm: bool, book_budget: dict[str, int],
+    deadline: float,
+) -> tuple[dict[str, Any], float | None]:
+    """Wait through the result overlay without repeating a tap or reserving a book."""
+    success = False
+    deadline = min(deadline, time.perf_counter() + 6.0)
+    for attempt in range(HAGGLE_SETTLE_MAX_READS):
+        if attempt:
+            if time.perf_counter() + 0.3 >= deadline:
+                break
+            time.sleep(0.3)
+        name = f"{probe_name}Wait{attempt}" if attempt else probe_name
+        popup = _manual_two_city_confirm_buy_haggle_book_popup(
+            context, leg=leg, target_percent=target_percent, current_percent=current_percent,
+            click_count=click_count, probe_name=name, allow_confirm=allow_confirm and not attempt,
+            book_budget=book_budget,
+        )
+        if popup.get("status") != "absent":
+            return popup, current_percent
+        # The center may still show “0.0%>13.0% 砍价成功”. It is not the
+        # actionable percentage, and the right-hand button can be hidden.
+        text = "".join(clean_text(t) for t in popup.get("texts", []))
+        result = re.search(r"(?:砍价|降价|抬价|议价)(成功|失败)", text)
+        if result or re.search(r"[%％](?:>|＞|→|->)\d", text):
+            success = success or bool(result and result[1] == "成功")
+            continue
+        percent = _manual_two_city_read_buy_haggle_percent(context)
+        if percent is None or (success and current_percent is not None and percent <= current_percent):
+            continue
+        if attempt and percent < target_percent:
+            # A missing button may be the last frame of the animation. Only
+            # retry observation here, never the click (which could have landed).
+            hit, entries, texts = _manual_two_city_ocr_entries(
+                context, f"{name}Button", BUY_HAGGLE_BUTTON_TEXTS, roi=BUY_HAGGLE_BUTTON_ROI, verified=True,
+            )
+            normal = [e for e in entries if clean_text(e["text"]) in BUY_HAGGLE_BUTTON_TEXTS]
+            if not (hit and len(normal) == 1) and not any(
+                re.fullmatch(HAGGLE_RETRY_BUTTON, t.strip()) for t in texts
+            ):
+                continue
+        return popup, percent
+    raise RuntimeError("议价动画后未能确认当前幅度或按钮")
+
+
 def _manual_two_city_confirm_buy_haggle_book_popup(
     context: Context,
     *,
@@ -10013,32 +11028,44 @@ def _manual_two_city_confirm_buy_haggle_book_popup(
     allow_confirm: bool = True,
     book_budget: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    popup_hit, _, popup_texts = _manual_two_city_ocr_entries(
+    popup_hit, entries, popup_texts = _manual_two_city_ocr_entries(
         context,
         probe_name,
         BUY_HAGGLE_BOOK_POPUP_TEXTS,
         roi=BUY_HAGGLE_BOOK_POPUP_ROI,
+        verified=True,
     )
-    if not popup_hit:
+    raw_prompt = "".join(clean_text(text) for text in popup_texts)
+    if not popup_hit and not any(word in raw_prompt for word in ("请求书", "议价书", "是否使用")):
+        # No confirmation dialog is not proof of spending the reserved book.
         return {"status": "absent", "texts": popup_texts[:20]}
 
+    trusted = _verified_texts(entries)
+    prompt = "".join(clean_text(text) for text in trusted)
+    if not popup_hit or not (("请求书" in prompt or "议价书" in prompt) and ("交涉" in prompt or "议价" in prompt)):
+        if any(word in raw_prompt for word in ("确认", "确定", "是否使用")):
+            raise RuntimeError("cannot verify negotiation book dialog")
+        return {"status": "absent", "texts": popup_texts[:20]}
     if not allow_confirm:
         return {"status": "skipped", "texts": popup_texts[:20]}
 
-    inventory = _manual_two_city_haggle_book_inventory_from_texts(popup_texts)
-    if inventory is not None and inventory <= 0:
+    inventory = _manual_two_city_haggle_book_inventory_from_texts(trusted)
+    if current_percent is None:
+        current_percent = _manual_two_city_read_buy_haggle_percent(context)
+    if (not inventory or inventory != _manual_two_city_haggle_book_inventory_from_texts(popup_texts)
+            or "桦石" in raw_prompt or current_percent is None or current_percent >= target_percent):
         return {"status": "unavailable", "inventory": inventory, "texts": popup_texts[:20]}
 
     # Sending the click can consume a book even if the controller or subsequent
     # verification fails. Keep this reservation until the trade settles.
     if book_budget is not None:
-        book_budget["used"] = int(book_budget.get("used") or 0) + 1
+        book_budget["requested"] = 1
     confirmed, confirm_texts = _manual_two_city_click_ocr_text(
         context,
         f"{probe_name}Confirm",
         ["确认", "确定"],
         roi=BUY_HAGGLE_BOOK_CONFIRM_ROI,
-        fallback=BUY_HAGGLE_BOOK_CONFIRM_TARGET,
+        verified=True,
         delay=1.8,
     )
     if not confirmed:
@@ -10050,13 +11077,20 @@ def _manual_two_city_confirm_buy_haggle_book_popup(
         BUY_HAGGLE_BOOK_POPUP_TEXTS,
         roi=BUY_HAGGLE_BOOK_POPUP_ROI,
     )
-    if still_open:
+    if still_open or _manual_two_city_texts_contain(verify_texts, BUY_HAGGLE_BOOK_POPUP_TEXTS):
         return {
             "status": "confirm_failed",
             "inventory": inventory,
             "texts": list(dict.fromkeys(popup_texts[:20] + verify_texts[:20])),
         }
 
+    # A failed capture and an empty OCR result can both look like a closed
+    # dialog. Require the negotiation view before reporting a confirmed use.
+    if _manual_two_city_read_buy_haggle_percent(context) is None:
+        raise RuntimeError("cannot verify return to negotiation after book confirmation")
+    if book_budget is not None:
+        book_budget["used"] = 1
+        book_budget.pop("requested", None)
     _append_user_log(
         MANUAL_TWO_CITY_TASK_ENTRY,
         f"议价：检测到重新议价请求书弹窗，已确认使用，继续尝试达到 {target_percent}%。",
@@ -10097,9 +11131,26 @@ def _manual_two_city_cancel_haggle_book_popup(
 
 
 def _manual_two_city_click(context: Context, target: tuple[int, int], delay: float = 0.35) -> None:
-    context.tasker.controller.post_click(int(target[0]), int(target[1])).wait()
+    if _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
+        raise RuntimeError("交易状态待核实，已停止点击")
+    x, y = int(target[0]), int(target[1])
+    if is_win32_bg_controller_info(get_effective_controller_info(context)):
+        # Win32 may acknowledge a down/up pair before the game polls input.
+        # Keep the pointer and press stable, and never replay a failed guard.
+        if not callable(getattr(context, "run_action", None)):
+            raise RuntimeError("后台交易点击缺少受保护的控制器动作")
+        ok = run_guarded_click(context, "ManualTwoCityGuardedTap", x, y)
+    else:
+        job = context.tasker.controller.post_click(x, y).wait()
+        ok = getattr(job, "succeeded", None)
+    if ok is not True:
+        raise RuntimeError("控制器未能完成交易点击")
     if delay > 0:
         time.sleep(delay)
+
+
+def _navigation_loading_probe(context: Context, image: Any, name: str) -> Any:
+    return _manual_two_city_ocr_detail_from_image(context, name, "^正在", image, roi=[200, 560, 880, 150])
 
 
 def _state_recovery_frame_recognition(context: Context, image: Any, name: str, **node: Any) -> Any:
@@ -10111,18 +11162,16 @@ def _state_recovery_frame_recognition(context: Context, image: Any, name: str, *
 
 def _state_recovery_navigation_frame(context: Context) -> dict[str, Any]:
     """Capture and classify a fresh recovery frame without sending input."""
-    job = context.tasker.controller.post_screencap().wait()
-    if not job.succeeded:
+    image = _raw_screencap(context)
+    if image is None:
         return {"ok": False, "reason": "screencap_failed"}
-    image = job.get()
     captured_at = time.monotonic()
-    if image is None or tuple(image.shape[:2]) != (720, 1280):
+    if tuple(image.shape[:2]) != (720, 1280):
         return {"ok": False, "reason": "invalid_image"}
     result = {"ok": True, "image": image, "captured_at": captured_at, "reason": "other"}
-    loading = _state_recovery_frame_recognition(
-        context, image, "StateRecoveryNavigationLoadingProbe", recognition="OCR",
-        expected="^正在", roi=[200, 560, 880, 150],
-    )
+    loading = _navigation_loading_probe(context, image, "StateRecoveryNavigationLoadingProbe")
+    if loading is None:
+        raise RuntimeError("StateRecoveryNavigationLoadingProbe recognition did not run")
     if getattr(loading, "hit", False):
         return {**result, "reason": "loading"}
     main_map = _state_recovery_frame_recognition(
@@ -10162,6 +11211,18 @@ def _state_recovery_safe_navigation(context: Context, kind: str) -> dict[str, An
         if not frame["ok"] or frame["reason"] != "other":
             return finish(frame["reason"], ok=frame["ok"])
         image = frame["image"]
+
+        if kind == "home":
+            # On the exchange menu the train icon can remain inert. Its two
+            # right-side rows are distinct from the lower-left buy/sell tabs.
+            menu = _manual_two_city_ocr_detail_from_image(
+                context, "StateRecoveryNavigationExchangeMenu", ["我要买", "我要卖"], image,
+                roi=[724, 276, 224, 177],
+            )
+            rows = _ocr_entries_from_detail(menu, verified=True)
+            if (any(clean_text(e["text"]) == "我要买" and 295 <= e["center_y"] <= 353 for e in rows)
+                    and any(clean_text(e["text"]) == "我要卖" and 378 <= e["center_y"] <= 435 for e in rows)):
+                kind = result["kind"] = "back"
 
         roi = [154, 9, 89, 58] if kind == "home" else [0, 0, 170, 80]
         button = _state_recovery_frame_recognition(
@@ -10218,19 +11279,13 @@ def _manual_two_city_navigation_observation(
 ) -> dict[str, Any]:
     # A loading overlay leaves the old menu/HUD readable. Check it before any
     # destination or source recognition, using one newly captured frame.
-    job = context.tasker.controller.post_screencap().wait()
-    if not job.succeeded:
+    image = _raw_screencap(context)
+    if image is None:
         raise RuntimeError("navigation screencap failed")
-    image = job.get()
     if image is None or tuple(image.shape[:2]) != (720, 1280):
         raise RuntimeError("navigation requires a fresh 1280x720 frame")
     loading_name = f"{probe_name}Loading"
-    loading = context.run_recognition(loading_name, image, {
-        loading_name: {
-            "recognition": "OCR", "expected": "^正在",
-            "roi": [200, 560, 880, 150], "action": "DoNothing",
-        },
-    })
+    loading = _navigation_loading_probe(context, image, loading_name)
     if loading is None:
         raise RuntimeError("navigation loading recognition did not run")
     if getattr(loading, "hit", False):
@@ -10263,12 +11318,19 @@ def _manual_two_city_navigation_observation(
     return {"state": "unknown"}
 
 
-def _manual_two_city_open_navigation(context: Context, **observation_params: Any) -> dict[str, Any]:
+def _manual_two_city_open_navigation(
+    context: Context, *, confirm_retry: bool = False, **observation_params: Any,
+) -> dict[str, Any]:
     def click(point: tuple[int, int]) -> bool:
-        return bool(context.tasker.controller.post_click(*point).wait().succeeded)
+        try:
+            _manual_two_city_click(context, point, delay=0)
+            return True
+        except (RuntimeError, OSError):
+            return False
 
     return run_navigation_transition(
         observe=lambda: _manual_two_city_navigation_observation(context, **observation_params),
+        confirm_retry=confirm_retry,
         click=click,
         should_stop=lambda: bool(context.tasker.stopping),
     )
@@ -10295,6 +11357,31 @@ class ManualTwoCityBusinessOpenCurrentCityAction(CustomAction):
         return bool(result["ok"])
 
 
+@AgentServer.custom_action("pc_manual_business_enter_arrived_city")
+class PcManualBusinessEnterArrivedCityAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        result = _manual_two_city_open_navigation(
+            context,
+            probe_name="PcManualBusinessArrivedCityProbe",
+            # The PC button's right arrow can join the OCR box as an arrow or comma.
+            source_texts=[
+                text + suffix
+                for text in ("访问城市", "访问地区")
+                for suffix in ("", "→", "，", ",")
+            ],
+            source_roi=[1030, 450, 245, 105],
+            ready_nodes=["ManualTwoCityBusinessDestinationCityReady"],
+        )
+        if not result["ok"]:
+            _append_user_log(
+                _manual_two_city_current_task_entry(),
+                f"PC 到站进城失败：{result['reason']}，已点击 {result['clicks']} 次。",
+                level="error", event="pc_manual_business_enter_arrived_city_failed", data=result,
+            )
+        _json_payload("pc_manual_business_enter_arrived_city", result)
+        return bool(result["ok"])
+
+
 def _manual_two_city_swipe(
     context: Context,
     begin: tuple[int, int],
@@ -10303,30 +11390,55 @@ def _manual_two_city_swipe(
     duration: int = 500,
     delay: float = 0.35,
 ) -> None:
-    context.tasker.controller.post_swipe(
+    if _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
+        raise RuntimeError("交易状态待核实，已停止滑动")
+    job = context.tasker.controller.post_swipe(
         int(begin[0]),
         int(begin[1]),
         int(end[0]),
         int(end[1]),
         int(duration),
     ).wait()
+    if getattr(job, "succeeded", None) is not True:
+        raise RuntimeError("控制器未能完成交易滑动")
     if delay > 0:
         time.sleep(delay)
 
 
 def _manual_two_city_screencap(context: Context) -> Any:
-    try:
-        job = context.tasker.controller.post_screencap().wait()
-        image = getattr(job, "result", None)
-        if image is not None:
-            return image
-        if hasattr(job, "get"):
-            image = job.get()
-            if image is not None:
-                return image
-    except Exception:
-        pass
-    return getattr(context.tasker.controller, "cached_image", None)
+    if _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
+        return None
+    image = _manual_two_city_raw_screencap(context)
+    phase = _MANUAL_TWO_CITY_STATE.get("trade_phase")
+    if phase in ("buy", "sell", "travel") and hasattr(image, "shape") and is_network_poor_popup_pixels(image):
+        from agent.utils.input_guard import _raw_screencap
+        from agent.utils.network_guard import detect_network_poor_popup, handle_network_poor_popup, request_task_stop
+
+        candidate = image
+        image, status = handle_network_poor_popup(
+            context, image, raw_screencap_fn=_raw_screencap if phase == "travel" else _manual_two_city_raw_screencap,
+            prefix="TradeTravel" if phase == "travel" else "TradeTransaction",
+            allow_restart_exception=False,
+        )
+        if phase in ("buy", "sell") and (
+            status in ("reconnected", "restarted_to_lobby", "stopped")
+            or detect_network_poor_popup(context, candidate, prefix="TradeTransaction")[0]
+        ):
+            state = _MANUAL_TWO_CITY_STATE
+            reason = "交易期间连接中断，需核实当前城市、持货及上一笔订单后再启动"
+            state.update(transaction_verification_required=True, terminal_status="failed", terminal_reason=reason)
+            _append_user_log(_manual_two_city_current_task_entry(state), reason, level="error",
+                             event="trade_network_verification_required")
+            request_task_stop(context)
+            return None
+        # A lobby frame cannot verify a click or an OCR probe made in transit.
+        if status in ("stopped", "restarted_to_lobby"):
+            return None
+    return image
+
+
+def _manual_two_city_raw_screencap(context: Context) -> Any:
+    return _raw_screencap(context)
 
 
 def _manual_two_city_ocr_detail_from_image(
@@ -10336,6 +11448,7 @@ def _manual_two_city_ocr_detail_from_image(
     image: Any,
     *,
     roi: list[int] | None = None,
+    only_rec: bool = False,
 ) -> Any:
     if image is None:
         return None
@@ -10346,6 +11459,8 @@ def _manual_two_city_ocr_detail_from_image(
     }
     if roi is not None:
         node["roi"] = roi
+    if only_rec:
+        node["only_rec"] = True
     try:
         return context.run_recognition(name, image, {name: node})
     except Exception:
@@ -10358,8 +11473,11 @@ def _manual_two_city_ocr_detail(
     expected: str | list[str],
     *,
     roi: list[int] | None = None,
+    snapshots: list[Any] | None = None,
 ) -> Any:
     image = _manual_two_city_screencap(context)
+    if snapshots is not None and image is not None:
+        snapshots.append(image)
     return _manual_two_city_ocr_detail_from_image(context, name, expected, image, roi=roi)
 
 
@@ -10370,9 +11488,10 @@ def _manual_two_city_ocr_entries_from_image(
     image: Any,
     *,
     roi: list[int] | None = None,
+    include_score: bool = False,
 ) -> tuple[bool, list[dict[str, Any]], list[str]]:
     detail = _manual_two_city_ocr_detail_from_image(context, name, expected, image, roi=roi)
-    entries = _ocr_entries_from_detail(detail)
+    entries = _ocr_entries_from_detail(detail, include_score=include_score)
     texts = _ocr_texts_from_detail(detail)
     return bool(getattr(detail, "hit", False)), entries, texts
 
@@ -10383,11 +11502,28 @@ def _manual_two_city_ocr_entries(
     expected: str | list[str],
     *,
     roi: list[int] | None = None,
+    verified: bool = False,
+    include_score: bool = False,
+    snapshots: list[Any] | None = None,
 ) -> tuple[bool, list[dict[str, Any]], list[str]]:
-    detail = _manual_two_city_ocr_detail(context, name, expected, roi=roi)
-    entries = _ocr_entries_from_detail(detail)
+    detail = _manual_two_city_ocr_detail(context, name, expected, roi=roi, snapshots=snapshots)
+    # Keep raw texts for vetoes (e.g. a conflicting price), but require
+    # independent scored entries for affirmative evidence.
+    entries = _ocr_entries_from_detail(detail, verified=verified, include_score=include_score)
     texts = _ocr_texts_from_detail(detail)
     return bool(getattr(detail, "hit", False)), entries, texts
+
+
+def _verified_texts(entries: list[dict[str, Any]]) -> list[str]:
+    return [entry["text"] for entry in entries]
+
+
+def _manual_two_city_exchange_frame(
+    context: Context, name: str, *, snapshots: list[Any] | None = None,
+) -> tuple[bool, list[dict[str, Any]], list[str]]:
+    """Retain scores and veto partial cargo before using a frame for financial decisions."""
+    hit, entries, texts = _manual_two_city_ocr_entries(context, name, r".+", include_score=True, snapshots=snapshots)
+    return hit, verified_exchange_entries(entries), texts
 
 
 def _manual_two_city_entry_matches(entry: dict[str, Any], expected: list[str]) -> bool:
@@ -10408,13 +11544,14 @@ def _manual_two_city_medicine_card_unavailable(
     roi = FATIGUE_MEDICINE_CARD_ROIS.get(resource)
     if not roi:
         return False, []
-    hit, _, texts = _manual_two_city_ocr_entries(
+    hit, entries, texts = _manual_two_city_ocr_entries(
         context,
         f"ManualTwoCityStrength{resource_key}CardUnavailable",
         FATIGUE_MEDICINE_CARD_UNAVAILABLE_TEXTS,
         roi=roi,
+        verified=True,
     )
-    return bool(hit or _manual_two_city_texts_contain(texts, FATIGUE_MEDICINE_CARD_UNAVAILABLE_TEXTS)), texts
+    return bool(hit and _manual_two_city_texts_contain(_verified_texts(entries), FATIGUE_MEDICINE_CARD_UNAVAILABLE_TEXTS)), texts
 
 
 def _manual_two_city_adjust_medicine_popup_count(
@@ -10478,51 +11615,111 @@ def _manual_two_city_click_ocr_text(
     fallback: tuple[int, int] | None = None,
     offset: tuple[int, int] = (0, 0),
     delay: float = 0.65,
+    verified: bool = False,
+    strict_bento: bool = False,
 ) -> tuple[bool, list[str]]:
-    hit, entries, texts = _manual_two_city_ocr_entries(context, name, expected, roi=roi)
+    if verified:
+        hit, entries, texts = _manual_two_city_ocr_entries(context, name, expected, roi=roi, verified=True)
+        entries = [entry for entry in entries if clean_text(entry["text"]) in expected]
+        if not hit or len(entries) != 1:
+            return False, texts
+    else:
+        hit, entries, texts = _manual_two_city_ocr_entries(context, name, expected, roi=roi)
+    if strict_bento and _manual_two_city_bento_stopping(context):
+        raise _BentoInterrupted("便当补给已停止")
     for entry in entries:
         if not _manual_two_city_entry_matches(entry, expected):
             continue
         x = int(float(entry.get("center_x") or 0)) + int(offset[0])
         y = int(float(entry.get("center_y") or 0)) + int(offset[1])
-        _manual_two_city_click(context, (x, y), delay)
-        return True, texts
+        fallback = (x, y)
+        break
+    else:
+        if not hit:
+            return False, texts
     if fallback is not None:
-        _manual_two_city_click(context, fallback, delay)
+        if strict_bento:
+            _manual_two_city_bento_click(context, fallback, delay)
+            return True, texts
+        try:
+            _manual_two_city_click(context, fallback, delay)
+        except (RuntimeError, OSError):
+            return False, texts
         return True, texts
     return False, texts
+
+
+class _BentoInterrupted(RuntimeError):
+    pass
+
+
+def _manual_two_city_bento_stopping(context: Context) -> bool:
+    return (getattr(getattr(context, "tasker", None), "stopping", False) is True
+            or bool(_MANUAL_TWO_CITY_STATE.get("strength_recovery_stop_pending"))
+            or bool(_MANUAL_TWO_CITY_STATE.get("transaction_verification_required")))
+
+
+def _manual_two_city_bento_click(context: Context, target: tuple[int, int], delay: float) -> None:
+    if _manual_two_city_bento_stopping(context):
+        raise _BentoInterrupted("便当补给已停止")
+    try:
+        _manual_two_city_click(context, target, delay)
+    except (RuntimeError, OSError) as exc:
+        # A missing acknowledgement does not prove the game ignored the tap.
+        raise _BentoInterrupted("便当补给点击结果未确认") from exc
+
+
+def _manual_two_city_bento_frame(
+    context: Context, name: str,
+) -> tuple[str, list[dict[str, Any]], list[str]]:
+    """One frame decides both destination and source. A fraction alone never permits Back."""
+    _, entries, raw = _manual_two_city_ocr_entries(context, name, r".+", include_score=True)
+    trusted = [e for e in entries if trusted_entry(e, min_score=.7)]
+    texts = {clean_text(e["text"]).upper() for e in trusted}
+    if _manual_two_city_bento_stopping(context):
+        page = "stopped"
+    elif _manual_two_city_texts_contain(raw, ["交易所", "我要买", "我要卖", "预计买入", "预计卖出", "载货量"]):
+        page = "trade"
+    elif _manual_two_city_texts_contain(raw, ["确认", "取消", "确定", "是否使用"]):
+        page = "prompt"
+    elif "请选择恢复疲劳值方式" in texts or (
+        "列车长疲劳值" in texts and texts.intersection({"FATIGUE", "前往便当柜", "前往休息区"})
+    ):
+        page = "strength"
+    elif texts.intersection({"便当柜", "BENTOCABINET", "全部使用", "全都使用"}):
+        page = "cabinet"
+    elif _manual_two_city_texts_contain(list(texts), FATIGUE_BENTO_SUCCESS_TEXTS) or (
+        "触碰空白区域退出" in texts and any(re.fullmatch(r"\d{1,4}[》>→]\d{1,4}", t) for t in texts)
+    ):
+        page = "success"
+    else:
+        page = "unknown"
+    return page, entries, raw
 
 
 def _manual_two_city_dismiss_bento_success_notice(
     context: Context,
     name: str,
     *,
-    attempts: int = 4,
-    delay: float = 0.75,
+    attempts: int = 10,
+    delay: float = 0.6,
 ) -> tuple[bool, list[str]]:
     seen_texts: list[str] = []
+    dismissed = False
     for index in range(max(1, attempts)):
-        success_hit, _, success_texts = _manual_two_city_ocr_entries(
-            context,
-            f"{name}Success{index + 1:03d}",
-            FATIGUE_BENTO_SUCCESS_TEXTS,
-        )
-        seen_texts.extend(success_texts[:20])
-        if success_hit or _manual_two_city_texts_contain(success_texts, FATIGUE_BENTO_SUCCESS_TEXTS):
-            _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, delay)
-            continue
-
-        bento_hit, _, bento_texts = _manual_two_city_ocr_entries(
-            context,
-            f"{name}BentoPage{index + 1:03d}",
-            FATIGUE_BENTO_PAGE_TEXTS,
-        )
-        seen_texts.extend(bento_texts[:20])
-        if bento_hit or _manual_two_city_texts_contain(bento_texts, FATIGUE_BENTO_PAGE_TEXTS):
+        page, _, texts = _manual_two_city_bento_frame(context, f"{name}Page{index + 1:03d}")
+        seen_texts.extend(texts[:20])
+        if page in ("cabinet", "strength"):
             return True, list(dict.fromkeys(seen_texts))
-
-        if index < attempts - 1:
-            _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, delay)
+        if page in ("trade", "stopped") or index + 1 >= attempts:
+            break
+        if page == "success" and not dismissed:
+            _manual_two_city_bento_click(context, (640, 650), delay)
+            dismissed = True
+        else:
+            # The animated 812 > 631 counter alone cannot identify the final notice.
+            if not sleep_with_stop(context, delay, sleep=time.sleep):
+                break
     return False, list(dict.fromkeys(seen_texts))
 
 
@@ -10530,42 +11727,99 @@ def _manual_two_city_return_from_bento_to_strength_page(
     context: Context,
     name: str,
     *,
-    attempts: int = 4,
+    attempts: int = 12,
     delay: float = 0.8,
+    cabinet_status: list[dict[str, int]] | None = None,
 ) -> tuple[bool, list[str]]:
     seen_texts: list[str] = []
+    taps = consecutive = 0
     for index in range(max(1, attempts)):
-        strength_hit, _, strength_texts = _manual_two_city_ocr_entries(
-            context,
-            f"{name}StrengthPage{index + 1:03d}",
-            FATIGUE_STRENGTH_PAGE_TEXTS,
-        )
-        seen_texts.extend(strength_texts[:20])
-        if strength_hit or _manual_two_city_texts_contain(strength_texts, FATIGUE_STRENGTH_PAGE_TEXTS):
+        page, entries, texts = _manual_two_city_bento_frame(context, f"{name}Page{index + 1:03d}")
+        seen_texts.extend(texts[:20])
+        if page == "strength":
             return True, list(dict.fromkeys(seen_texts))
-
-        bento_hit, _, bento_texts = _manual_two_city_ocr_entries(
-            context,
-            f"{name}BentoPage{index + 1:03d}",
-            FATIGUE_BENTO_PAGE_TEXTS,
-        )
-        seen_texts.extend(bento_texts[:20])
-        if index >= attempts - 1:
+        if page in ("trade", "stopped") or index + 1 >= attempts:
             break
-        if bento_hit or _manual_two_city_texts_contain(bento_texts, FATIGUE_BENTO_PAGE_TEXTS) or not seen_texts:
-            _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, delay)
-            continue
-        _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, delay)
+        if page == "cabinet":
+            # The cabinet gauge sits farther right than the exchange gauge.
+            field = [e for e in entries if 935 <= e["center_x"] <= 1265 and 0 <= e["center_y"] <= 58
+                     and re.search(r"[0-9/]", normalize_number(e["text"]))]
+            pair = read_fraction(field, min_score=.8, max_digits=4, allow_split=True).value
+            if pair and cabinet_status is not None:
+                value = strength_status_from_texts([f"{pair[0]}/{pair[1]}"])
+                if value:
+                    cabinet_status.append(value)
+            # MuMu can repeat five identical cabinet frames while Back is
+            # in flight. Give it a read-only grace period. A single retry
+            # needs a sustained cabinet title, with time to verify the exit.
+            title = any(trusted_entry(e, min_score=.8) and e["center_y"] <= 80
+                        and clean_text(e["text"]).upper() in ("便当柜", "BENTOCABINET") for e in entries)
+            consecutive = consecutive + 1 if title else 0
+            if not taps or (taps == 1 and consecutive >= 6 and index + 2 < attempts):
+                _manual_two_city_bento_click(context, RECOVERY_PAGE_BACK_TARGET, delay)
+                taps += 1
+                consecutive = 0
+                continue
+        else:
+            consecutive = 0
+        if not sleep_with_stop(context, delay, sleep=time.sleep):
+            break
     return False, list(dict.fromkeys(seen_texts))
 
 
+def _settlement_side_matches(entries: list[dict[str, Any]], side: str, *, allow_missing: bool = False) -> bool:
+    texts = _verified_texts(entries)
+    buying = _manual_two_city_texts_contain(texts, ["买入结算报告", "买入总价"])
+    selling = _manual_two_city_texts_contain(texts, ["卖出结算报告", "出售结算报告", "卖出总价", "出售总价"])
+    if not buying and not selling:
+        return allow_missing
+    return buying != selling and buying == (side == "buy")
+
+
 def _manual_two_city_settlement_report_visible(context: Context, name: str) -> tuple[bool, list[str]]:
-    hit, _entries, texts = _manual_two_city_ocr_entries(
+    hit, entries, texts = _manual_two_city_ocr_entries(
         context,
         name,
         SETTLEMENT_REPORT_TEXTS,
         roi=[0, 120, 1280, 600],
+        verified=True,
     )
+    if hit and name in {"ManualTwoCityCloseBuyReportBefore", "ManualTwoCityCloseSellReportBefore"}:
+        buying = "Buy" in name
+        side = "buy" if buying else "sell"
+        preview = _manual_two_city_state().get("trade_preview") or {}
+        sale_frames = []
+        # On a fast controller the title is readable well before the
+        # animated counters stop. Only poll the open report, never resubmit.
+        if preview.get("side") == side and preview.get("total"):
+            for attempt in range(2):
+                total = _manual_two_city_trade_amount(entries, 875 if buying else 555, 528, 235, 37)
+                if total == preview["total"] and (
+                    buying or preview.get("profit") is None
+                    or _manual_two_city_trade_amount(entries, 975, 484, 170, 55) == preview["profit"]
+                ):
+                    break
+                time.sleep(0.55)
+                visible, fresh, new_texts = _manual_two_city_ocr_entries(
+                    context, f"{name}Stable{attempt}", SETTLEMENT_REPORT_TEXTS,
+                    roi=[0, 120, 1280, 600], verified=True,
+                )
+                if not visible or not _settlement_side_matches(fresh, side):
+                    continue
+                if not buying and _settlement_side_matches(entries, side):
+                    # Keep intermediate reports local to this close operation.
+                    # The last crop can merge an amount into its product name.
+                    sale_frames.append(entries)
+                entries, texts = fresh, new_texts
+        # The generic dismissal hint identifies a popup, not which receipt it is.
+        # Keep the existing close flow independent of whether it is safe to log.
+        if _settlement_side_matches(entries, side):
+            _manual_two_city_record_settlement(side, entries, sale_frames=sale_frames)
+        else:
+            _append_user_log(
+                MANUAL_TWO_CITY_TASK_ENTRY, "结算报告买卖方向缺失或冲突，本帧金额未入账。",
+                level="warning", event="manual_two_city_settlement_side_unverified", data={"side": side},
+            )
     return hit, texts
 
 
@@ -10585,12 +11839,62 @@ def _manual_two_city_close_settlement_report(context: Context, *, probe_prefix: 
     return False, last_texts
 
 
+def _manual_two_city_unverified_recovery(
+    state: dict[str, Any], resource: str, phase: str, reason: str,
+) -> dict[str, Any]:
+    # Never retry an unknown payment or report it as a normal exhaustion exit.
+    if resource == "便当" and state.get("strength_recovery_stop_pending"):
+        return {"used": False, "resource": resource, "stop_pending": True}
+    recovery = _manual_two_city_strength_recovery_state(state)
+    _manual_two_city_recovery_mark_unavailable(recovery, resource, reason)
+    code = "huashi_unverified" if resource == "桦石" else "recovery_unverified"
+    state.update(
+        strength_recovery_stop_pending=True,
+        strength_recovery_stop_reason=code,
+        strength_recovery_stop_status=state.get("strength_recovery_last_status"),
+        strength_recovery_last_status=None,
+        strength_recovery_stop_phase=phase,
+        strength_recovery_stop_required=_manual_two_city_required_fatigue_for_strength_check(state, phase=phase),
+        strength_recovery_stop_terminal_status=MANUAL_TWO_CITY_TERMINAL_FAILED,
+        strength_recovery_stop_terminal_reason=reason,
+    )
+    _append_user_log(_manual_two_city_current_task_entry(state), reason, level="error",
+                     event=f"manual_two_city_strength_{code}", data={"phase": phase, "resource": resource})
+    return {"used": False, "resource": resource, "reason": code, "stop_pending": True}
+
+
+def _manual_two_city_observe_recovery(
+    context: Context, name: str, before: dict[str, int], restore: int | None = None,
+) -> dict[str, int] | None:
+    # Retry stale frames, but never re-send a confirmation.
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.45)
+        after, _ = _manual_two_city_read_strength_status(context, f"{name}{attempt}")
+        if not after or after["total"] != before["total"] or after["current"] >= before["current"]:
+            continue
+        if restore is None or after["current"] == max(0, before["current"] - restore):
+            return after
+    return None
+
+
 def _manual_two_city_try_bento_recovery(
     context: Context,
     state: dict[str, Any],
     *,
     required: int,
     phase: str,
+) -> dict[str, Any]:
+    try:
+        if _manual_two_city_bento_stopping(context) or state.get("strength_recovery_stop_pending"):
+            raise _BentoInterrupted("便当补给已停止")
+        return _manual_two_city_run_bento_recovery(context, state, required=required, phase=phase)
+    except _BentoInterrupted as exc:
+        return _manual_two_city_unverified_recovery(state, "便当", phase, f"{exc}，已停止后续补给。")
+
+
+def _manual_two_city_run_bento_recovery(
+    context: Context, state: dict[str, Any], *, required: int, phase: str,
 ) -> dict[str, Any]:
     recovery = _manual_two_city_strength_recovery_state(state)
     if not _fatigue_bool(state.get("use_bento"), False):
@@ -10606,6 +11910,8 @@ def _manual_two_city_try_bento_recovery(
         FATIGUE_BENTO_SHORTAGE_TEXTS,
         roi=[980, 360, 270, 120],
     )
+    if _manual_two_city_bento_stopping(context):
+        raise _BentoInterrupted("便当补给已停止")
     if pre_shortage_hit or _manual_two_city_texts_contain(pre_shortage_texts, FATIGUE_BENTO_SHORTAGE_TEXTS):
         _manual_two_city_recovery_mark_unavailable(recovery, "便当", "余量不足")
         _append_user_log(
@@ -10623,6 +11929,7 @@ def _manual_two_city_try_bento_recovery(
         FATIGUE_BENTO_ENTRY_TEXTS,
         roi=FATIGUE_BENTO_ENTRY_ROI,
         delay=0.9,
+        strict_bento=True,
     )
     if not clicked:
         _manual_two_city_recovery_mark_unavailable(recovery, "便当", "未识别入口")
@@ -10642,7 +11949,9 @@ def _manual_two_city_try_bento_recovery(
     )
     if shortage_hit or _manual_two_city_texts_contain(shortage_texts, FATIGUE_BENTO_SHORTAGE_TEXTS):
         _manual_two_city_recovery_mark_unavailable(recovery, "便当", "余量不足")
-        _manual_two_city_click(context, (640, 510), 0.8)
+        returned, _ = _manual_two_city_return_from_bento_to_strength_page(context, "ManualTwoCityStrengthBentoShortageReturn")
+        if not returned:
+            return _manual_two_city_unverified_recovery(state, "便当", phase, "便当不足后未能确认疲劳页，已停止补给。")
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             "跑商补疲劳：便当余量不足，继续尝试体力药。",
@@ -10652,12 +11961,34 @@ def _manual_two_city_try_bento_recovery(
         )
         return {"used": False, "resource": "便当", "reason": "shortage"}
 
-    page_hit, _, page_texts = _manual_two_city_ocr_entries(
-        context,
-        "ManualTwoCityStrengthBentoPageReady",
-        FATIGUE_BENTO_PAGE_TEXTS,
-    )
-    if not page_hit:
+    page, entries, page_texts = _manual_two_city_bento_frame(context, "ManualTwoCityStrengthBentoPageReady")
+    stocked = any("余量充足" in clean_text(text) for text in pre_shortage_texts + page_texts)
+    if page == "strength" and stocked:
+        # A swallowed cabinet tap is not proof of an empty cabinet. Recheck
+        # the source on a new frame before retrying the entry, never Use All.
+        for attempt in range(3):
+            time.sleep(.4)
+            page, entries, page_texts = _manual_two_city_bento_frame(
+                context, f"ManualTwoCityStrengthBentoEntryCheck{attempt}",
+            )
+            if page in ("cabinet", "trade", "prompt", "success", "stopped"):
+                break
+            if attempt == 0 and page == "strength":
+                targets = [e for e in entries if trusted_entry(e, min_score=.8)
+                           and clean_text(e["text"]) == "前往便当柜"
+                           and 980 <= e["center_x"] <= 1210 and 555 <= e["center_y"] <= 650]
+                if (len(targets) == 1 and any("余量充足" in clean_text(e["text"]) for e in entries
+                                             if trusted_entry(e, min_score=.8))
+                        and not _manual_two_city_texts_contain(page_texts, FATIGUE_BENTO_SHORTAGE_TEXTS)):
+                    button = targets[0]
+                    _manual_two_city_bento_click(context, (int(button["center_x"]), int(button["center_y"])), .8)
+        if page != "cabinet":
+            return _manual_two_city_unverified_recovery(
+                state, "便当", phase, "便当余量充足但未确认打开便当柜，已停止补给，未改用体力药或桦石。",
+            )
+    if page != "cabinet":
+        if page != "strength":
+            return _manual_two_city_unverified_recovery(state, "便当", phase, "点击便当柜后未确认页面，已停止补给。")
         _manual_two_city_recovery_mark_unavailable(recovery, "便当", "未进入便当页")
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
@@ -10675,10 +12006,13 @@ def _manual_two_city_try_bento_recovery(
         roi=FATIGUE_BENTO_ALL_ROI,
         fallback=(1000, 421),
         delay=1.0,
+        strict_bento=True,
     )
     if not clicked_all:
         _manual_two_city_recovery_mark_unavailable(recovery, "便当", "未识别全部使用")
-        _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, 0.8)
+        returned, _ = _manual_two_city_return_from_bento_to_strength_page(context, "ManualTwoCityStrengthBentoCancel")
+        if not returned:
+            return _manual_two_city_unverified_recovery(state, "便当", phase, "未能确认返回疲劳页，已停止补给。")
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             "跑商补疲劳：未能点击便当全部使用，已返回疲劳页继续后续资源。",
@@ -10688,128 +12022,175 @@ def _manual_two_city_try_bento_recovery(
         )
         return {"used": False, "resource": "便当", "reason": "use_all_missing"}
 
+    confirmed_restore = None
     for index in range(3):
-        success_hit, _, success_texts = _manual_two_city_ocr_entries(
-            context,
-            f"ManualTwoCityStrengthBentoSuccess{index + 1:03d}",
-            FATIGUE_BENTO_SUCCESS_TEXTS,
-        )
-        if success_hit:
-            _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, 0.9)
+        page, entries, _ = _manual_two_city_bento_frame(context, f"ManualTwoCityStrengthBentoSuccess{index + 1:03d}")
+        if page == "prompt":
+            labels = [clean_text(e["text"]) for e in entries if trusted_entry(e, min_score=.8)]
+            buttons = [e for e in entries if trusted_entry(e, min_score=.8)
+                       and clean_text(e["text"]) in FATIGUE_CONFIRM_TEXTS
+                       and 880 <= e["center_x"] <= 1120 and 450 <= e["center_y"] <= 640]
+            quote = unique_value(
+                int(match[1]) for t in labels
+                if (match := re.fullmatch(r"是否使用全部便当[，,]?以消除(\d{1,4})疲劳值[?？]?", t))
+            )
+            if len(buttons) == 1 and "取消" in labels and quote:
+                confirmed_restore = quote
+                button = buttons[0]
+                _manual_two_city_bento_click(context, (int(button["center_x"]), int(button["center_y"])), .8)
+                break
+        elif page in ("trade", "stopped"):
+            return _manual_two_city_unverified_recovery(state, "便当", phase, "便当提交后页面异常或任务已停止。")
+        elif page in ("success", "strength"):
             break
-        confirm_clicked, confirm_texts = _manual_two_city_click_ocr_text(
-            context,
-            f"ManualTwoCityStrengthBentoConfirm{index + 1:03d}",
-            FATIGUE_BENTO_CONFIRM_TEXTS,
-            roi=[880, 450, 240, 190],
-            delay=0.8,
-        )
-        if confirm_clicked:
-            continue
-        prompt_clicked, prompt_texts = _manual_two_city_click_ocr_text(
-            context,
-            f"ManualTwoCityStrengthBentoPrompt{index + 1:03d}",
-            FATIGUE_BENTO_CONFIRM_PROMPT_TEXTS,
-            roi=[820, 430, 360, 220],
-            delay=0.8,
-        )
-        if prompt_clicked:
-            continue
-        if success_texts or confirm_texts or prompt_texts:
-            time.sleep(0.35)
-            continue
-        break
+        # The cabinet can stay visible until the confirmation opens. Never
+        # repeat "use all" while waiting, even if its button is still visible.
+        if index < 2:
+            time.sleep(.35)
 
-    _manual_two_city_resource_used(state, "便当", "bento")
-    _manual_two_city_recovery_mark_unavailable(recovery, "便当", "已全部使用")
-    dismissed, dismiss_texts = _manual_two_city_dismiss_bento_success_notice(
+    before = state.pop("strength_recovery_last_status", None)
+    dismissed, _ = _manual_two_city_dismiss_bento_success_notice(
         context,
         "ManualTwoCityStrengthBentoDismiss",
     )
     if not dismissed:
-        _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            "跑商补疲劳：便当使用后未能确认关闭成功提示，交给外层恢复流程处理。",
-            level="warning",
-            event="manual_two_city_strength_bento_success_notice_stuck",
-            data={"phase": phase, "texts": dismiss_texts[:30]},
-        )
-        return {
-            "used": True,
-            "resource": "便当",
-            "enough": False,
-            "return_trade": False,
-            "strength_page_ready": False,
-            "reason": "bento_success_notice_stuck",
-            "texts": dismiss_texts[:30],
-        }
+        return _manual_two_city_unverified_recovery(state, "便当", phase, "便当使用后未能确认关闭成功提示，已停止补给。")
 
-    status, status_texts = _manual_two_city_read_strength_status(context, "ManualTwoCityStrengthBentoStatus")
-    if isinstance(status, dict):
-        state["strength_recovery_last_status"] = status
-    if _manual_two_city_strength_enough(status, required):
-        _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            (
-                f"跑商补疲劳：便当后确认剩余疲劳 {status['remaining']}，"
-                f"已满足安全需求 {required}，返回交易页。"
-            ),
-            event="manual_two_city_strength_bento_enough",
-            data={"phase": phase, "status": status, "required": required, "texts": status_texts[:20]},
-        )
-        _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, 0.8)
-        _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, 0.8)
-        state["skip_next_drink_check"] = True
-        return {
-            "used": True,
-            "resource": "便当",
-            "enough": True,
-            "return_trade": True,
-            "strength_page_ready": True,
-            "status": status,
-        }
-
-    if status:
-        message = f"跑商补疲劳：便当后确认剩余疲劳 {status['remaining']}，仍低于安全需求 {required}，继续尝试体力药。"
-    else:
-        message = "跑商补疲劳：便当后未读到疲劳值，继续尝试体力药。"
-    _append_user_log(
-        MANUAL_TWO_CITY_TASK_ENTRY,
-        message,
-        level="warning",
-        event="manual_two_city_strength_bento_not_enough",
-        data={"phase": phase, "status": status, "required": required, "texts": status_texts[:20]},
-    )
-    returned, return_texts = _manual_two_city_return_from_bento_to_strength_page(
-        context,
-        "ManualTwoCityStrengthBentoReturn",
+    readings: list[dict[str, int]] = []
+    returned, _ = _manual_two_city_return_from_bento_to_strength_page(
+        context, "ManualTwoCityStrengthBentoReturn", cabinet_status=readings,
     )
     if not returned:
-        _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            "跑商补疲劳：便当后未能回到疲劳页，交给外层恢复流程处理。",
-            level="warning",
-            event="manual_two_city_strength_bento_return_failed",
-            data={"phase": phase, "status": status, "required": required, "texts": return_texts[:30]},
-        )
-        return {
-            "used": True,
-            "resource": "便当",
-            "enough": False,
-            "return_trade": False,
-            "strength_page_ready": False,
-            "reason": "strength_page_return_failed",
-            "status": status,
-            "texts": return_texts[:30],
-        }
+        return _manual_two_city_unverified_recovery(state, "便当", phase, "便当使用后未能回到疲劳页，已停止补给。")
+    status = readings[-1] if readings else None
+    if not before or not status or status["total"] != before["total"] or status["current"] >= before["current"]:
+        status = None
+    # A high-scoring picker crop can drop the leading digit (802 -> 102).
+    # The confirmed amount and the cabinet gauge together are independent
+    # evidence. Do not overwrite them with a contradictory single-line crop.
+    if confirmed_restore and status and status["current"] != max(0, before["current"] - confirmed_restore):
+        status = None
+    if not status or (not confirmed_restore and not _manual_two_city_strength_enough(status, required)):
+        latest = _manual_two_city_observe_recovery(
+            context, "ManualTwoCityStrengthBentoReturned", before, confirmed_restore,
+        ) if before else None
+        if latest and status and latest["current"] > status["current"]:
+            latest = None
+        status = latest
+    if _manual_two_city_bento_stopping(context):
+        raise _BentoInterrupted("便当补给已停止")
+    if not status:
+        return _manual_two_city_unverified_recovery(state, "便当", phase, "便当使用后未能核实疲劳变化，已停止补给。")
+    state["strength_recovery_last_status"] = status
+    _manual_two_city_resource_used(state, "便当", "bento")
+    _manual_two_city_recovery_mark_unavailable(recovery, "便当", "已全部使用")
+    enough = _manual_two_city_strength_enough(status, required)
+    message = "已满足需求，返回交易页。" if enough else "仍需补给，继续检查可用资源。"
+    _append_user_log(
+        MANUAL_TWO_CITY_TASK_ENTRY,
+        f"跑商补疲劳：便当后剩余疲劳 {status['remaining']}，安全需求 {required}，{message}",
+        event="manual_two_city_strength_bento_enough" if enough else "manual_two_city_strength_bento_not_enough",
+        data={"phase": phase, "status": status, "required": required},
+    )
+    if enough:
+        # CloseStrengthPageForTrade checks the current page before leaving it.
+        state["skip_next_drink_check"] = True
     return {
         "used": True,
         "resource": "便当",
-        "enough": False,
-        "return_trade": False,
+        "enough": enough,
+        "return_trade": enough,
         "strength_page_ready": True,
         "status": status,
     }
+
+
+def _fatigue_preview_values(entries: list[dict[str, Any]], x: int) -> set[int]:
+    return {
+        value for entry in entries
+        if abs(entry["center_x"] - x) <= 55 and 367 <= entry["center_y"] < 408
+        and (value := parse_integer(entry["text"], max_digits=4)) is not None
+    }
+
+
+def _fatigue_recovery_baseline(
+    status: dict[str, int], entries: list[dict[str, Any]], restore: int,
+) -> dict[str, int] | None:
+    # The exchange can lag one natural tick behind the refill sheet. Update
+    # the baseline only with a matching pair on that sheet. A missing preview
+    # keeps the old, exact post-click requirement for legacy layouts.
+    current = _fatigue_preview_values(entries, 496)
+    projected = _fatigue_preview_values(entries, 782)
+    if len(current) > 1 or len(projected) > 1:
+        return None
+    if not current or not projected:
+        if current and current != {status["current"]}:
+            return None
+        if projected and projected != {max(0, status["current"] - restore)}:
+            return None
+        return status
+    value = next(iter(current))
+    if (status["current"] - value not in (0, 1) or not 0 < value <= status["total"]
+            or projected != {max(0, value - restore)}):
+        return None
+    return {**status, "current": value, "remaining": status["total"] - value}
+
+
+def _fatigue_medicine_matches(resource: str, texts: list[str], *, require_identity: bool = False) -> bool:
+    # A weak conflicting candidate vetoes payment. Only high-confidence labels
+    # or an unambiguous before/after pair may authorize a specific item.
+    joined = "".join(clean_text(text) for text in texts)
+    if "桦石" in joined:
+        return False
+    other_names = [name.split("提神")[-1] for name in FATIGUE_MEDICINE_RESOURCES if name != resource]
+    if any(name in joined for name in other_names):
+        return False
+    units = set(re.findall(r"(?:消除|恢复):?(\d+)点?疲劳", joined))
+    if units and units != {str(FATIGUE_MEDICINE_RESOURCES[resource]["restore"])}:
+        return False
+    return not require_identity or resource in joined or bool(units)
+
+
+def _manual_two_city_medicine_popup(
+    context: Context, name: str,
+) -> tuple[bool, list[dict[str, Any]], list[str], int | None]:
+    image = _manual_two_city_screencap(context)
+    detail = _manual_two_city_ocr_detail_from_image(
+        context, name, FATIGUE_MEDICINE_POPUP_TEXTS + ["库存不足", "数量不足", "无库存", "没有可用"],
+        image, roi=FATIGUE_MEDICINE_POPUP_ROI,
+    )
+    trusted = _ocr_entries_from_detail(detail, verified=True)
+    # The quantity is the number between the +/- controls, not the inventory
+    # or fatigue amount. Even the default value of one must be visible.
+    amounts = [
+        e for e in _ocr_entries_from_detail(detail)
+        if 450 <= e["center_x"] <= 800 and 435 <= e["center_y"] <= 520
+        and re.search(r"\d", e["text"])
+    ]
+    count = None
+    inventory = medicine_inventory_count(_verified_texts(trusted))
+    if inventory and len(amounts) == 1 and amounts[0] in trusted:
+        raw = amounts[0]["text"]
+        local = ""
+        if (parse_integer(raw) or 0) > inventory:
+            # OCR often reads the slash as 1. Re-read just the slider on
+            # the same image, never a frame following another adjustment.
+            cropped = _manual_two_city_ocr_detail_from_image(
+                context, name + "Quantity", r".+", image, roi=[582, 449, 116, 32], only_rec=True,
+            )
+            local = unique_value(_verified_texts(_ocr_entries_from_detail(cropped, verified=True))) or ""
+            merged = re.fullmatch(r"(\d{1,4})1" + str(inventory), normalize_number(raw))
+            if merged and "/" not in normalize_number(local) and getattr(image, "shape", ())[:2] == (720, 1280):
+                proposed = f"{merged[1]}/{inventory}"
+                if matches_numeric_strip(image[452:477, 594:688], proposed):
+                    local = proposed
+        unit = unique_value(
+            int(m[1]) for e in trusted if (m := re.search(r"消除(\d+)点疲劳", clean_text(e["text"])))
+        )
+        count = selection_count(raw, inventory, corroborated=local,
+                                before=unique_value(_fatigue_preview_values(trusted, 496)),
+                                after=unique_value(_fatigue_preview_values(trusted, 782)), unit=unit or 0)
+    return bool(getattr(detail, "hit", False)), trusted, _ocr_texts_from_detail(detail), count
 
 
 def _manual_two_city_try_medicine_recovery(
@@ -10820,6 +12201,7 @@ def _manual_two_city_try_medicine_recovery(
     required: int,
     status: dict[str, int] | None,
     phase: str,
+    available: dict[str, int | None] | None = None,
 ) -> dict[str, Any]:
     recovery = _manual_two_city_strength_recovery_state(state)
     allowed, skip_reason, limit, used = _manual_two_city_medicine_limit_state(state, resource)
@@ -10832,6 +12214,11 @@ def _manual_two_city_try_medicine_recovery(
             "limit": limit,
             "used_count": used,
         }
+    def stop_unverified(reason: str) -> dict[str, Any]:
+        return _manual_two_city_unverified_recovery(state, resource, phase, f"{resource}{reason}，已停止补给，请核对使用次数。")
+
+    if not status or not status.get("total") or not status.get("current"):
+        return stop_unverified("使用前未能核实疲劳值")
     resource_key = {
         "提神棒棒糖": "Lollipop",
         "提神口香糖": "Gum",
@@ -10849,45 +12236,30 @@ def _manual_two_city_try_medicine_recovery(
         )
         return {"used": False, "resource": resource, "reason": "card_unavailable"}
 
-    clicked, click_texts = _manual_two_city_click_ocr_text(
+    clicked, _ = _manual_two_city_click_ocr_text(
         context,
         f"ManualTwoCityStrengthTap{resource_key}",
         [resource],
         roi=FATIGUE_MEDICINE_POPUP_ROI,
-        fallback=FATIGUE_MEDICINE_FALLBACK_TARGETS.get(resource),
+        verified=True,
         delay=0.8,
     )
     if not clicked:
-        _manual_two_city_recovery_mark_unavailable(recovery, resource, "未识别入口")
-        _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            f"跑商补疲劳：未识别到 {resource}，跳过。",
-            level="warning",
-            event="manual_two_city_strength_medicine_entry_missing",
-            data={"phase": phase, "resource": resource, "texts": click_texts[:20]},
-        )
-        return {"used": False, "resource": resource, "reason": "entry_missing"}
+        return stop_unverified("入口未核实")
 
-    popup_hit, _, popup_texts = _manual_two_city_ocr_entries(
-        context,
-        f"ManualTwoCityStrength{resource_key}Popup",
-        FATIGUE_MEDICINE_POPUP_TEXTS + ["库存不足", "数量不足", "无库存", "没有可用"],
-        roi=FATIGUE_MEDICINE_POPUP_ROI,
+    popup_hit, popup_entries, popup_texts, selected = _manual_two_city_medicine_popup(
+        context, f"ManualTwoCityStrength{resource_key}Popup",
     )
-    inventory = medicine_inventory_count(popup_texts)
-    if not popup_hit or medicine_no_inventory_seen(popup_texts) or inventory == 0:
-        reason = "库存不足" if medicine_no_inventory_seen(popup_texts) or inventory == 0 else "未识别弹窗"
+    trusted = _verified_texts(popup_entries)
+    inventory = medicine_inventory_count(trusted)
+    if not popup_hit or "桦石" in "".join(popup_texts):
+        return stop_unverified("使用弹窗未核实")
+    if not _fatigue_medicine_matches(resource, popup_texts):
+        return stop_unverified("弹窗药品或单份恢复量与所选不符")
+    if medicine_no_inventory_seen(trusted) or inventory == 0:
+        reason = "库存不足"
         _manual_two_city_recovery_mark_unavailable(recovery, resource, reason)
-        cancel_clicked = False
-        popup_visible = bool(
-            popup_hit
-            or inventory is not None
-            or medicine_no_inventory_seen(popup_texts)
-            or _manual_two_city_texts_contain(popup_texts, FATIGUE_MEDICINE_POPUP_TEXTS + ["取消", "确定", "确认"])
-        )
-        if popup_visible:
-            _manual_two_city_click(context, FATIGUE_MEDICINE_CANCEL_TARGET, 0.8)
-            cancel_clicked = True
+        _manual_two_city_click(context, FATIGUE_MEDICINE_CANCEL_TARGET, 0.8)
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             f"跑商补疲劳：{resource} {reason}，继续尝试下一种资源。",
@@ -10897,11 +12269,15 @@ def _manual_two_city_try_medicine_recovery(
                 "phase": phase,
                 "resource": resource,
                 "inventory": inventory,
-                "cancel_clicked": cancel_clicked,
+                "cancel_clicked": True,
                 "texts": popup_texts[:20],
             },
         )
         return {"used": False, "resource": resource, "reason": reason}
+
+    if (inventory is None or inventory != medicine_inventory_count(popup_texts)
+            or medicine_no_inventory_seen(popup_texts)):
+        return stop_unverified("库存未核实")
 
     use_plan = _manual_two_city_medicine_target_count(
         state,
@@ -10924,6 +12300,24 @@ def _manual_two_city_try_medicine_recovery(
         )
         return {"used": False, "resource": resource, "reason": "target_count_zero", "use_plan": use_plan}
 
+    # The picker may overread a count or miss it entirely. Replace its estimate
+    # with the popup inventory before consuming even the first partial dose.
+    others = {
+        item: value for item, value in (available or {}).items()
+        if item != resource and item not in recovery["unavailable"]
+    }
+    restore = use_plan["restore"] * target_count
+    total_restore = restore + sum(value or 0 for value in others.values())
+    if total_restore < use_plan["gap"]:
+        if None in others.values():
+            return stop_unverified("和其他已启用补给的库存不足以确认能完成行程")
+        _manual_two_city_mark_recovery_budget_insufficient(
+            state, phase=phase, status=status, required=required, reason="actual_budget_insufficient",
+            budget={"kind": "popup", "resource": resource, "inventory": inventory,
+                    "restore_budget": total_restore, "other_resources": others},
+        )
+        return {"used": False, "resource": resource, "stop_pending": True}
+
     adjust_result = _manual_two_city_adjust_medicine_popup_count(
         context,
         resource_key,
@@ -10931,30 +12325,53 @@ def _manual_two_city_try_medicine_recovery(
         use_max=bool(use_plan.get("use_max")),
     )
     if not adjust_result.get("clicked"):
-        _manual_two_city_click(context, FATIGUE_MEDICINE_CANCEL_TARGET, 0.8)
-        _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            f"跑商补疲劳：{resource} 调整使用数量失败，取消弹窗并尝试下一种资源。",
-            level="warning",
-            event="manual_two_city_strength_medicine_adjust_failed",
-            data={
-                "phase": phase,
-                "resource": resource,
-                "use_plan": use_plan,
-                "adjust_result": adjust_result,
-                "status": status,
-                "required": required,
-            },
-        )
-        return {"used": False, "resource": resource, "reason": "adjust_failed", "use_plan": use_plan}
+        return stop_unverified("调整使用数量失败")
 
-    _manual_two_city_click(context, FATIGUE_MEDICINE_CONFIRM_TARGET, 1.2)
+    if target_count > 1:
+        popup_hit, popup_entries, popup_texts, selected = _manual_two_city_medicine_popup(
+            context, f"ManualTwoCityStrength{resource_key}Adjusted",
+        )
+        trusted = _verified_texts(popup_entries)
+    buttons = [
+        (int(e["center_x"]), int(e["center_y"])) for e in popup_entries
+        if clean_text(e["text"]) in FATIGUE_CONFIRM_TEXTS
+        and abs(e["center_x"] - FATIGUE_MEDICINE_CONFIRM_TARGET[0]) <= 110
+        and abs(e["center_y"] - FATIGUE_MEDICINE_CONFIRM_TARGET[1]) <= 55
+    ]
+    if (not popup_hit or "桦石" in "".join(popup_texts) or medicine_inventory_count(trusted) != inventory
+            or medicine_inventory_count(popup_texts) != inventory
+            or not _manual_two_city_texts_contain(trusted, ["当前疲劳值", "补充后疲劳值", "请选择补充次数"])
+            or selected != target_count or len(buttons) != 1):
+        return stop_unverified("使用数量或确认按钮未核实")
+
+    if not _fatigue_medicine_matches(resource, popup_texts):
+        return stop_unverified("弹窗药品或单份恢复量与所选不符")
+    baseline = _fatigue_recovery_baseline(status, popup_entries, restore)
+    if baseline is None:
+        return stop_unverified("疲劳预览与恢复量不符")
+    if not (_fatigue_medicine_matches(resource, trusted, require_identity=True)
+            or (_fatigue_preview_values(popup_entries, 496) and _fatigue_preview_values(popup_entries, 782)
+                and baseline["current"] >= restore)):
+        return stop_unverified("未能核实药品名称或恢复量")
+    pending = {"inventory_count": inventory, "use_plan": use_plan, "adjust_result": adjust_result}
+    recovery["pending"][resource] = pending
+    try:
+        _manual_two_city_click(context, buttons[0], 1.2)
+        after = _manual_two_city_observe_recovery(
+            context, f"ManualTwoCityStrength{resource_key}After", baseline, restore,
+        )
+    except (OSError, RuntimeError):
+        return stop_unverified("确认结果未知")
+    if not after:
+        return stop_unverified("确认后未能核实疲劳变化")
+    recovery["pending"].pop(resource, None)
+    state["strength_recovery_last_status"] = after
     _manual_two_city_resource_used(
         state,
         resource,
         "medicine",
         count=target_count,
-        pending={"inventory_count": inventory, "use_plan": use_plan, "adjust_result": adjust_result},
+        pending=pending,
     )
     state["skip_next_drink_check"] = True
     return {
@@ -10973,6 +12390,7 @@ def _manual_two_city_try_huashi_recovery(
     state: dict[str, Any],
     *,
     phase: str,
+    budget: _MedicineBudget | None = None,
 ) -> dict[str, Any]:
     recovery = _manual_two_city_strength_recovery_state(state)
     resource = "桦石"
@@ -10989,16 +12407,49 @@ def _manual_two_city_try_huashi_recovery(
             "used_count": used,
         }
 
+    before = state.get("strength_recovery_last_status") or {}
+
+    def stop_unverified(reason: str) -> dict[str, Any]:
+        return _manual_two_city_unverified_recovery(state, resource, phase, reason)
+
+    if not before.get("total") or not before.get("current"):
+        return stop_unverified("未能核实补给前的疲劳值，已停止使用桦石。")
+
+    # No medicine is left to try. Its picker estimate may have been invalidated
+    # by an empty inventory popup, so only count remaining Huashi uses here.
+    required = _manual_two_city_required_fatigue_for_strength_check(state, phase=phase)
+    if required <= 0 or _manual_two_city_strength_enough(before, required):
+        return {"used": False, "resource": resource, "reason": "not_needed"}
+    if budget and budget.huashi_conflict:
+        return stop_unverified("桦石每日限购次数识别结果不一致，已停止补给。")
+    picker_daily = budget.huashi_daily if budget else None
+    configured, _ = _manual_two_city_config_remaining_count(state, resource, "huashi")
+
+    def insufficient(status: dict[str, int], count: int, restore: int) -> bool:
+        # Over-fatigue must be repaid before any restored amount is spendable.
+        possible = min(status["total"], status["total"] - status["current"] + count * restore)
+        if possible >= required:
+            return False
+        _manual_two_city_mark_recovery_budget_insufficient(
+            state, phase=phase, status=status, required=required, reason="actual_budget_insufficient",
+            budget={"kind": "huashi", "actual_count": count, "restore": restore,
+                    "restore_budget": max(0, possible - status["remaining"])},
+        )
+        return True
+
+    max_uses = configured if picker_daily is None else min(configured, picker_daily)
+    if insufficient(before, max_uses, HUASHI_RESTORE_DEFAULT):
+        return {"used": False, "resource": resource, "stop_pending": True}
+
     clicked, click_texts = _manual_two_city_click_ocr_text(
         context,
         "ManualTwoCityStrengthTapHuashi",
         [resource],
         roi=FATIGUE_HUASHI_ROI,
-        fallback=FATIGUE_HUASHI_FALLBACK_TARGET,
+        verified=True,
         delay=1.0,
     )
     if not clicked:
-        _manual_two_city_recovery_mark_unavailable(recovery, resource, "未识别入口")
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             "跑商补疲劳：未识别到桦石入口，停止补疲劳。",
@@ -11006,16 +12457,27 @@ def _manual_two_city_try_huashi_recovery(
             event="manual_two_city_strength_huashi_entry_missing",
             data={"phase": phase, "texts": click_texts[:20]},
         )
-        return {"used": False, "resource": resource, "reason": "entry_missing"}
+        return stop_unverified("未能核实桦石补给入口或点击未生效，已停止补给。")
 
-    shop_hit, _, shop_texts = _manual_two_city_ocr_entries(
+    def cancel_prompt(rows: list[dict[str, Any]]) -> bool:
+        cancel = [(int(e["center_x"]), int(e["center_y"])) for e in rows
+                  if clean_text(e["text"]) == "取消"
+                  and 160 <= e["center_x"] <= 540 and 400 <= e["center_y"] <= 650]
+        if len(cancel) != 1:
+            return False
+        _manual_two_city_click(context, cancel[0], 0.8)
+        return True
+
+    shop_hit, shop_entries, shop_texts = _manual_two_city_ocr_entries(
         context,
         "ManualTwoCityStrengthHuashiShopPrompt",
         FATIGUE_HUASHI_SHOP_PROMPT_TEXTS,
+        verified=True,
     )
     if shop_hit:
         _manual_two_city_recovery_mark_unavailable(recovery, resource, "购买次数不足")
-        _manual_two_city_click(context, FATIGUE_HUASHI_CANCEL_TARGET, 0.8)
+        if not cancel_prompt(shop_entries):
+            return stop_unverified("未能核实桦石弹窗取消按钮，已停止补给。")
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             "跑商补疲劳：桦石购买次数不足，停止补疲劳。",
@@ -11025,14 +12487,16 @@ def _manual_two_city_try_huashi_recovery(
         )
         return {"used": False, "resource": resource, "reason": "shop_prompt"}
 
-    notice_hit, _, notice_texts = _manual_two_city_ocr_entries(
+    notice_hit, entries, notice_texts = _manual_two_city_ocr_entries(
         context,
         "ManualTwoCityStrengthHuashiNotice",
         FATIGUE_HUASHI_NOTICE_TEXTS,
+        verified=True,
     )
     if huashi_exhausted_seen(notice_texts):
         _manual_two_city_recovery_mark_unavailable(recovery, resource, "次数不足")
-        _manual_two_city_click(context, FATIGUE_HUASHI_CANCEL_TARGET, 0.8)
+        if not cancel_prompt(entries):
+            return stop_unverified("未能核实桦石弹窗取消按钮，已停止补给。")
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             "跑商补疲劳：桦石今日次数不足或已达上限。",
@@ -11041,20 +12505,46 @@ def _manual_two_city_try_huashi_recovery(
             data={"phase": phase, "texts": notice_texts[:20]},
         )
         return {"used": False, "resource": resource, "reason": "exhausted"}
-    notice = huashi_notice_from_texts(notice_texts)
-    if not notice_hit or not notice:
-        _manual_two_city_recovery_mark_unavailable(recovery, resource, "未识别确认弹窗")
-        _manual_two_city_click(context, FATIGUE_HUASHI_CANCEL_TARGET, 0.8)
-        _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            "跑商补疲劳：未识别到桦石确认弹窗，停止补疲劳。",
-            level="warning",
-            event="manual_two_city_strength_huashi_notice_missing",
-            data={"phase": phase, "texts": notice_texts[:20]},
-        )
-        return {"used": False, "resource": resource, "reason": "notice_missing"}
+    notice = huashi_notice_from_texts(_verified_texts(entries))
+    # Use the confirmation text on the SAME frame as the quote, never the
+    # medicine dialog's fixed coordinates on an unchanged fatigue picker.
+    # The fatigue refill sheet uses 补充, sometimes merged with the checkmark.
+    # Only that sheet's lower button can authorize the new label.
+    buttons = []
+    for entry in entries:
+        label = clean_text(entry["text"]).lstrip("√✓✔")
+        x, y = int(entry["center_x"]), int(entry["center_y"])
+        if label not in FATIGUE_CONFIRM_TEXTS or not (680 <= x <= 1120 and 400 <= y <= 650):
+            continue
+        if label == "补充" and (abs(x - FATIGUE_MEDICINE_CONFIRM_TARGET[0]) > 110
+                              or abs(y - FATIGUE_MEDICINE_CONFIRM_TARGET[1]) > 55):
+            continue
+        buttons.append((x, y))
+    if not notice_hit or not notice or notice != huashi_notice_from_texts(notice_texts) or len(buttons) != 1:
+        return stop_unverified("未能核实桦石消耗、疲劳恢复量和确认按钮，已停止补给。")
 
-    _manual_two_city_click(context, FATIGUE_MEDICINE_CONFIRM_TARGET, 1.2)
+    baseline = _fatigue_recovery_baseline(before, entries, notice["restore"])
+    if baseline is None:
+        return stop_unverified("桦石补给的疲劳预览与恢复量不符，已停止补给。")
+    daily, conflict = huashi_daily_evidence(_verified_texts(entries), notice_texts)
+    if conflict or (daily is not None and picker_daily is not None and daily != picker_daily):
+        return stop_unverified("桦石补给前后的可用次数不一致，已停止补给。")
+    if daily is None:
+        daily = picker_daily
+    if daily is None:
+        return stop_unverified("未能核实桦石今日可用次数，已停止补给。")
+    if insufficient(baseline, min(configured, daily), notice["restore"]):
+        return {"used": False, "resource": resource, "stop_pending": True}
+    recovery["pending"][resource] = notice
+    try:
+        _manual_two_city_click(context, buttons[0], 1.2)
+        after = _manual_two_city_observe_recovery(context, "ManualTwoCityHuashiAfter", baseline, notice["restore"])
+        if not after:
+            return stop_unverified("桦石确认后未能核实疲劳变化，已停止跑商，请核对余额和使用次数。")
+    except (OSError, RuntimeError):
+        return stop_unverified("桦石确认结果未知，已停止跑商，请核对余额和使用次数。")
+    recovery["pending"].pop(resource, None)
+    state["strength_recovery_last_status"] = after
     _manual_two_city_resource_used(state, resource, "huashi", pending=notice)
     state["skip_next_drink_check"] = True
     return {"used": True, "resource": resource, "return_trade": True, "notice": notice}
@@ -11079,292 +12569,137 @@ def _fatigue_drink_ocr(
     *,
     roi: list[int] | None = None,
 ) -> tuple[bool, list[dict[str, Any]], list[str]]:
-    return _manual_two_city_ocr_entries(context, name, FATIGUE_DRINK_OCR_EXPECTED, roi=roi)
-
-
-def _fatigue_drink_texts(context: Context, name: str = "FatigueDrinkProbe") -> list[str]:
-    _, _, texts = _fatigue_drink_ocr(context, name)
-    return texts
-
-
-def _fatigue_is_no_remind_text(text: Any) -> bool:
-    compact = clean_text(text)
-    if any(clean_text(keyword) in compact for keyword in FATIGUE_NO_REMIND_TEXTS):
-        return True
-    return "不再" in compact and any(keyword in compact for keyword in ("提示", "提醒", "弹", "显示", "跳过"))
-
-
-def _fatigue_tap_no_remind_if_present(context: Context, name: str = "FatigueDrinkNoRemind") -> bool:
-    _, entries, texts = _fatigue_drink_ocr(context, name, roi=[0, 300, 1280, 390])
-    for entry in entries:
-        if not _fatigue_is_no_remind_text(entry.get("text")):
-            continue
-        x = int(float(entry.get("x") or entry.get("center_x") or 0))
-        y = int(float(entry.get("center_y") or 0))
-        if y <= 0:
-            continue
-        target = (max(24, x - 52), y)
-        _manual_two_city_click(context, target, 0.25)
-        _append_user_log(
-            _fatigue_drink_task_entry(),
-            f"喝酒弹窗：已勾选 {entry.get('text')}",
-            event="fatigue_drink_no_remind_checked",
-            data={"text": entry.get("text"), "target": target, "texts": texts[:20]},
-        )
-        return True
-    return False
-
-
-def _fatigue_click_drink_text(
-    context: Context,
-    name: str,
-    expected: list[str],
-    *,
-    roi: list[int] | None = None,
-    fallback: tuple[int, int] | None = None,
-    delay: float = 0.75,
-) -> tuple[bool, list[str]]:
-    return _manual_two_city_click_ocr_text(context, name, expected, roi=roi, fallback=fallback, delay=delay)
-
-
-def _fatigue_click_drink_select(context: Context, name: str, *, delay: float = 0.9) -> tuple[bool, list[str]]:
-    expected = ["本次免费", "银枝气泡水", "喝一杯吗"]
-    _hit, entries, texts = _manual_two_city_ocr_entries(
-        context,
-        name,
-        expected,
-        roi=[700, 330, 520, 170],
-    )
-    for preferred in ("本次免费", "银枝气泡水", "喝一杯吗"):
-        for entry in entries:
-            text = clean_text(entry.get("text"))
-            if preferred not in text:
-                continue
-            x = int(float(entry.get("center_x") or 0))
-            y = int(float(entry.get("center_y") or 0))
-            if preferred == "银枝气泡水":
-                x = max(1020, min(1165, x + 225))
-            _manual_two_city_click(context, (x, y), delay)
-            return True, texts
-    full_texts = _fatigue_drink_texts(context, f"{name}Full")
-    if _fatigue_drink_page_kind(full_texts) != "drink_select":
-        return False, texts + full_texts
-    _manual_two_city_click(context, (1068, 421), delay)
-    return True, texts + full_texts
+    return _manual_two_city_ocr_entries(context, name, FATIGUE_DRINK_OCR_EXPECTED, roi=roi, verified=True)
 
 
 def _fatigue_is_drink_cost_confirm(texts: list[str]) -> bool:
-    cleaned_texts = _fatigue_clean_texts(texts)
-    joined = "".join(cleaned_texts)
-    if not joined:
-        return False
+    joined = "".join(_fatigue_clean_texts(texts))
     if _fatigue_has_any_text(texts, FATIGUE_DRINK_COST_CONFIRM_TEXTS):
         return True
-    if "银枝" not in joined:
-        return False
-    has_cost_word = any(keyword in joined for keyword in ("使用", "消耗"))
-    has_modal_action = any(keyword in joined for keyword in ("取消", "确认", "确定"))
-    if has_cost_word and has_modal_action:
-        return True
-    return False
+    # The item name itself contains 银枝. A material count does not mean
+    # the drink is free; a numeric price may replace 本次免费 on the next cup.
+    return any(token in joined.replace("银枝气泡水", "") for token in (
+        "花费", "消耗", "支付", "购买", "扣除", "桦石", "铁盟币", "银枝",
+    ))
 
 
-def _fatigue_dismiss_drink_cost_confirm(context: Context, texts: list[str] | None = None) -> bool:
-    current_texts = texts if texts is not None else _fatigue_drink_texts(context, "FatigueDrinkCostConfirmProbe")
-    if not _fatigue_is_drink_cost_confirm(current_texts):
+def _fatigue_drink_button(
+    context: Context,
+    entries: list[dict[str, Any]],
+    labels: list[str],
+    roi: tuple[int, int, int, int],
+) -> bool:
+    left, top, right, bottom = roi
+    points = [
+        (int(e["center_x"]), int(e["center_y"])) for e in entries
+        if left <= e["center_x"] <= right and top <= e["center_y"] <= bottom
+        and clean_text(e["text"]).strip("√✓✔!！") in labels
+    ]
+    if len(points) != 1:
         return False
-    clicked, confirm_texts = _fatigue_click_drink_text(
-        context,
-        "FatigueDrinkCancelCostConfirm",
-        ["取消", "关闭"],
-        roi=[160, 410, 420, 260],
-        fallback=(320, 503),
-        delay=0.8,
-    )
-    _append_user_log(
-        _fatigue_drink_task_entry(),
-        "喝酒：检测到使用银枝提示，已停止免费喝酒循环并取消弹窗。",
-        event="fatigue_drink_cost_confirm_seen",
-        data={"clicked": clicked, "texts": current_texts[:30], "confirm_texts": confirm_texts[:20]},
-    )
+    _manual_two_city_click(context, points[0], 0.8)
     return True
 
 
-def _fatigue_handle_drink_repeat_confirm(context: Context, *, attempt: int) -> bool:
-    checked = _fatigue_tap_no_remind_if_present(context, f"FatigueDrinkRepeatNoRemind{attempt:03d}")
-    if not checked:
-        _manual_two_city_click(context, FATIGUE_DRINK_REPEAT_CONFIRM_CHECKBOX_TARGET, 0.2)
-    _manual_two_city_click(context, FATIGUE_DRINK_REPEAT_CONFIRM_BUTTON_TARGET, 0.9)
-    texts = _fatigue_drink_texts(context, f"FatigueDrinkRepeatConfirmAfterClick{attempt:03d}")
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_REPEAT_CONFIRM_TEXTS):
-        _manual_two_city_click(context, FATIGUE_DRINK_REPEAT_CONFIRM_BUTTON_TARGET, 0.9)
-        texts = _fatigue_drink_texts(context, f"FatigueDrinkRepeatConfirmAfterRetry{attempt:03d}")
-    handled = not _fatigue_has_any_text(texts, FATIGUE_DRINK_REPEAT_CONFIRM_TEXTS)
-    _append_user_log(
-        _fatigue_drink_task_entry(),
-        "喝酒：已处理再喝一杯确认弹窗。" if handled else "喝酒：再喝一杯确认弹窗仍未关闭。",
-        level="info" if handled else "warning",
-        event="fatigue_drink_repeat_confirm",
-        data={"attempt": attempt, "handled": handled, "checked_by_ocr": checked, "texts": texts[:30]},
-    )
-    return handled
-
-
-def _fatigue_checkbox_looks_checked(context: Context, target: tuple[int, int]) -> bool:
-    try:
-        import numpy as np
-    except Exception:
-        return False
+def _fatigue_click_drink_select(context: Context, name: str) -> bool:
+    # Use the same frame for modal vetoes and for the amount on the button.
     image = _manual_two_city_screencap(context)
-    if image is None:
+    full = _manual_two_city_ocr_detail_from_image(context, name + "Full", FATIGUE_DRINK_OCR_EXPECTED, image)
+    texts = _ocr_texts_from_detail(full)
+    if _fatigue_drink_page_kind(texts) != "drink_select":
         return False
-    try:
-        array = np.asarray(image)
-    except Exception:
-        return False
-    if array.ndim < 2 or getattr(array, "size", 0) <= 0:
-        return False
-    height, width = array.shape[:2]
-    if width <= 0 or height <= 0:
-        return False
-    x = int(round(float(target[0]) * width / 1280.0))
-    y = int(round(float(target[1]) * height / 720.0))
-    x1, x2 = max(0, x - 10), min(width, x + 11)
-    y1, y2 = max(0, y - 10), min(height, y + 11)
-    crop = array[y1:y2, x1:x2]
-    if crop.ndim < 3 or crop.shape[0] < 12 or crop.shape[1] < 12:
-        return False
-    inner = crop[5:-5, 5:-5, :3].astype("float32")
-    bright_ratio = float((inner.mean(axis=2) > 185.0).mean())
-    return bright_ratio >= 0.08
-
-
-def _fatigue_handle_drink_skip_confirm(context: Context, *, attempt: int) -> bool:
-    state = _fatigue_recovery_state()
-    checked_now = False
-    if not state.get("drink_skip_no_remind_attempted"):
-        already_checked = _fatigue_checkbox_looks_checked(context, FATIGUE_DRINK_SKIP_CONFIRM_CHECKBOX_TARGET)
-        if not already_checked:
-            _manual_two_city_click(context, FATIGUE_DRINK_SKIP_CONFIRM_CHECKBOX_TARGET, 0.2)
-            checked_now = True
-        state["drink_skip_no_remind_attempted"] = True
-    else:
-        already_checked = None
-    _manual_two_city_click(context, FATIGUE_DRINK_SKIP_CONFIRM_BUTTON_TARGET, 0.9)
-    texts = _fatigue_drink_texts(context, f"FatigueDrinkSkipConfirmAfterClick{attempt:03d}")
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_SKIP_CONFIRM_TEXTS):
-        _manual_two_city_click(context, FATIGUE_DRINK_SKIP_CONFIRM_BUTTON_TARGET, 0.9)
-        texts = _fatigue_drink_texts(context, f"FatigueDrinkSkipConfirmAfterRetry{attempt:03d}")
-    handled = not _fatigue_has_any_text(texts, FATIGUE_DRINK_SKIP_CONFIRM_TEXTS)
-    _append_user_log(
-        _fatigue_drink_task_entry(),
-        "喝酒：已处理跳过演出确认弹窗。" if handled else "喝酒：跳过演出确认弹窗仍未关闭。",
-        level="info" if handled else "warning",
-        event="fatigue_drink_skip_confirm",
-        data={
-            "attempt": attempt,
-            "handled": handled,
-            "checked_now": checked_now,
-            "already_checked": already_checked,
-            "texts": texts[:30],
-        },
+    detail = _manual_two_city_ocr_detail_from_image(
+        context, name, FATIGUE_DRINK_SELECT_TEXTS, image, roi=[700, 330, 520, 170],
     )
-    return handled
+    entries = _ocr_entries_from_detail(detail, verified=True)
+    if (_fatigue_is_drink_cost_confirm(_ocr_texts_from_detail(detail))
+            or not any(clean_text(e["text"]) == "银枝气泡水" for e in entries)):
+        return False
+    if any(960 <= e["center_x"] <= 1210 and 375 <= e["center_y"] <= 465
+           and re.search(r"\d", e["text"])
+           for frame in (full, detail) for e in _ocr_entries_from_detail(frame)):
+        return False
+    return _fatigue_drink_button(context, entries, ["本次免费"], (960, 375, 1210, 465))
+
+
+def _fatigue_cancel_drink(context: Context, entries: list[dict[str, Any]]) -> None:
+    # Never use a fixed-coordinate fallback on an unknown confirmation.
+    _fatigue_drink_button(context, entries, ["取消", "关闭"], (160, 420, 540, 640))
 
 
 def _fatigue_drink_page_kind(texts: list[str]) -> str:
     joined = "".join(_fatigue_clean_texts(texts))
-    has_strength_recovery_page = any(
-        keyword in joined
-        for keyword in ("请选择恢复疲劳值方式", "前往便当柜", "前往休息区", "FATIGUE")
-    )
-    has_drink_select = (
-        "本次免费" in joined
-        or ("喝一杯吗" in joined and "再喝一杯" not in joined)
-        or ("银枝气泡水" in joined and not has_strength_recovery_page)
-    )
+    # Both 桦石 and 银枝 are normal labels on the recovery picker. This
+    # branch only navigates to the bar and must not confirm any overlay.
+    if ("前往休息区" in joined and any(k in joined for k in ("请选择恢复疲劳值方式", "前往便当柜", "FATIGUE"))
+            and not any(k in joined for k in ("确认", "确定", "取消", "是否", "不再提醒"))):
+        return "strength_page"
     if _fatigue_is_drink_cost_confirm(texts):
         return "cost_confirm"
     if _fatigue_has_any_text(texts, FATIGUE_DRINK_UNAVAILABLE_TEXTS):
         return "unavailable"
     if _fatigue_has_any_text(texts, FATIGUE_DRINK_SKIP_CONFIRM_TEXTS):
         return "skip_confirm"
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_REPEAT_CONFIRM_TEXTS) or (
-        "再喝一杯" in joined and any(keyword in joined for keyword in ("取消", "当前生效", "失效时间", "剩余", "当天不再"))
-    ):
+    if "还要再喝" in joined or "再喝一杯" in joined or "再来一杯" in joined:
         return "repeat_confirm"
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_RESULT_TEXTS):
-        return "result_popup"
-    if has_strength_recovery_page:
-        return "strength_page"
-    if has_drink_select:
+    if any(token in joined for token in ("确认", "确定", "取消", "是否", "不再提醒")):
+        return "confirm_popup"
+    if any(word in joined for word in FATIGUE_DRINK_SELECT_TEXTS):
         return "drink_select"
     if "休息区" in joined or "所有城市合计每日提供" in joined:
         return "rest_area"
+    if ("疲劳值已消除" in joined or "疲劳已消除" in joined
+            or ("心意" in joined and "剩余" in joined and "分钟" in joined and "当前生效" not in joined)):
+        return "result_popup"
     if _fatigue_has_any_text(texts, FATIGUE_DRINK_SKIP_TEXTS):
         return "skip"
-    if _fatigue_has_any_text(texts, FATIGUE_DRINK_CONFIRM_TEXTS) or _fatigue_has_any_text(texts, FATIGUE_NO_REMIND_TEXTS):
-        return "confirm_popup"
     return "unknown"
 
 
 def _fatigue_finish_one_drink(context: Context, *, attempt: int, timeout: float = 16.0) -> str:
+    # Called only after selecting an explicitly free cup. A delayed response
+    # must not retransmit a confirmation or change the user's reminder setting.
     start = time.monotonic()
-    skip_fallback_clicked = False
-    confirm_clicked = False
-    saw_drink_flow = False
+    sent: set[str] = set()
     while time.monotonic() - start < timeout:
-        texts = _fatigue_drink_texts(context, f"FatigueDrinkFinishProbe{attempt:03d}")
-        if _fatigue_dismiss_drink_cost_confirm(context, texts):
-            return "cost_confirm"
-        if _fatigue_has_any_text(texts, FATIGUE_DRINK_UNAVAILABLE_TEXTS):
-            return "unavailable"
+        _, entries, texts = _fatigue_drink_ocr(context, f"FatigueDrinkFinishProbe{attempt:03d}")
         kind = _fatigue_drink_page_kind(texts)
-        if saw_drink_flow and time.monotonic() - start > 1.2 and kind in {"drink_select", "rest_area", "strength_page"}:
-            return "done"
-        if kind == "result_popup" and time.monotonic() - start > 0.8:
+        trusted = _verified_texts(entries)
+        if kind == "cost_confirm":
+            _fatigue_cancel_drink(context, entries)
+            return kind
+        if kind == "unavailable":
+            return kind
+        if kind in sent or kind != _fatigue_drink_page_kind(trusted):
+            time.sleep(0.45)
+            continue
+        if kind == "result_popup":
             _manual_two_city_click(context, (640, 500), 0.8)
             return "done"
-        if kind == "repeat_confirm":
-            if not _fatigue_handle_drink_repeat_confirm(context, attempt=attempt):
-                return "repeat_confirm_stuck"
-            saw_drink_flow = True
-            continue
-        if kind == "skip_confirm":
-            if not _fatigue_handle_drink_skip_confirm(context, attempt=attempt):
-                return "skip_confirm_stuck"
-            saw_drink_flow = True
-            continue
         if kind == "skip":
-            clicked, _ = _fatigue_click_drink_text(
-                context,
-                f"FatigueDrinkTapSkip{attempt:03d}",
-                FATIGUE_DRINK_SKIP_TEXTS,
-                roi=[1040, 0, 240, 120],
-                fallback=(1218, 42),
-                delay=0.8,
-            )
-            saw_drink_flow = saw_drink_flow or clicked
-            continue
-        if kind == "confirm_popup":
-            _fatigue_tap_no_remind_if_present(context, f"FatigueDrinkConfirmNoRemind{attempt:03d}")
-            clicked, _ = _fatigue_click_drink_text(
-                context,
-                f"FatigueDrinkConfirmPopup{attempt:03d}",
-                FATIGUE_DRINK_CONFIRM_TEXTS + FATIGUE_DRINK_SKIP_TEXTS,
-                roi=[540, 340, 720, 350],
-                fallback=(1000, 585),
-                delay=0.9,
-            )
-            confirm_clicked = confirm_clicked or clicked
-            saw_drink_flow = saw_drink_flow or clicked
-            continue
-        if saw_drink_flow and not skip_fallback_clicked and time.monotonic() - start > 2.0:
-            _manual_two_city_click(context, (1218, 42), 0.8)
-            skip_fallback_clicked = True
-            continue
-        if confirm_clicked and kind in {"unknown", "confirm_popup"}:
-            time.sleep(0.45)
+            if _fatigue_drink_button(context, entries, FATIGUE_DRINK_SKIP_TEXTS, (1040, 0, 1280, 120)):
+                sent.add(kind)
+                continue
+        if kind in {"confirm_popup", "repeat_confirm", "skip_confirm"}:
+            labels = ["确认", "确定"]
+            joined = "".join(_fatigue_clean_texts(trusted))
+            # The special repeat dialog warns about overwriting the previous
+            # buff. It appears only after the explicitly free drink selection.
+            if kind == "repeat_confirm":
+                valid = ("失效时间" in joined and "还要再喝一杯" in joined and "当前生效" in joined)
+                labels = FATIGUE_DRINK_REPEAT_TEXTS
+            elif kind == "skip_confirm":
+                valid = _fatigue_has_any_text(trusted, FATIGUE_DRINK_SKIP_CONFIRM_TEXTS)
+                labels += FATIGUE_DRINK_SKIP_TEXTS
+            else:
+                valid = any(clean_text(e["text"]).strip("!！") == "本次免费"
+                            and 300 <= e["center_x"] <= 920 and e["center_y"] < 410 for e in entries)
+            if kind != "skip_confirm" and sent.intersection({"confirm_popup", "repeat_confirm", "skip"}):
+                valid = False
+            if not valid or not _fatigue_drink_button(context, entries, labels, (720, 430, 1130, 640)):
+                _fatigue_cancel_drink(context, entries)
+                return "unverified_confirmation"
+            sent.add(kind)
             continue
         time.sleep(0.45)
     return "timeout"
@@ -11391,114 +12726,50 @@ def _run_fatigue_drink_until_cost(
     stop_reason = "max_attempts"
     probe_step = 0
     max_probe_steps = max(max_attempts * 6, max_attempts + 8)
-    result_popup_logged = False
     try:
         _append_user_log(
             task_entry,
-            "喝酒：开始循环选择银枝气泡水，遇到使用银枝提示即停止。",
+            "喝酒：只选择明确标有「本次免费」的银枝气泡水。",
             event="fatigue_drink_loop_started",
             data={"max_attempts": max_attempts, "max_probe_steps": max_probe_steps},
         )
         attempt = 1
         while attempt <= max_attempts and probe_step < max_probe_steps:
             probe_step += 1
-            texts = _fatigue_drink_texts(context, f"FatigueDrinkLoopProbe{attempt:03d}")
+            _, entries, texts = _fatigue_drink_ocr(context, f"FatigueDrinkLoopProbe{attempt:03d}")
             kind = _fatigue_drink_page_kind(texts)
-            if kind == "cost_confirm":
-                _fatigue_dismiss_drink_cost_confirm(context, texts)
-                stop_reason = "cost_confirm"
+            if kind in {"cost_confirm", "confirm_popup", "repeat_confirm", "skip_confirm"}:
+                _fatigue_cancel_drink(context, entries)
+                stop_reason = kind
                 break
             if kind == "unavailable":
-                state.setdefault("unavailable", {})["喝酒"] = "次数或城市条件不可用"
-                _append_user_log(
-                    task_entry,
-                    "喝酒：页面提示次数或城市条件不可用，停止喝酒循环。",
-                    level="warning",
-                    event="fatigue_drink_unavailable",
-                    data={"texts": texts[:30]},
-                )
                 stop_reason = "unavailable"
                 break
             if kind == "result_popup":
-                if not result_popup_logged:
-                    _append_user_log(
-                        task_entry,
-                        "喝酒：检测到恢复结果浮层，等待关闭后继续喝下一杯。",
-                        event="fatigue_drink_result_popup_seen",
-                        data={"attempt": attempt, "drank_count": drank_count, "texts": texts[:30]},
-                    )
-                    result_popup_logged = True
-                _manual_two_city_click(context, (640, 500), 0.8)
+                # The previous receipt was already dismissed. Wait for it to
+                # disappear rather than sending another click into a new page.
+                time.sleep(0.45)
                 continue
-            if kind == "strength_page":
-                clicked, _ = _fatigue_click_drink_text(
-                    context,
-                    f"FatigueDrinkTapEntry{attempt:03d}",
-                    FATIGUE_DRINK_ACTION_TEXTS,
-                    roi=[1010, 150, 240, 495],
-                    fallback=FATIGUE_DRINK_ENTRY_TARGET,
-                    delay=1.0,
-                )
+            if kind in {"strength_page", "rest_area"}:
+                if kind == "strength_page":
+                    clicked = _fatigue_drink_button(context, entries, ["前往休息区"], (1010, 150, 1250, 645))
+                else:
+                    clicked, _ = _manual_two_city_click_ocr_text(
+                        context, f"FatigueDrinkTapRestArea{attempt:03d}", ["喝一杯"],
+                        roi=[720, 260, 490, 115], verified=True, delay=1.0,
+                    )
                 if not clicked:
                     stop_reason = "entry_click_failed"
                     break
                 continue
-            if kind == "rest_area":
-                clicked, _ = _fatigue_click_drink_text(
-                    context,
-                    f"FatigueDrinkTapRestArea{attempt:03d}",
-                    ["喝一杯"],
-                    roi=[720, 260, 490, 115],
-                    fallback=(1162, 325),
-                    delay=1.0,
-                )
-                if not clicked:
-                    stop_reason = "rest_area_click_failed"
-                    break
-                continue
-            if kind == "confirm_popup":
-                _fatigue_tap_no_remind_if_present(context, f"FatigueDrinkOuterConfirmNoRemind{attempt:03d}")
-                _fatigue_click_drink_text(
-                    context,
-                    f"FatigueDrinkOuterConfirm{attempt:03d}",
-                    FATIGUE_DRINK_CONFIRM_TEXTS + FATIGUE_DRINK_SKIP_TEXTS,
-                    roi=[540, 340, 720, 350],
-                    fallback=(1000, 585),
-                    delay=0.9,
-                )
-                result = _fatigue_finish_one_drink(context, attempt=attempt)
-            elif kind == "repeat_confirm":
-                if not _fatigue_handle_drink_repeat_confirm(context, attempt=attempt):
-                    result = "repeat_confirm_stuck"
-                else:
-                    result = _fatigue_finish_one_drink(context, attempt=attempt)
-            elif kind == "skip_confirm":
-                result = _fatigue_finish_one_drink(context, attempt=attempt)
-            else:
-                if kind != "drink_select":
-                    clicked, _ = _fatigue_click_drink_text(
-                        context,
-                        f"FatigueDrinkEnsureEntry{attempt:03d}",
-                        FATIGUE_DRINK_ACTION_TEXTS,
-                        roi=[1010, 150, 240, 495],
-                        fallback=None,
-                        delay=1.0,
-                    )
-                    if not clicked:
-                        stop_reason = "ensure_entry_failed"
-                        break
-                    continue
-                clicked, _ = _fatigue_click_drink_select(
-                    context,
-                    f"FatigueDrinkTapSilverSoda{attempt:03d}",
-                )
-                if not clicked:
-                    stop_reason = "drink_select_click_failed"
-                    break
-                result = _fatigue_finish_one_drink(context, attempt=attempt)
+            if kind != "drink_select" or not _fatigue_click_drink_select(
+                context, f"FatigueDrinkTapSilverSoda{attempt:03d}",
+            ):
+                stop_reason = "free_drink_unverified"
+                break
+            result = _fatigue_finish_one_drink(context, attempt=attempt)
             if result == "done":
                 drank_count += 1
-                result_popup_logged = False
                 _fatigue_record_drink_used(state, 1)
                 _append_user_log(
                     task_entry,
@@ -11541,6 +12812,12 @@ def _run_fatigue_drink_until_cost(
             event="fatigue_drink_loop_finished",
             data={"drank_count": drank_count, "max_attempts": max_attempts, "stop_reason": stop_reason, "used": dict(state.get("used") or {})},
         )
+        if stop_reason != "target_reached":
+            state.setdefault("unavailable", {})["喝酒"] = stop_reason
+            _append_user_log(
+                task_entry, "喝酒：暂无可核实的免费饮品或未取得饮用结果，本轮停止喝酒，返回交易页。",
+                event="fatigue_drink_stopped", data={"reason": stop_reason},
+            )
         state["stop_reason"] = stop_reason
         return drank_count
     finally:
@@ -11554,7 +12831,16 @@ class ManualTwoCityBusinessCurrentCityReadyAction(CustomAction):
         source = str(params.get("source") or "unknown").strip()
         texts = _ocr_texts(argv)
         legs = _manual_two_city_legs()
-        current_city = _manual_two_city_detect_current_city(texts, legs)
+        if source == "city_page":
+            current_city = _verified_city_title(argv.reco_detail)
+            if not current_city:
+                _append_user_log(
+                    MANUAL_TWO_CITY_TASK_ENTRY, "无法确认唯一城市标题，暂停本次进入交易所。",
+                    level="warning", event="manual_two_city_current_city_unverified",
+                )
+                return False
+        else:
+            current_city = _manual_two_city_detect_current_city(texts, legs)
         state = _manual_two_city_state()
         state.pop("buy_selection_verified_cargo_load", None)
         leg = _manual_two_city_active_leg()
@@ -11638,7 +12924,7 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                 MANUAL_TWO_CITY_TASK_ENTRY,
                 (
                     "进货书：货仓已有大量本地货，使用进货书后的可买载量预计低于计划 50%，"
-                    "本段跳过进货书并改用右上角全部买入补货。"
+                    "本段跳过进货书，按剩余仓位补货。"
                 ),
                 level="warning",
                 event="manual_two_city_buy_books_skipped_existing_cargo_limit",
@@ -11693,15 +12979,15 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                     "manual_two_city_business_use_buy_books_failed",
                     {"ok": False, "reason": "retry_overlay_close_failed", "usage": previous_usage},
                 )
-                return False
-            if previous_usage.get("error"):
+                return _manual_two_city_stop_unconfirmed_book(state)
+            if previous_usage.get("error") or previous_usage.get("pending_confirmation"):
                 _append_user_log(
                     MANUAL_TWO_CITY_TASK_ENTRY,
                     "进货书：上次用书数量未能完整确认，停止本路段重试，避免重复消耗或误记库存。",
                     level="error", event="manual_two_city_buy_books_retry_unconfirmed",
                     data={"marker": marker, "usage": previous_usage},
                 )
-                return False
+                return _manual_two_city_stop_unconfirmed_book(state)
             if _manual_two_city_buy_book_shortfall(state, leg):
                 state["buy_selection_skip_restock_quick_buy"] = True
             _append_user_log(
@@ -11734,7 +13020,10 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
         usage_by_leg[marker] = usage
         state["buy_books_current_usage"] = usage
         try:
-            for batch_index, batch in enumerate(batches, start=1):
+            pending_batches = list(enumerate(batches, start=1))
+            while pending_batches:
+                batch_index, batch = pending_batches.pop(0)
+                retry = usage.get("pending_confirmation")
                 buy_page_hit, _, buy_page_texts = _manual_two_city_ocr_entries(
                     context,
                     f"ManualTwoCityBuyPageBeforeBook{batch_index:03d}",
@@ -11758,13 +13047,19 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                     context,
                     f"ManualTwoCityBookMenu{batch_index:03d}",
                     BUY_BOOK_MENU_TEXTS,
-                    roi=BUY_BOOK_MENU_PANEL_ROI,
+                    roi=BUY_BOOK_MENU_PANEL_ROI, include_score=True,
                 )
                 if not menu_hit:
                     raise RuntimeError(f"cannot find buy book menu item: {menu_texts[:12]}")
 
                 inventory = _manual_two_city_book_inventory_from_entries(menu_entries)
                 usage["inventory_samples"].append(inventory)
+                if retry:
+                    trusted_menu = [e for e in menu_entries
+                                    if e.get("score") is not None and trusted_entry(e, min_score=.7)]
+                    if (inventory != retry["owned_before"]
+                            or _manual_two_city_book_inventory_from_entries(trusted_menu) != inventory):
+                        raise RuntimeError(f"cannot verify unchanged book inventory after cancellation: {inventory}")
                 if inventory == 0:
                     usage["inventory_shortfall"] = True
                     closed, close_texts = _manual_two_city_close_buy_book_menu(
@@ -11786,7 +13081,7 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                     break
 
                 book_entry = next(
-                    (entry for entry in menu_entries if _manual_two_city_entry_matches(entry, BUY_BOOK_MENU_TEXTS)),
+                    (entry for entry in menu_entries if _manual_two_city_book_menu_row(entry)),
                     None,
                 )
                 if not isinstance(book_entry, dict):
@@ -11794,21 +13089,28 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                 y = int(float(book_entry.get("center_y") or 0))
                 _manual_two_city_click(context, (BUY_BOOK_MENU_USE_BUTTON_X, y), 1.0)
 
-                popup_hit, _, popup_texts = _manual_two_city_ocr_entries(
+                popup_hit, popup_entries, popup_texts = _manual_two_city_ocr_entries(
                     context,
                     f"ManualTwoCityBookPopup{batch_index:03d}",
                     BUY_BOOK_POPUP_TEXTS,
-                    roi=BUY_BOOK_POPUP_ROI,
+                    roi=BUY_BOOK_POPUP_ROI, include_score=True,
                 )
                 if not popup_hit:
                     raise RuntimeError(f"buy book popup did not open: {popup_texts[:12]}")
 
                 # The menu can miss the small inventory digit. The confirmation
                 # dialog is authoritative: a 1/1 selector cannot consume 3 books.
-                counts = _manual_two_city_book_popup_counts_from_texts(popup_texts)
+                # Legacy readers may provide only texts. Live menu records always
+                # carry a score key, even when the score itself is unreadable.
+                scored = "score" in book_entry
+                counts = _manual_two_city_book_popup_counts_from_texts(
+                    popup_texts, popup_entries if scored or popup_entries else None,
+                )
                 usage["popup_samples"].append(dict(counts))
                 if counts["selected"] is None or counts["limit"] is None:
                     raise RuntimeError(f"cannot read buy book popup quantity: {popup_texts[:12]}")
+                if retry and (counts["owned"] != retry["owned_before"] or counts["limit"] != retry["limit"]):
+                    raise RuntimeError("book inventory or limit changed on reopening picker")
                 available = [value for value in (inventory, counts["owned"], counts["limit"]) if value is not None]
                 actual_batch = min(batch, *available)
                 remaining_requested = int(usage["requested"]) - int(usage["used"])
@@ -11821,16 +13123,35 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                 for _ in range(actual_batch - counts["selected"]):
                     _manual_two_city_click(context, BUY_BOOK_INCREMENT_TARGET, 0.35)
 
-                _, _, quantity_texts = _manual_two_city_ocr_entries(
+                _, quantity_entries, quantity_texts = _manual_two_city_ocr_entries(
                     context,
                     f"ManualTwoCityBookQuantityBeforeConfirm{batch_index:03d}",
                     BUY_BOOK_POPUP_TEXTS,
-                    roi=BUY_BOOK_POPUP_ROI,
+                    roi=BUY_BOOK_POPUP_ROI, include_score=True,
                 )
-                confirmed_counts = _manual_two_city_book_popup_counts_from_texts(quantity_texts)
+                confirmed_counts = _manual_two_city_book_popup_counts_from_texts(
+                    quantity_texts, quantity_entries if scored or quantity_entries else None,
+                )
                 usage["popup_samples"].append(dict(confirmed_counts))
-                if confirmed_counts["selected"] != actual_batch:
+                if confirmed_counts["selected"] != actual_batch or confirmed_counts["limit"] != counts["limit"]:
                     raise RuntimeError(f"buy book quantity not confirmed: expected={actual_batch}, counts={confirmed_counts}")
+                before = confirmed_counts["owned"] if confirmed_counts["owned"] is not None else inventory
+                if before is None or any(v is not None and before != v for v in (inventory, counts["owned"])):
+                    raise RuntimeError(f"cannot establish buy book inventory before confirmation: {inventory}, {confirmed_counts}")
+                if retry:
+                    if (actual_batch != retry["quantity"] or before != retry["owned_before"]
+                            or not _manual_two_city_same_book_picker(
+                                quantity_entries, quantity_texts, before, actual_batch, retry["limit"],
+                            )):
+                        raise RuntimeError("cannot independently verify unchanged book picker before retry")
+                    _append_user_log(
+                        MANUAL_TWO_CITY_TASK_ENTRY,
+                        f"进货书：原确认框仍在，重新打开后库存仍为 {before}，按原数量 {actual_batch} 本补点一次。",
+                        level="warning", event="manual_two_city_book_confirmation_retry",
+                    )
+                usage["pending_confirmation"] = {
+                    "quantity": actual_batch, "owned_before": before, "limit": counts["limit"], "retried": bool(retry),
+                }
                 confirmed, confirm_texts = _manual_two_city_click_ocr_text(
                     context,
                     f"ManualTwoCityConfirmBook{batch_index:03d}",
@@ -11838,27 +13159,45 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                     roi=BUY_BOOK_CONFIRM_ROI,
                     fallback=BUY_BOOK_CONFIRM_TARGET,
                     delay=1.6,
+                    verified=bool(retry),
                 )
                 if not confirmed:
                     raise RuntimeError(f"cannot confirm buy book use: {confirm_texts[:12]}")
 
-                usage["used"] = int(usage.get("used") or 0) + actual_batch
-                usage["used_batches"].append(actual_batch)
-
-                after_hit, _, after_texts = _manual_two_city_ocr_entries(
+                after_hit, after_entries, after_texts = _manual_two_city_ocr_entries(
                     context,
                     f"ManualTwoCityBuyPageAfterBook{batch_index:03d}",
-                    BUY_PAGE_READY_TEXTS,
+                    BUY_PAGE_READY_TEXTS, include_score=True,
                 )
-                overlay_hit, _, overlay_texts = _manual_two_city_ocr_entries(
+                _, overlay_entries, overlay_texts = _manual_two_city_ocr_entries(
                     context,
                     f"ManualTwoCityBookOverlayAfterBook{batch_index:03d}",
-                    list(dict.fromkeys(BUY_BOOK_MENU_TEXTS + BUY_BOOK_POPUP_TEXTS)),
+                    r".+",
+                    verified=True, include_score=True,
                 )
-                if overlay_hit or _manual_two_city_texts_contain(overlay_texts, BUY_BOOK_MENU_TEXTS + BUY_BOOK_POPUP_TEXTS):
+                # Wait through a delayed close. Two matching frames alone do
+                # not prove that the server has not consumed the books.
+                if not retry and not after_hit and all(
+                    _manual_two_city_same_book_picker(rows, raw, before, actual_batch, counts["limit"])
+                    for rows, raw in ((after_entries, after_texts), (overlay_entries, overlay_texts))
+                ):
+                    closed, _ = _manual_two_city_close_buy_book_menu(context, f"ManualTwoCityBookRetryReset{batch_index:03d}")
+                    if not closed:
+                        raise RuntimeError("cannot close unchanged book picker")
+                    pending_batches.insert(0, (batch_index, batch))
+                    continue
+                if _manual_two_city_book_overlay(overlay_entries):
                     raise RuntimeError(f"item overlay still open after using book: {overlay_texts[:12]}")
                 if not after_hit:
-                    raise RuntimeError(f"buy page not ready after using book: {after_texts[:12]}")
+                    after_hit, _, after_texts = _manual_two_city_ocr_entries(
+                        context, f"ManualTwoCityBookDelayedClose{batch_index:03d}", BUY_PAGE_READY_TEXTS,
+                    )
+                    if not after_hit:
+                        raise RuntimeError(f"buy page not ready after using book: {after_texts[:12]}")
+                _manual_two_city_verify_book_inventory(context, f"ManualTwoCityVerifyBook{batch_index:03d}", before - actual_batch)
+                usage["used"] += actual_batch
+                usage["used_batches"].append(actual_batch)
+                usage.pop("pending_confirmation")
 
                 _append_user_log(
                     MANUAL_TWO_CITY_TASK_ENTRY,
@@ -11881,10 +13220,13 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
             usage["error"] = error
-            closed, close_texts = _manual_two_city_close_buy_book_menu(
-                context,
-                "ManualTwoCityBuyBooksFailureCloseOverlay",
-            )
+            try:
+                closed, close_texts = _manual_two_city_close_buy_book_menu(
+                    context,
+                    "ManualTwoCityBuyBooksFailureCloseOverlay",
+                )
+            except (RuntimeError, OSError) as close_error:
+                closed, close_texts = False, [str(close_error)]
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
                 (
@@ -11903,7 +13245,7 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
                 },
             )
             _json_payload("manual_two_city_business_use_buy_books_failed", {"ok": False, "error": error})
-            return False
+            return _manual_two_city_stop_unconfirmed_book(state)
 
         used_total = int(usage.get("used") or 0)
         requested_total = int(usage.get("requested") or 0)
@@ -11914,7 +13256,7 @@ class ManualTwoCityBusinessUseBuyBooksAction(CustomAction):
             MANUAL_TWO_CITY_TASK_ENTRY,
             (
                 f"进货书：实际使用 {used_total}/{requested_total} 本。"
-                + (" 进货书不足，本段改用右上角全部买入，按实际库存补货。" if book_shortfall else "继续选择计划商品。")
+                + (" 进货书不足，本段按实际库存补货。" if book_shortfall else "继续选择计划商品。")
             ),
             level="warning" if used_total < requested_total else "info",
             event="manual_two_city_buy_books_done",
@@ -11933,6 +13275,7 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
         state = _manual_two_city_state()
         leg = _manual_two_city_active_leg()
         target_percent = _manual_two_city_buy_bargain_percent(leg)
+        state["buy_page_final_bargain"] = 0
         use_haggle_book = _manual_two_city_bool(state.get("use_haggle_book"), False)
         if target_percent <= 0:
             _append_user_log(
@@ -11944,24 +13287,29 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
             _json_payload("manual_two_city_business_apply_buy_haggle", {"ok": True, "target_percent": 0})
             return True
 
+        book_budget = _manual_two_city_haggle_book_budget(state, "buy")
         try:
             click_count = 0
-            book_budget = _manual_two_city_haggle_book_budget(state, "buy")
             haggle_books_used = book_budget["used"]
             current_percent: float | None = None
             final_percent: float | None = None
             stop_reason = ""
             start_time = time.perf_counter()
             while time.perf_counter() - start_time < HAGGLE_ACTION_TIMEOUT_SECONDS:
-                popup = _manual_two_city_confirm_buy_haggle_book_popup(
+                # Only the immediate response to this iteration's request can
+                # use its reservation. Never reconfirm after page recovery.
+                can_request = (use_haggle_book and not book_budget.get("requested")
+                               and haggle_books_used < HAGGLE_BOOK_MAX_USES_PER_TRADE)
+                popup, current_percent = _manual_two_city_read_haggle_state(
                     context,
                     leg=leg,
                     target_percent=target_percent,
                     current_percent=current_percent,
                     click_count=click_count,
                     probe_name=f"ManualTwoCityBuyHaggleBookBeforeRead{click_count + 1:03d}",
-                    allow_confirm=use_haggle_book and haggle_books_used < HAGGLE_BOOK_MAX_USES_PER_TRADE,
+                    allow_confirm=can_request,
                     book_budget=book_budget,
+                    deadline=start_time + HAGGLE_ACTION_TIMEOUT_SECONDS,
                 )
                 if popup.get("status") == "confirmed":
                     haggle_books_used = max(haggle_books_used + 1, book_budget["used"])
@@ -11981,7 +13329,6 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
                         raise RuntimeError(f"cannot close haggle book popup: {close_texts[:12]}")
                     break
 
-                current_percent = _manual_two_city_read_buy_haggle_percent(context)
                 _append_user_log(
                     MANUAL_TWO_CITY_TASK_ENTRY,
                     f"砍价：当前 {_manual_two_city_format_percent(current_percent)}%，目标 {target_percent}%。",
@@ -11991,16 +13338,12 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
                 if current_percent is not None and current_percent >= target_percent:
                     break
 
-                clicked, button_texts = _manual_two_city_click_ocr_text(
-                    context,
-                    f"ManualTwoCityBuyHaggleButton{click_count + 1:03d}",
-                    BUY_HAGGLE_BUTTON_TEXTS,
-                    roi=BUY_HAGGLE_BUTTON_ROI,
-                    fallback=BUY_HAGGLE_BUTTON_TARGET,
-                    delay=1.65,
+                stop_reason = _manual_two_city_click_haggle_button(
+                    context, f"ManualTwoCityBuyHaggleButton{click_count + 1:03d}",
+                    current_percent, use_haggle_book, book_budget,
                 )
-                if not clicked:
-                    raise RuntimeError(f"cannot find haggle button: {button_texts[:12]}")
+                if stop_reason:
+                    break
                 click_count += 1
 
                 popup = _manual_two_city_confirm_buy_haggle_book_popup(
@@ -12010,7 +13353,7 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
                     current_percent=current_percent,
                     click_count=click_count,
                     probe_name=f"ManualTwoCityBuyHaggleBookAfterClick{click_count:03d}",
-                    allow_confirm=use_haggle_book and haggle_books_used < HAGGLE_BOOK_MAX_USES_PER_TRADE,
+                    allow_confirm=can_request,
                     book_budget=book_budget,
                 )
                 if popup.get("status") == "confirmed":
@@ -12069,14 +13412,19 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
                 event="manual_two_city_buy_haggle_failed",
                 data={"leg": leg, "target_percent": target_percent, "traceback": traceback.format_exc(limit=6)},
             )
-            _json_payload("manual_two_city_business_apply_buy_haggle_failed", {"ok": False, "error": error})
+            _json_payload("manual_two_city_business_apply_buy_haggle_failed", {
+                "ok": False, "error": error, "haggle_books_used": book_budget["used"],
+                "haggle_books_reserved": int(bool(book_budget.get("requested"))),
+            })
             return False
 
+        state["buy_page_final_bargain"] = final_percent or 0
         target_reached = final_percent is not None and final_percent >= target_percent
         if not target_reached:
             reason_label = {
                 "book_disabled": "未开启再交涉请求书",
-                "book_limit_reached": "本次请求书额度已用完",
+                "book_limit_reached": ("已预留请求书额度，等待结算" if book_budget.get("requested")
+                                       else "本次请求书额度已用完"),
                 "unavailable": "议价书不足",
                 "confirm_failed": "议价书确认未生效",
                 "attempts_unavailable": "议价次数不足",
@@ -12095,6 +13443,7 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
                     "final_percent": final_percent,
                     "click_count": click_count,
                     "haggle_books_used": haggle_books_used,
+                    "haggle_books_reserved": int(bool(book_budget.get("requested"))),
                     "use_haggle_book": use_haggle_book,
                     "stop_reason": stop_reason,
                     "leg": leg,
@@ -12109,6 +13458,7 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
                     "final_percent": final_percent,
                     "click_count": click_count,
                     "haggle_books_used": haggle_books_used,
+                    "haggle_books_reserved": int(bool(book_budget.get("requested"))),
                     "use_haggle_book": use_haggle_book,
                     "stop_reason": stop_reason,
                     "leg": leg,
@@ -12125,6 +13475,7 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
                 "final_percent": final_percent,
                 "click_count": click_count,
                 "haggle_books_used": haggle_books_used,
+                "haggle_books_reserved": int(bool(book_budget.get("requested"))),
                 "use_haggle_book": use_haggle_book,
                 "leg": leg,
             },
@@ -12138,6 +13489,7 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
                 "final_percent": final_percent,
                 "click_count": click_count,
                 "haggle_books_used": haggle_books_used,
+                "haggle_books_reserved": int(bool(book_budget.get("requested"))),
                 "use_haggle_book": use_haggle_book,
                 "leg": leg,
             },
@@ -12145,13 +13497,237 @@ class ManualTwoCityBusinessApplyBuyHaggleAction(CustomAction):
         return True
 
 
+def _manual_two_city_market_current(market: dict[str, Any]) -> bool:
+    stamp = int(market.get("refresh_time") or 0)
+    return bool(
+        market.get("source") in {"live", "cache"} and stamp > 0
+        and stamp <= time.time() < stamp + int(market.get("interval") or 0)
+    )
+
+
+def _manual_two_city_destination_profile(state: dict[str, Any]) -> dict[str, Any]:
+    result = state.get("result") or {}
+    if result.get("account_config") and not result.get("used_default_account_config"):
+        _, account = _manual_two_city_load_account_config_for_result(result)
+        if account:
+            return _profile_result_from_account_config(account)
+    return result
+
+
+def _manual_two_city_destination_status(state: dict[str, Any], profile: dict[str, Any], destination: str) -> str:
+    probe = (profile.get("city_unlock_probe") or {}).get(destination) or {}
+    status = probe.get("status")
+    if status == "unavailable" or destination in (profile.get("unavailable_cities") or []):
+        return "unavailable"
+    unknown = status == "unknown" or destination in (profile.get("unknown_cities") or [])
+    if not unknown and (status == "available" or destination in (profile.get("available_cities") or [])):
+        return "available"
+    if state.get("account_profile_warmup_started_at") and (unknown or destination in CITY_UNLOCK_TARGETS):
+        return "unconfirmed"
+    return "unknown" if unknown else "not_scanned"
+
+
+def _manual_two_city_check_destination(state: dict[str, Any]) -> bool:
+    if state.get("initial_transfer_pending"):
+        destination = normalize_city_name(str(state.get("initial_transfer_destination_city") or "").strip())
+        if not destination or destination not in _manual_two_city_endpoint_cities():
+            return _manual_two_city_stop_checkout(state, "异地开局的中转站不属于当前路线，停止买入。")
+    else:
+        destination = _manual_two_city_active_leg().get("sell_city")
+    if not destination:
+        return _manual_two_city_stop_checkout(state, "本段没有明确目的地，停止买入。")
+    status = _manual_two_city_destination_status(state, _manual_two_city_destination_profile(state), destination)
+    if status == "unavailable":
+        return _manual_two_city_stop_checkout(state, f"目的地 {destination} 尚未开放，停止买入。")
+    if status == "unconfirmed":
+        return _manual_two_city_stop_checkout(state, f"本轮地图扫描未确认 {destination} 已开放，停止买入。")
+    if status == "unknown":
+        _append_user_log(
+            MANUAL_TWO_CITY_TASK_ENTRY, f"旧记录中 {destination} 开放状态未知，本次未扫描，发车前仍需确认目的地。",
+            level="warning", event="manual_two_city_destination_status_unknown",
+        )
+    return True
+
+
+def _manual_two_city_refresh_market_before_buy(state: dict[str, Any], city: str) -> bool:
+    if state.get("market_replan_failed"):
+        return False
+    if city and city not in _manual_two_city_endpoint_cities():
+        # A transfer starts outside both quoted legs. Check its reachable
+        # endpoints before the buy page can select all goods.
+        if state.get("initial_transfer_pending"):
+            return _manual_two_city_check_destination(state)
+        if not _manual_two_city_opening_transfer_allowed(state):
+            return _manual_two_city_stop_checkout(state, f"当前城市 {city} 不在已选路线中，停止买入。")
+        if not _manual_two_city_choose_initial_transfer_destination(city):
+            return _manual_two_city_stop_checkout(state, f"异地开局，{city} 没有可确认开放的路线端点，停止买入。")
+        return True
+    if not _manual_two_city_market_current((state.get("result") or {}).get("market") or {}):
+        if time.time() >= state.get("market_retry_after", 0):
+            if not _manual_two_city_recalculate_at_station(city, reason="买入前行情刷新", refresh_only=True):
+                return False
+    return _manual_two_city_check_destination(state)
+
+
+@AgentServer.custom_recognition("manual_two_city_business_market_replan_failed")
+class ManualTwoCityBusinessMarketReplanFailedRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        failed = bool(_manual_two_city_state().get("market_replan_failed"))
+        return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1) if failed else None, detail={"ok": failed})
+
+
+def _manual_two_city_trade_side(state: dict[str, Any]) -> str:
+    phase = str(state.get("trade_phase") or "buy").strip().lower()
+    # Cleanup can switch directly from the buy tab before a recovery has
+    # changed trade_phase. It must not advance the normal sell leg.
+    if state.get("pre_buy_cleanup") and phase in {"buy", "sell"}:
+        return "sell"
+    return phase
+
+
+def _manual_two_city_cleanup_switch(context: Context, *, selling: bool) -> tuple[bool, list[str]]:
+    """A controller acknowledgement is not a tab transition."""
+    label = "我要卖" if selling else "我要买"
+    roi = TRADE_SWITCH_TO_SELL_ROI if selling else TRADE_SWITCH_TO_BUY_ROI
+    desired, previous = (SELL_PAGE_READY_TEXTS, BUY_PAGE_READY_TEXTS) if selling else (
+        BUY_PAGE_READY_TEXTS, SELL_PAGE_READY_TEXTS,
+    )
+    for attempt in range(2):
+        clicked, texts = _manual_two_city_click_ocr_text(
+            context, f"ManualTwoCityCleanupTab{attempt}", [label], roi=roi, verified=True, delay=0.6,
+        )
+        if not clicked:
+            return False, texts
+        # Retry the non-transactional tab only if the old page is still
+        # positively identified. Never repeat it on a modal or unknown page.
+        for probe in range(3):
+            if probe:
+                time.sleep(0.3)
+            hit, entries, texts = _manual_two_city_ocr_entries(
+                context, f"ManualTwoCityCleanupPage{attempt}_{probe}", r".+", verified=True,
+            )
+            if _manual_two_city_texts_contain(texts, ["是否", "结算报告", "确认", "重新交易", "重置"]):
+                return False, texts
+            verified = _verified_texts(entries)
+            if hit and _manual_two_city_texts_contain(verified, desired) and not _manual_two_city_texts_contain(texts, previous):
+                return True, texts
+        if not hit or not _manual_two_city_texts_contain(verified, previous) or _manual_two_city_texts_contain(texts, desired):
+            break
+    return False, texts
+
+
+def _manual_two_city_stop_sold_out(state: dict[str, Any], city: str) -> bool:
+    return _manual_two_city_stop_checkout(
+        state, f"{city or '当前城市'} 进店时已有商品售罄，初始库存为 0，停止本次跑商。",
+    )
+
+
+def _manual_two_city_check_stock_before_cleanup(
+    context: Context, state: dict[str, Any], city: str,
+) -> bool:
+    # Heavy cargo can switch straight to a sale or departure, without ever
+    # going through the normal product scan. Check the remaining cards first.
+    targets = _known_buy_goods_for_city(city)
+    marker = (city, _manual_two_city_leg_run_marker(state))
+    if not targets or state.get("product_scan_stock_checked_leg") == marker:
+        return True
+    for attempt in range(2):
+        seen: set[str] = set()
+        pages: list[dict[str, Any]] = []
+        if attempt:
+            _manual_two_city_product_scan_reset_top_if_needed(context, city)
+        for page in range(PRODUCT_SCAN_MAX_PAGES):
+            _, entries, _ = _manual_two_city_ocr_entries(
+                context, f"ManualTwoCityLoadedStock{attempt}_{page}", ".+",
+                roi=PRODUCT_SCAN_LIST_ROI, include_score=True,
+            )
+            if initial_stock_depleted(entries):
+                return _manual_two_city_stop_sold_out(state, city)
+            visible = visible_product_unlock_status(entries, targets)
+            current = _manual_two_city_visible_stock_cards(visible)
+            pages.append({"page_index": page + 1, "records": [
+                {"good": good, "center_y": row["center_y"]} for good, row in visible.items()
+            ]})
+            advanced = current - seen
+            seen.update(current)
+            if seen.issuperset(targets) or _manual_two_city_full_shelf_seen(pages, seen):
+                state["product_scan_stock_checked_leg"] = marker
+                _manual_two_city_product_scan_reset_top_if_needed(context, city)
+                return True
+            if not current or (not advanced and page and _manual_two_city_shelf_stationary(
+                    pages[-2]["records"], pages[-1]["records"])):
+                break
+            if page + 1 < PRODUCT_SCAN_MAX_PAGES:
+                _manual_two_city_swipe(context, PRODUCT_SCAN_PAGE_SCROLL_BEGIN, PRODUCT_SCAN_PAGE_SCROLL_END,
+                                       duration=600, delay=0.65)
+    return _manual_two_city_stop_checkout(state, f"{city} 清仓前未能看全初始库存，停止本次跑商。")
+
+
+def _manual_two_city_visible_stock_cards(visible: dict[str, dict[str, Any]]) -> set[str]:
+    return {
+        good for good, item in visible.items()
+        if item.get("locked") or 125 <= float(item.get("center_y") or 0) <= 600
+    }
+
+
+def _manual_two_city_shelf_stationary(previous: list[dict[str, Any]], current: list[dict[str, Any]]) -> bool:
+    previous_y = {row["good"]: float(row["center_y"]) for row in previous}
+    return len(previous) == len(current) and all(
+        row["good"] in previous_y and abs(float(row["center_y"]) - previous_y[row["good"]]) <= 5
+        for row in current
+    )
+
+
+def _manual_two_city_full_shelf_seen(pages: list[dict[str, Any]], seen: set[str]) -> bool:
+    """Prove a complete physical list even if this account lacks catalogue rows.
+
+    At 720p the first name is at y=167, cards are 119px apart and the last
+    settles at y=591. Require overlapping, gap-free rows through a repeated
+    bottom page. A clipped title alone never certifies its stock overlay.
+    """
+    if len(pages) < 3:
+        return False
+    start = max((i for i, p in enumerate(pages) if p.get("page_index") == 1), default=-1)
+    if start < 0 or len(pages) - start < 3:
+        return False
+    names: list[str] = []
+    for index, page in enumerate(pages[start:], 1):
+        rows = sorted((float(r.get("center_y") or 0), str(r["good"])) for r in page.get("records") or [])
+        if len(rows) < 3 or page.get("page_index") != index:
+            return False
+        if any(not 108 <= b[0] - a[0] <= 130 for a, b in zip(rows, rows[1:])):
+            return False
+        current = [good for _, good in rows]
+        if index == 1:
+            if not 154 <= rows[0][0] <= 179:
+                return False
+            names = current
+        elif index == len(pages) - start:
+            return (585 <= rows[-1][0] <= 597
+                    and _manual_two_city_shelf_stationary(pages[-2]["records"], page["records"])
+                    and set(names) == seen)
+        else:
+            if current[0] not in names:
+                return False
+            overlap = names[names.index(current[0]):]
+            if len(overlap) < 2 or current[:len(overlap)] != overlap:
+                return False
+            names.extend(current[len(overlap):])
+        if len(names) != len(set(names)):
+            return False
+    return False
+
+
 @AgentServer.custom_action("manual_two_city_business_buy_page_ready")
 class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         texts = _ocr_texts(argv)
-        entries = _ocr_entries(argv)
+        raw_entries = _ocr_entries_from_detail(getattr(argv, "reco_detail", None), include_score=True)
+        verified_entries = verified_exchange_entries(raw_entries)
         state = _manual_two_city_state()
-        if _manual_two_city_texts_contain(texts, BUY_BOOK_MENU_TEXTS + BUY_BOOK_POPUP_TEXTS):
+        if _manual_two_city_trade_side(state) != "buy":
+            return _manual_two_city_stop_checkout(state, "当前任务不在买入阶段，停止操作已打开的买入页。")
+        if verified_entries and _manual_two_city_book_overlay(verified_entries):
             closed, close_texts = _manual_two_city_close_buy_book_menu(
                 context,
                 "ManualTwoCityBuyPageReadyCloseBookMenu",
@@ -12169,25 +13745,48 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
                     {"ok": False, "reason": "book_menu_close_failed", "texts": close_texts[:30]},
                 )
                 return False
-            page_hit, entries, texts = _manual_two_city_ocr_entries(
+            page_hit, raw_entries, texts = _manual_two_city_ocr_entries(
                 context,
                 "ManualTwoCityBuyPageReadyAfterBookMenuClose",
                 BUY_PAGE_READY_TEXTS,
+                include_score=True,
             )
+            verified_entries = verified_exchange_entries(raw_entries)
             if not page_hit:
                 _json_payload(
                     "manual_two_city_business_buy_page_ready",
                     {"ok": False, "reason": "buy_page_missing_after_book_menu_close", "texts": texts[:30]},
                 )
                 return False
+        state["buy_page_wallet"] = _manual_two_city_sell_wallet(verified_entries)
         legs = _manual_two_city_legs()
-        current_city = _manual_two_city_detect_current_city(texts, legs)
-        if current_city:
-            state["current_city"] = current_city
-        leg = _manual_two_city_set_active_leg_by_city(current_city) if current_city else _manual_two_city_active_leg()
-        planned_goods = [str(item) for item in (leg.get("goods") or []) if str(item).strip()]
-        stale_selected = [str(item) for item in (state.get("selected_buy_goods") or []) if str(item).strip()]
+        # The exchange prints its location under the sign at the bottom left.
+        # During a dialogue animation this label can vanish for a frame. Use
+        # the verified arrival instead of scanning NPC text or item names.
+        location = [item["text"] for item in verified_entries
+                    if 150 <= item.get("center_x", 0) <= 335 and 585 <= item.get("center_y", 0) <= 635]
+        current_city = _manual_two_city_detect_current_city(location, legs, when_absent=state.get("current_city") or "")
+        if not current_city:
+            return _manual_two_city_stop_checkout(state, "无法核对买入城市，停止选货。")
+        if state.get("initial_transfer_pending") and current_city != state.get("initial_transfer_source_city"):
+            return _manual_two_city_stop_checkout(state, "异地开局的买入城市与本次中转起点不符，停止选货。")
+        purchase = state.get("last_verified_purchase") or {}
+        if purchase.get("transfer") and current_city != state.get("initial_transfer_destination_city"):
+            return _manual_two_city_stop_checkout(state, "中转到站交易所与预定目的地不符，停止清仓和选货。")
+        state["current_city"] = current_city
+        _manual_two_city_set_active_leg_by_city(current_city)
+        buy_city = current_city
         ui_selection_visible = _manual_two_city_texts_contain(texts, ["全部取消"])
+        if not ui_selection_visible and verified_entries and initial_stock_depleted(verified_entries):
+            # A cart shows the same stock overlay. If the top button was
+            # clipped or the cargo contains a pending amount, verify the
+            # button separately and use only the frame after clearing.
+            if _manual_two_city_texts_contain(texts, ["全部买入"]) and not any(
+                in_exchange_cargo_row(e) and "+" in normalize_ratio(e["text"]) for e in raw_entries
+            ):
+                return _manual_two_city_stop_sold_out(state, buy_city)
+            ui_selection_visible = True
+        stale_selected = [str(item) for item in (state.get("selected_buy_goods") or []) if str(item).strip()]
         if ui_selection_visible:
             cleared, clear_texts = _manual_two_city_clear_top_all_buy_selection(
                 context,
@@ -12206,6 +13805,17 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
                     {"ok": False, "reason": "stale_selection_clear_failed", "selected": stale_selected},
                 )
                 return False
+            # Selected items also show 可补充. Discard the entire old frame.
+            _, fresh_entries, _ = _manual_two_city_ocr_entries(
+                context, "ManualTwoCityInitialStockAfterCancel", ".+", roi=[490, 125, 150, 560],
+                include_score=True,
+            )
+            if initial_stock_depleted(fresh_entries):
+                return _manual_two_city_stop_sold_out(state, buy_city)
+        if not _manual_two_city_refresh_market_before_buy(state, buy_city):
+            return False
+        leg = _manual_two_city_active_leg()
+        planned_goods = [str(item) for item in (leg.get("goods") or []) if str(item).strip()]
         if stale_selected or ui_selection_visible:
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
@@ -12215,16 +13825,37 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
                 data={"selected": stale_selected, "ui_selection_visible": ui_selection_visible},
             )
         _manual_two_city_clear_buy_selection_state(state)
-        cargo_load, cargo_probe_texts, cargo_probe_used = _manual_two_city_read_buy_page_cargo_load(context, entries)
-        cleanup_signature = None
+        # Exchange prices are local to this visit and can change independently
+        # of the market feed. Never persist them to an account or a later leg.
+        state["buy_page_prices"] = {}
+        state["buy_page_price_city"] = buy_city
+        state.pop("buy_page_logged_exclusions", None)
+        state.pop("buy_page_final_bargain", None)
+        state["buy_page_tax_rate"] = parse_trade_tax_rate([
+            e["text"] for e in verified_entries
+            if 1160 <= e["center_x"] <= 1260 and 495 <= e["center_y"] <= 530
+        ])
+        cargo_load, cargo_probe_texts, cargo_probe_used = _manual_two_city_read_buy_page_cargo_load(
+            context, [] if ui_selection_visible else verified_entries,
+        )
+        if cargo_load is None:
+            return _manual_two_city_stop_checkout(state, "买入前未能唯一确认现有载量和仓容，停止清仓与选货。")
+        departure = purchase.get("cargo_load") if purchase.get("transfer") else None
+        if departure and (cargo_load["capacity"] != departure["capacity"]
+                          or cargo_load["used"] < departure["used"]):
+            return _manual_two_city_stop_checkout(state, "中转到站货仓与发车记录不符，无法核实清仓需求，停止选货。")
+        state["buy_selection_last_cargo_load"] = cargo_load
+        state["buy_selection_initial_cargo_load"] = dict(cargo_load)
+        state["buy_selection_had_cargo"] = cargo_load["used"] > 0
         existing_cargo_limit = False
-        if cargo_load is not None:
-            cleanup_signature = (
-                f"{state.get('active_leg_index')}|{current_city or leg.get('buy_city') or ''}|"
-                f"{cargo_load.get('used')}|{cargo_load.get('capacity')}"
-            )
-        if cargo_load is not None and cargo_load["ratio"] > PRE_BUY_CLEANUP_WARN_RATIO:
-            if cleanup_signature and state.get("pre_buy_cleanup_skip_signature") == cleanup_signature:
+        cleanup_signature = f"{state.get('active_leg_index')}|{current_city}|{cargo_load['used']}|{cargo_load['capacity']}"
+        skip_signature = state.pop("pre_buy_cleanup_skip_signature", None)
+        if skip_signature and cleanup_signature != skip_signature:
+            return _manual_two_city_stop_checkout(state, "清仓切回买入页后未能核对原城市及货仓，停止选货。")
+        if cargo_load["ratio"] > PRE_BUY_CLEANUP_WARN_RATIO:
+            if not skip_signature and not _manual_two_city_check_stock_before_cleanup(context, state, current_city):
+                return False
+            if skip_signature == cleanup_signature:
                 remaining_blocks_all_planned = _manual_two_city_cargo_blocks_missing_goods(
                     leg,
                     cargo_load,
@@ -12302,7 +13933,7 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
                             f"剩余可买载量 {restock_loss.get('effective_buy_capacity')}/"
                             f"{restock_loss.get('planned_total')}，"
                             f"预计收益折损 {float(restock_loss.get('loss_ratio') or 0):.1%}，"
-                            "本段将跳过进货书并直接全部买入。"
+                            "本段将跳过进货书，按剩余仓位补货。"
                         ),
                         level="warning",
                         event="manual_two_city_pre_buy_cleanup_skip_restock_due_existing_cargo",
@@ -12344,22 +13975,16 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
                 raise_percent = PRE_BUY_CLEANUP_RAISE_PERCENT if cargo_load["ratio"] > PRE_BUY_CLEANUP_RAISE_RATIO else 0
                 cleanup_required = _manual_two_city_pre_buy_cleanup_required_fatigue(state, leg, raise_percent)
                 state["pre_buy_cleanup"] = True
+                state["pre_buy_cleanup_city"] = buy_city
+                state.pop("pre_buy_cleanup_preview", None)
                 state["pre_buy_cleanup_raise_percent"] = raise_percent
                 state["pre_buy_cleanup_cargo"] = cargo_load
                 state["pre_buy_cleanup_strength_required"] = cleanup_required
                 _manual_two_city_clear_existing_cargo_limit(state)
-                if cleanup_signature:
-                    state["pre_buy_cleanup_signature"] = cleanup_signature
+                state["pre_buy_cleanup_signature"] = cleanup_signature
                 state["selected_buy_goods"] = []
                 try:
-                    clicked, switch_texts = _manual_two_city_click_ocr_text(
-                        context,
-                        "ManualTwoCityPreBuySwitchToSell",
-                        ["我要卖"],
-                        roi=TRADE_SWITCH_TO_SELL_ROI,
-                        fallback=TRADE_SWITCH_TO_SELL_TARGET,
-                        delay=1.0,
-                    )
+                    switched, switch_texts = _manual_two_city_cleanup_switch(context, selling=True)
                 except Exception as exc:
                     _append_user_log(
                         MANUAL_TWO_CITY_TASK_ENTRY,
@@ -12378,13 +14003,13 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
                         "manual_two_city_business_buy_page_ready",
                         {"ok": False, "reason": "pre_buy_cleanup_switch_failed", "cargo_load": cargo_load, "error": str(exc)},
                     )
-                    return False
-                if not clicked:
+                    return _manual_two_city_stop_checkout(state, "买入前清仓切页失败，停止选货。")
+                if not switched:
                     _json_payload(
                         "manual_two_city_business_buy_page_ready",
-                        {"ok": False, "reason": "pre_buy_cleanup_switch_not_clicked", "cargo_load": cargo_load},
+                        {"ok": False, "reason": "pre_buy_cleanup_sell_page_unverified", "cargo_load": cargo_load},
                     )
-                    return False
+                    return _manual_two_city_stop_checkout(state, "买入前清仓未能确认已切换到卖出页，停止选货。")
                 _append_user_log(
                     MANUAL_TWO_CITY_TASK_ENTRY,
                     (
@@ -12425,11 +14050,7 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
         state.pop("pre_buy_cleanup_signature", None)
         if not existing_cargo_limit:
             _manual_two_city_clear_existing_cargo_limit(state)
-        cargo_note = (
-            f"，货仓 {cargo_load['used']}/{cargo_load['capacity']} ({cargo_load['ratio']:.1%})"
-            if cargo_load is not None
-            else "，货仓载量读取失败"
-        )
+        cargo_note = f"，货仓 {cargo_load['used']}/{cargo_load['capacity']} ({cargo_load['ratio']:.1%})"
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             (
@@ -12459,6 +14080,8 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
 class ManualTwoCityBusinessSkipBuyDueFullCargoAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
+        if state.get("pre_buy_cleanup"):
+            return _manual_two_city_stop_checkout(state, "待清仓但卖出页未就绪，停止选货与发车。")
         if not state.pop("skip_buy_due_full_cargo", False):
             _json_payload("manual_two_city_business_skip_buy_due_full_cargo", {"ok": False, "reason": "not_pending"})
             return False
@@ -12466,13 +14089,22 @@ class ManualTwoCityBusinessSkipBuyDueFullCargoAction(CustomAction):
         leg = state.pop("skip_buy_due_full_cargo_leg", None) or _manual_two_city_active_leg()
         state["selected_buy_goods"] = []
         state["trade_phase"] = "travel"
+        current_city = state.get("current_city")
+        if current_city and current_city not in _manual_two_city_endpoint_cities():
+            if not _manual_two_city_opening_transfer_allowed(state) and not state.get("initial_transfer_pending"):
+                return _manual_two_city_stop_checkout(state, "满仓跳过买入时所在城市与当前路段不符，未执行异地开局。")
+            transfer = _manual_two_city_choose_initial_transfer_destination(current_city)
+            if not transfer:
+                return _manual_two_city_stop_checkout(state, "满仓异地开局没有可确认开放的路线端点，停止发车。")
+            _manual_two_city_set_transfer(state, current_city, transfer, pending_buy=False)
+            state["trade_phase"] = "transfer"
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             (
                 f"满仓跳过买入：当前货仓 "
                 f"{cargo_load.get('used') if isinstance(cargo_load, dict) else '-'}/"
                 f"{cargo_load.get('capacity') if isinstance(cargo_load, dict) else '-'}，"
-                f"直接前往 {leg.get('sell_city') or '目标城市'}。"
+                f"直接前往 {_manual_two_city_travel_target_city() or '目标城市'}。"
             ),
             level="warning",
             event="manual_two_city_skip_buy_due_full_cargo",
@@ -12489,20 +14121,29 @@ class ManualTwoCityBusinessSkipBuyDueFullCargoAction(CustomAction):
 class ManualTwoCityBusinessStartupTravelCheckAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
-        texts = _ocr_texts(argv)
-        if not texts:
-            _hit, _entries, texts = _manual_two_city_ocr_entries(
-                context,
-                "ManualTwoCityStartupTravelCheck",
-                ["目的地", "剩余行程", "巡航"],
-                roi=[460, 16, 380, 145],
-            )
+        image = _manual_two_city_screencap(context)
+        hit, _entries, texts = _manual_two_city_ocr_entries_from_image(
+            context,
+            "ManualTwoCityStartupTravelCheck",
+            ["目的地", "剩余行程", "巡航"],
+            image,
+            roi=[460, 16, 380, 145],
+        )
         status = travel_status_from_texts(texts)
-        destination = _manual_two_city_startup_travel_destination(texts, status)
+        destination = _manual_two_city_startup_travel_destination(status) if hit else ""
+        reason = "travel_hud_unconfirmed"
+        if destination:
+            loading = _navigation_loading_probe(context, image, "ManualTwoCityStartupTravelLoading")
+            if loading is None or loading.hit:
+                reason = "loading" if loading is not None else "loading_probe_failed"
+                destination = ""
         if not destination:
+            state["startup_travel_pending"] = False
+            state.pop("startup_travel_detected_destination_city", None)
+            state.pop("startup_travel_detected_status", None)
             _json_payload(
                 "manual_two_city_business_startup_travel_check",
-                {"ok": False, "reason": "destination_unknown", "status": status, "texts": texts[:30]},
+                {"ok": False, "reason": reason, "status": status, "texts": texts[:30]},
             )
             return False
 
@@ -12511,7 +14152,7 @@ class ManualTwoCityBusinessStartupTravelCheckAction(CustomAction):
         state["startup_travel_detected_status"] = status
         state["trade_phase"] = "travel"
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
+            _manual_two_city_current_task_entry(state),
             f"开局检测：当前已在行车途中，目的地 {destination}，准备判断继续前往或立刻返航。",
             level="warning",
             event="manual_two_city_startup_travel_detected",
@@ -12755,13 +14396,16 @@ class ManualTwoCityBusinessStartupTravelStartedAction(CustomAction):
 class ManualTwoCityBusinessInitialTransferNeededAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
-        if state.get("initial_transfer_done") or state.get("initial_transfer_in_progress"):
+        if state.get("pre_buy_cleanup"):
+            return _manual_two_city_stop_checkout(state, "清仓未完成，停止异地开局。")
+        if not _manual_two_city_opening_transfer_allowed(state):
             _json_payload("manual_two_city_business_initial_transfer_needed", {"ok": False, "reason": "already_handled"})
             return False
+        state.setdefault("round_legs_completed", 0)
 
         texts = _ocr_texts(argv)
-        current_city = _manual_two_city_detect_current_city(texts, _manual_two_city_legs()) or str(state.get("current_city") or "").strip()
-        current_city = normalize_city_name(current_city)
+        # DirectHit follows BuyPageReady. It has no new location evidence.
+        current_city = normalize_city_name(str(state.get("current_city") or "").strip())
         start_city, target_city = _manual_two_city_endpoint_cities()
         if current_city:
             state["current_city"] = current_city
@@ -12769,6 +14413,8 @@ class ManualTwoCityBusinessInitialTransferNeededAction(CustomAction):
             _json_payload("manual_two_city_business_initial_transfer_needed", {"ok": False, "reason": "current_city_unknown"})
             return False
         if current_city in {start_city, target_city}:
+            state["initial_transfer_pending"] = False
+            state["initial_transfer_done"] = True
             _manual_two_city_set_active_leg_by_city(current_city)
             _json_payload(
                 "manual_two_city_business_initial_transfer_needed",
@@ -12781,23 +14427,10 @@ class ManualTwoCityBusinessInitialTransferNeededAction(CustomAction):
         base_required = _fatigue_int(transfer.get("fatigue"), 0)
         required = _manual_two_city_required_fatigue_with_buffer(base_required)
         if not destination or base_required <= 0:
-            _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
-                f"异地开局：当前城市 {current_city} 不是起点/终点，但无法计算最近端点，跳过中转分支。",
-                level="warning",
-                event="manual_two_city_initial_transfer_no_destination",
-                data={"current_city": current_city, "transfer": transfer, "texts": texts[:40]},
-            )
             _json_payload("manual_two_city_business_initial_transfer_needed", {"ok": False, "reason": "no_destination", "current_city": current_city})
-            return False
+            return _manual_two_city_stop_checkout(state, f"异地开局，{current_city} 无法确认可用路线端点，停止买入。")
 
-        state["initial_transfer_pending"] = True
-        state["initial_transfer_source_city"] = current_city
-        state["initial_transfer_destination_city"] = destination
-        state["initial_transfer_required_fatigue"] = required
-        state["initial_transfer_base_required_fatigue"] = base_required
-        state["initial_transfer_required_estimated"] = bool(transfer.get("estimated"))
-        state["initial_transfer_needs_recovery"] = False
+        _manual_two_city_set_transfer(state, current_city, transfer, pending_buy=True)
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             (
@@ -12838,8 +14471,7 @@ class ManualTwoCityBusinessInitialTransferStrengthCheckAction(CustomAction):
         source = str(state.get("initial_transfer_source_city") or state.get("current_city") or "").strip()
         destination = str(state.get("initial_transfer_destination_city") or "").strip()
         required = _fatigue_int(state.get("initial_transfer_required_fatigue"), 0)
-        texts = _ocr_texts(argv)
-        status = strength_status_from_texts(texts)
+        status, texts = _manual_two_city_strength_from_detail(getattr(argv, "reco_detail", None))
         state["initial_transfer_needs_recovery"] = False
         if not state.get("initial_transfer_pending") or not source or not destination or required <= 0:
             _json_payload("manual_two_city_business_initial_transfer_strength_check", {"ok": False, "reason": "no_pending_transfer"})
@@ -12948,48 +14580,19 @@ class ManualTwoCityBusinessInitialTransferSkipSoldOutBuyAction(CustomAction):
             )
             return False
 
-        texts = _ocr_texts(argv)
-        entries = _ocr_entries(argv)
-        source = str(state.get("initial_transfer_source_city") or state.get("current_city") or "").strip()
-        destination = str(state.get("initial_transfer_destination_city") or "").strip()
-        required = _fatigue_int(state.get("initial_transfer_required_fatigue"), 0)
-        cargo_load, cargo_probe_texts, cargo_probe_used = _manual_two_city_read_buy_page_cargo_load(context, entries)
-        state["initial_transfer_pending"] = False
-        state["initial_transfer_in_progress"] = True
-        state["initial_transfer_buy_skipped_reason"] = "sold_out_or_no_selectable_goods"
-        state["trade_phase"] = "transfer"
-        state["selected_buy_goods"] = []
-        _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            (
-                f"异地开局：{source or '当前城市'} 商品已买空或没有可选商品，"
-                f"跳过本城买入，返回主界面前往最近端点 {destination or '-'}（安全需求 {required}）。"
-            ),
-            level="warning",
-            event="manual_two_city_initial_transfer_skip_sold_out_buy",
-            data={
-                "source": source,
-                "destination": destination,
-                "required": required,
-                "base_required": state.get("initial_transfer_base_required_fatigue"),
-                "safety_buffer": MANUAL_TWO_CITY_FATIGUE_SAFETY_BUFFER,
-                "cargo_load": cargo_load,
-                "cargo_probe_used": cargo_probe_used,
-                "cargo_probe_texts": cargo_probe_texts[:12],
-                "texts": texts[:40],
-            },
+        source = str(state.get("initial_transfer_source_city") or state.get("current_city") or "")
+        # This fallback runs AFTER pressing Buy All. At that point the
+        # overlay alone cannot distinguish a selection from depleted stock.
+        return _manual_two_city_stop_checkout(
+            state, f"异地开局：{source} 全部买入后未确认选货结果，停止跑商。",
         )
-        _json_payload(
-            "manual_two_city_business_initial_transfer_skip_sold_out_buy",
-            {
-                "ok": True,
-                "source": source,
-                "destination": destination,
-                "required": required,
-                "cargo_load": cargo_load,
-            },
-        )
-        return True
+
+
+@AgentServer.custom_recognition("manual_two_city_business_transfer_stock_checked")
+class ManualTwoCityBusinessTransferStockCheckedRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        pending = bool(_manual_two_city_state().get("initial_transfer_pending"))
+        return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1) if pending else None, detail={"ok": pending})
 
 
 def _manual_two_city_product_scan_required_goods(city_name: Any) -> list[str]:
@@ -13182,34 +14785,62 @@ class ManualTwoCityBusinessProductScanPrepareAction(CustomAction):
         return True
 
 
-def _manual_two_city_recalculate_after_product_scan(city_name: Any) -> bool:
+def _manual_two_city_recalculate_at_station(
+    city_name: Any, *, reason: str, new_round: bool = False, refresh_only: bool = False,
+) -> bool:
     state = _manual_two_city_state()
     task_entry = _manual_two_city_current_task_entry(state)
     task_label = _manual_two_city_log_label(state)
-    params = dict(state.get("manual_params") or {})
-    result = state.get("result") if isinstance(state.get("result"), dict) else {}
-    if not params:
-        params = {
-            "start_city": result.get("start_city"),
-            "target_city": result.get("target_city"),
-            "uid": result.get("uid"),
-            "start_book": result.get("start_book", 0),
-            "target_book": result.get("target_book", 0),
-            "start_bargain_percent": result.get("start_bargain_percent", result.get("start_haggle_percent", 0)),
-            "start_raise_percent": result.get("start_raise_percent", result.get("start_haggle_percent", 0)),
-            "target_bargain_percent": result.get("target_bargain_percent", result.get("target_haggle_percent", 0)),
-            "target_raise_percent": result.get("target_raise_percent", result.get("target_haggle_percent", 0)),
-        }
+    params = _manual_two_city_calculate_params_from_state()
+    result = state.get("result") or {}
     city = normalize_city_name(str(city_name or "").strip())
     try:
+        if not city:
+            raise ValueError("无法确认本段买入城市")
         transient_status = state.get("transient_product_status_by_city")
-        if state.get("auto_route_enabled"):
+        can_choose_route = new_round or (
+            not state.get("round_legs_completed")
+            and not state.get("active_leg_index")
+            and not _manual_two_city_buy_book_usage(state).get("attempted")
+        )
+        choose_route = state.get("auto_route_enabled") and can_choose_route
+        if choose_route:
             params = dict(state.get("auto_route_params") or {})
             params["wulinyuan_enabled"] = _trade_wulinyuan_enabled(state)
-            if isinstance(transient_status, dict) and transient_status:
-                params["transient_product_status_by_city"] = transient_status
-            params["allow_default_account"] = True
-            new_result = calculate_auto_two_city_trade(**params)
+            params["departure_city"] = city
+        if isinstance(transient_status, dict) and transient_status:
+            params["transient_product_status_by_city"] = transient_status
+        params["require_uid"] = True
+        params["allow_default_account"] = True
+        try:
+            if choose_route:
+                new_result = calculate_auto_two_city_trade(**params)
+            else:
+                # Keep the destination and book allocation after departure.
+                new_result = calculate_manual_two_city_trade(**params)
+                if state.get("auto_route_enabled"):
+                    new_result = {**result, **new_result, "mode": "auto"}
+        except (TradeMarketUnavailable, TimeoutError, ConnectionError):
+            new_result = None
+        if new_result is None or (refresh_only and not _manual_two_city_market_current(new_result.get("market") or {})):
+            previous_legs = (result.get("summary") or {}).get("legs") or []
+            index = next((i for i, leg in enumerate(previous_legs)
+                          if leg.get("buy_city") == city and leg.get("sell_city") and leg.get("goods")), None)
+            if index is None:
+                raise ValueError("行情暂不可用，且当前城市没有可沿用的跑商计划")
+            state["active_leg_index"] = index
+            state["market_retry_after"] = time.time() + 60
+            _append_user_log(
+                task_entry, f"{city} 暂无有效新行情，沿用已有路线及选货计划继续跑商。",
+                level="warning", event="manual_two_city_keep_plan_without_quote",
+            )
+            return True
+        legs = (new_result.get("summary") or {}).get("legs") or []
+        active_index = next((i for i, leg in enumerate(legs) if leg.get("buy_city") == city), -1)
+        if active_index < 0 or (choose_route and active_index != 0):
+            raise ValueError(f"规划结果缺少从 {city} 出发的有效路段")
+        output_path = save_manual_two_city_result(new_result, task_entry=task_entry)
+        if choose_route:
             state["manual_params"] = {
                 "start_city": new_result.get("start_city"),
                 "target_city": new_result.get("target_city"),
@@ -13222,29 +14853,26 @@ def _manual_two_city_recalculate_after_product_scan(city_name: Any) -> bool:
                 "target_raise_percent": new_result.get("target_raise_percent", 0),
                 "wulinyuan_enabled": params.get("wulinyuan_enabled"),
             }
-        else:
-            if isinstance(transient_status, dict) and transient_status:
-                params["transient_product_status_by_city"] = transient_status
-            params["allow_default_account"] = True
-            new_result = calculate_manual_two_city_trade(**params)
         state["result"] = new_result
         state["manual_start_city"] = new_result.get("start_city")
         state["manual_target_city"] = new_result.get("target_city")
         state["selected_buy_goods"] = []
-        legs = (new_result.get("summary") or {}).get("legs") or []
-        active_index = 0
-        for index, leg in enumerate(legs):
-            if isinstance(leg, dict) and str(leg.get("buy_city") or "").strip() == city:
-                active_index = index
-                break
         state["active_leg_index"] = active_index
-        output_path = save_manual_two_city_result(new_result, task_entry=task_entry)
+        market = new_result.get("market") or {}
+        now = time.time()
+        # The API can still return the previous period shortly after the clock
+        # ticks over. A repeated UI recovery must not poll it on every frame.
+        if now >= int(market.get("refresh_time") or 0) + int(market.get("interval") or 0):
+            state["market_retry_after"] = now + 60
+        else:
+            state.pop("market_retry_after", None)
         summary = new_result.get("summary") or {}
         _append_user_log(
             task_entry,
             (
-                f"{city or '当前城市'} 商品状态扫描后已重新计算{task_label}收益："
+                f"{city} {reason}后已重新计算{task_label}收益："
                 f"利润 {summary.get('profit')}，参考利润 {summary.get('reference_profit')}。"
+                f"{_trade_market_log_suffix(new_result)}"
             ),
             run_id=str(state.get("run_id") or ""),
             event="manual_two_city_business_recalculated_after_product_scan",
@@ -13270,9 +14898,12 @@ def _manual_two_city_recalculate_after_product_scan(city_name: Any) -> bool:
                 )
         return True
     except Exception as exc:
+        state["market_replan_failed"] = True
+        state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_FAILED
+        state["terminal_reason"] = f"{city or '当前城市'} {reason}后无法规划：{exc}"
         _append_user_log(
             task_entry,
-            f"{city or '当前城市'} 商品状态扫描后重算{task_label}失败：{type(exc).__name__}: {exc}",
+            f"{city or '当前城市'} {reason}后重算{task_label}失败：{type(exc).__name__}: {exc}",
             run_id=str(state.get("run_id") or ""),
             level="error",
             event="manual_two_city_business_recalculate_after_product_scan_failed",
@@ -13302,14 +14933,16 @@ def _manual_two_city_mark_buy_selection_replan_needed(
 class ManualTwoCityBusinessProductScanNeededAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         texts = _ocr_texts(argv)
-        legs = _manual_two_city_legs()
-        current_city = _manual_two_city_detect_current_city(texts, legs)
         state = _manual_two_city_state()
-        if current_city:
-            state["current_city"] = current_city
-        leg = _manual_two_city_set_active_leg_by_city(current_city) if current_city else _manual_two_city_active_leg()
+        if state.get("pre_buy_cleanup"):
+            return _manual_two_city_stop_checkout(state, "清仓未完成，停止扫描商品。")
+        current_city = str(state.get("current_city") or "").strip()
+        leg = _manual_two_city_active_leg()
         city = normalize_city_name(str((leg or {}).get("buy_city") or current_city or "").strip())
         state_city = normalize_city_name(str(state.get("current_city") or "").strip())
+        transfer = bool(state.get("initial_transfer_pending"))
+        if transfer:
+            city = normalize_city_name(str(state.get("initial_transfer_source_city") or state_city))
         if state_city and city and state_city != city:
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
@@ -13332,7 +14965,9 @@ class ManualTwoCityBusinessProductScanNeededAction(CustomAction):
         required_goods = _manual_two_city_product_scan_required_goods(city)
         city_trade_status = _manual_two_city_city_trade_read_status(city)
         city_trade_due = bool(city_trade_status.get("due"))
-        if not city or city in completed or (not required_goods and not city_trade_due):
+        stock_only = transfer or city in completed or (not required_goods and not city_trade_due)
+        marker = (city, _manual_two_city_leg_run_marker(state, leg))
+        if not city or (stock_only and marker == state.get("product_scan_stock_checked_leg")):
             _json_payload(
                 "manual_two_city_business_product_scan_needed",
                 {
@@ -13345,6 +14980,11 @@ class ManualTwoCityBusinessProductScanNeededAction(CustomAction):
             )
             return False
 
+        state["product_scan_stock_only"] = stock_only
+        state["product_scan_stock_coverage_complete"] = False
+        if stock_only:
+            city_trade_due = False
+            required_goods = []
         targets = _known_buy_goods_for_city(city)
         status_by_good = _manual_two_city_product_status_for_city(city)
         required_counts = {
@@ -13362,7 +15002,7 @@ class ManualTwoCityBusinessProductScanNeededAction(CustomAction):
         state["product_scan_targets"] = targets
         state["product_scan_active_targets"] = targets
         state["product_scan_focus_targets"] = targets
-        state["product_scan_expected_buy_lots"] = _manual_two_city_calculated_buy_lots_for_city(
+        state["product_scan_expected_buy_lots"] = {} if stock_only else _manual_two_city_calculated_buy_lots_for_city(
             city,
             state.get("result") if isinstance(state.get("result"), dict) else {},
         )
@@ -13388,6 +15028,7 @@ class ManualTwoCityBusinessProductScanNeededAction(CustomAction):
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             (
+                f"{city} 检查进店时是否已有商品售罄。" if stock_only else
                 f"{city} 需要扫描交易所：{'，'.join(scan_reasons)}。"
                 f"商品状态待复核（未解锁 {required_counts[PRODUCT_STATUS_LOCKED]}，"
                 f"未出现 {required_counts[PRODUCT_STATUS_MISSING]}，"
@@ -13447,8 +15088,16 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
             if scan_trade_data
             else {}
         )
-        entries = _ocr_entries(argv)
+        entries = _ocr_entries_from_detail(getattr(argv, "reco_detail", None), include_score=True)
         texts = _ocr_texts(argv)
+        if initial_stock_depleted(entries):
+            state["product_scan_stop_reason"] = "sold_out"
+            _json_payload("manual_two_city_business_product_scan_page", {
+                "ok": True, "city": city, "page_index": page_index, "stop_reason": "sold_out",
+            })
+            return True
+        if not state.get("product_scan_stock_only"):
+            _manual_two_city_capture_offer_prices(state, _manual_two_city_active_leg(), argv)
         icon_lot_entries: list[dict[str, Any]] = []
         icon_lot_texts: list[str] = []
         if scan_trade_data:
@@ -13456,9 +15105,8 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 context,
                 f"ManualTwoCityProductScanIconLots{page_index:03d}",
                 r"\d{1,5}",
-                roi=BUY_PAGE_ICON_LOT_ROI,
+                roi=BUY_PAGE_ICON_LOT_ROI, include_score=True,
             )
-        product_entries = entries
         tax_rate = state.get("product_scan_tax_rate")
         tax_texts: list[str] = []
         if scan_trade_data and tax_rate is None:
@@ -13470,11 +15118,16 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 state["product_scan_tax_rate_texts"] = tax_texts[:20]
             if tax_rate is not None:
                 state["product_scan_tax_rate"] = tax_rate
-        visible = visible_product_unlock_status(
-            product_entries,
-            active_targets,
+        catalogue = _known_buy_goods_for_city(city)
+        all_visible = visible_product_unlock_status(
+            entries,
+            catalogue,
             expected_buy_lots=expected_buy_lots if scan_trade_data else None,
-        ) or visible_product_unlock_status_from_texts(texts, active_targets)
+        )
+        # Resolve names before narrowing a repeat scan to its focus goods.
+        # Flat text has neither row boundaries nor stock/lock coordinates.
+        visible = {good: row for good, row in all_visible.items() if good in active_targets}
+        stock_cards = _manual_two_city_visible_stock_cards(visible)
         if not scan_trade_data:
             for item in visible.values():
                 if isinstance(item, dict):
@@ -13483,7 +15136,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
         if scan_trade_data:
             row_lot_image = _manual_two_city_screencap(context)
             for row_index, (good, item) in enumerate(list(visible.items()), start=1):
-                if item.get("locked") or item.get("out_of_stock"):
+                if good not in stock_cards or item.get("locked") or item.get("out_of_stock"):
                     continue
                 try:
                     existing_buy_lot = int(item.get("buy_lot") or 0)
@@ -13494,7 +15147,8 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     expected_buy_lot_int = int(expected_buy_lot or 0)
                 except (TypeError, ValueError):
                     expected_buy_lot_int = 0
-                if _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int):
+                if (_manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int)
+                        and not existing_buy_lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * expected_buy_lot_int > 0):
                     continue
                 debug = _manual_two_city_read_product_icon_lot_by_row(
                     context,
@@ -13512,6 +15166,8 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     row_buy_lot = 0
                 if row_buy_lot > 0:
                     item["buy_lot"] = row_buy_lot
+                elif (debug.get("candidate_selection") or {}).get("low_candidates"):
+                    item["buy_lot"] = None
         statuses = state.setdefault("product_scan_statuses", {})
         buy_lots = state.setdefault("product_scan_buy_lots", {})
         row_lot_debug_by_good = {
@@ -13523,7 +15179,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
         for good, item in visible.items():
             status = PRODUCT_STATUS_LOCKED if item.get("locked") else PRODUCT_STATUS_NORMAL
             # 锁定状态优先，避免后续 OCR 把同一商品误覆盖成正常。
-            if statuses.get(good) != PRODUCT_STATUS_LOCKED:
+            if good in stock_cards and statuses.get(good) != PRODUCT_STATUS_LOCKED:
                 statuses[good] = status
             try:
                 buy_lot = int(item.get("buy_lot") or 0)
@@ -13541,12 +15197,14 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 else False
             )
             buy_lot_source = "ocr" if scan_trade_data else None
-            if scan_trade_data and buy_lot > 0 and buy_lot_trusted:
+            if statuses.get(good) == PRODUCT_STATUS_LOCKED:
+                buy_lots.pop(good, None)
+            elif good in stock_cards and scan_trade_data and buy_lot > 0 and buy_lot_trusted:
                 buy_lots[good] = buy_lot
             records.append(
                 {
                     "good": good,
-                    "status": statuses.get(good),
+                    "status": statuses.get(good) if good in stock_cards else None,
                     "texts": item.get("texts") or [],
                     "center_y": item.get("center_y"),
                     "locked": bool(item.get("locked")),
@@ -13562,8 +15220,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
 
         positional_lot_assignments: list[dict[str, Any]] = []
         if state.get("product_scan_city_trade_due"):
-            positional_lot_assignments = _manual_two_city_assign_icon_lots_by_order(
-                city,
+            positional_lot_assignments = _manual_two_city_named_icon_lots(
                 icon_lot_entries,
                 expected_buy_lots,
                 records,
@@ -13573,15 +15230,19 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
             for assignment in positional_lot_assignments:
                 good = str(assignment.get("good") or "").strip()
                 lot = _manual_two_city_positive_int(assignment.get("buy_lot"))
-                if good and lot > 0:
+                if good in stock_cards and lot > 0 and statuses.get(good) == PRODUCT_STATUS_NORMAL:
                     buy_lots[good] = lot
+            _manual_two_city_reject_conflicting_lots(
+                [*(state.get("product_scan_pages") or []), {"records": records}], buy_lots, expected_buy_lots,
+            )
 
         active_seen_goods = {
             str(item)
             for item in (state.get("product_scan_active_seen_goods") or [])
             if str(item).strip()
         }
-        active_seen_goods.update(good for good in visible if good in active_targets)
+        # The last name can be visible while its stock overlay is below the list.
+        active_seen_goods.update(stock_cards)
         state["product_scan_active_seen_goods"] = sorted(active_seen_goods)
         records.sort(key=lambda item: (float(item.get("center_y") or 0), str(item.get("good") or "")))
         page_updates = {
@@ -13590,7 +15251,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
             if str(item.get("good") or "").strip() and item.get("status")
         }
         page_write_result: dict[str, Any] = {"changed": False, "reason": "no_visible_goods"}
-        if city and page_updates:
+        if city and page_updates and not state.get("product_scan_stock_only"):
             page_write_result = _manual_two_city_update_city_product_statuses(
                 city,
                 page_updates,
@@ -13602,7 +15263,11 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
             if item.get("good") and item.get("status")
         ]
         good_signatures = state.setdefault("product_scan_good_signatures", [])
-        good_signature_repeated = bool(good_signature and good_signatures and good_signatures[-1] == good_signature)
+        previous_pages = state.get("product_scan_pages") or []
+        good_signature_repeated = bool(
+            good_signature and good_signatures and good_signatures[-1] == good_signature
+            and previous_pages and _manual_two_city_shelf_stationary(previous_pages[-1]["records"], records)
+        )
         if good_signature:
             good_signatures.append(good_signature)
             if len(good_signatures) > 24:
@@ -13647,7 +15312,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
             stop_reason = "all_targets_observed"
         elif good_signature_repeated:
             stop_reason = "same_goods_after_scroll"
-        elif repeated:
+        elif repeated and not good_signature:
             stop_reason = "same_page_after_scroll"
         elif page_index >= PRODUCT_SCAN_MAX_PAGES:
             stop_reason = "max_pages"
@@ -13748,6 +15413,36 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
         city = normalize_city_name(str(state.get("product_scan_city") or "").strip())
+        if state.get("product_scan_stop_reason") == "sold_out":
+            return _manual_two_city_stop_sold_out(state, city)
+        if "product_scan_active_seen_goods" in state and not state.get("product_scan_stock_coverage_complete"):
+            seen = set(state.get("product_scan_active_seen_goods") or [])
+            unchecked = [good for good in state.get("product_scan_targets") or [] if good not in seen]
+            full_list = bool(unchecked and _manual_two_city_full_shelf_seen(state.get("product_scan_pages") or [], seen))
+            if not seen or (unchecked and not full_list):
+                attempts = int(state.get("product_scan_missing_trade_field_retry_count") or 0)
+                retry = attempts < PRODUCT_SCAN_MISSING_TRADE_FIELD_RETRY_LIMIT
+                state["product_scan_retry_missing_trade_fields"] = {
+                    "needed": retry, "city": city, "unchecked_goods": unchecked,
+                }
+                if not retry:
+                    return _manual_two_city_stop_checkout(
+                        state, f"{city} 未能看全初始库存，停止本次跑商。未核对：{'、'.join(unchecked) or '商品列表'}。",
+                    )
+                return False
+            if full_list:
+                # A retry starts at the top again. Ignore tentative rows from
+                # an incomplete pass if absent from the completed shelf.
+                for good in unchecked:
+                    (state.get("product_scan_statuses") or {}).pop(good, None)
+                    (state.get("product_scan_buy_lots") or {}).pop(good, None)
+            state["product_scan_stock_coverage_complete"] = True
+        if state.get("product_scan_stock_only"):
+            state["product_scan_stock_checked_leg"] = (city, _manual_two_city_leg_run_marker(state))
+            _json_payload("manual_two_city_business_product_scan_complete", {
+                "ok": True, "city": city, "stock_only": True,
+            })
+            return True
         targets = [str(item) for item in (state.get("product_scan_targets") or []) if str(item).strip()]
         statuses = {
             str(good): _normalize_product_status(status)
@@ -13771,10 +15466,27 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
             and isinstance(value, int)
             and int(value) > 0
         }
+        expected_buy_lots = state.get("product_scan_expected_buy_lots") or {}
+        partial_stock = {}
+        if city_trade_due and state.get("product_scan_stock_coverage_complete"):
+            partial_stock = _manual_two_city_confirmed_partial_stock(
+                state.get("product_scan_pages") or [], expected_buy_lots,
+            )
+            partial_stock = {g: v for g, v in partial_stock.items() if updates.get(g) == PRODUCT_STATUS_NORMAL}
         product_buy_lots, rejected_product_buy_lots = _manual_two_city_filter_product_scan_buy_lots(
             city,
             raw_product_buy_lots,
         )
+        _manual_two_city_reject_conflicting_lots(
+            state.get("product_scan_pages") or [], product_buy_lots, expected_buy_lots,
+        )
+        product_buy_lots = {
+            good: qty for good, qty in product_buy_lots.items()
+            if updates.get(good) == PRODUCT_STATUS_NORMAL
+        }
+        for good in partial_stock:
+            # A positional fallback can otherwise restore a rejected single reading.
+            product_buy_lots.pop(good, None)
         rejected_count = len([good for good in rejected_product_buy_lots if not str(good).startswith("_")])
         normal = [good for good, status in updates.items() if status == PRODUCT_STATUS_NORMAL]
         city_tax_rate = state.get("product_scan_tax_rate")
@@ -13791,11 +15503,6 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
         saved_fallback_buy_lot_goods = list(trade_completion.get("saved_fallback_buy_lot_goods") or [])
         missing_tax_rate = bool(trade_completion.get("missing_tax_rate"))
         retry_count = int(state.get("product_scan_missing_trade_field_retry_count") or 0)
-        expected_buy_lots = {
-            str(good): value
-            for good, value in (state.get("product_scan_expected_buy_lots") or {}).items()
-            if str(good).strip()
-        }
         degraded_fallback_buy_lots: dict[str, int] = {}
         if (
             city_trade_due
@@ -13806,6 +15513,31 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
                 trade_completion,
                 expected_buy_lots,
             )
+        invalidated: list[str] = []
+        effective_buy_lots = dict(trade_completion.get("effective_product_buy_lots") or {})
+        if partial_stock:
+            # Use precisely the verified cache that the planner will see. Never
+            # promote a partial observation or an estimate into per-account lots.
+            _path, account, _uid, known = _manual_two_city_known_account_context(state.get("result") or {})
+            verified = _complete_product_buy_lot_by_city(account).get(city, {}) if known else {}
+            saved = trade_completion.get("saved_product_buy_lots") or {}
+            for good, remaining in partial_stock.items():
+                expected = _manual_two_city_positive_int(expected_buy_lots.get(good))
+                old = _manual_two_city_positive_int(saved.get(good))
+                if old > expected * PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO and str(old).startswith(str(remaining)):
+                    invalidated.append(good)
+            # Losing one verified row invalidates the complete city's batch.
+            # Mirror the planner here, keeping fresh observations separate.
+            effective_buy_lots = {}
+            for good in trade_completion.get("required_buy_lot_goods") or []:
+                expected = _manual_two_city_positive_int(expected_buy_lots.get(good))
+                cached = verified.get(good)
+                if not invalidated and _manual_two_city_product_scan_buy_lot_trusted(cached, expected):
+                    effective_buy_lots[good] = cached
+                elif expected:
+                    effective_buy_lots[good] = expected
+            for good in partial_stock:
+                degraded_fallback_buy_lots[good] = effective_buy_lots[good]
         unresolved_missing_buy_lot_goods = [
             good
             for good in missing_buy_lot_goods
@@ -13823,6 +15555,9 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
                 "complete": city_trade_complete,
                 "observed_complete": observed_city_trade_complete,
                 "degraded_complete": degraded_city_trade_complete,
+                "confirmed_partial_stock": partial_stock,
+                "invalidated_lots": invalidated,
+                "effective_product_buy_lots": effective_buy_lots,
                 "degraded_fallback_product_buy_lots": degraded_fallback_buy_lots,
                 "unresolved_missing_buy_lot_goods": unresolved_missing_buy_lot_goods,
             }
@@ -13833,7 +15568,7 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
                 degraded_by_city[city] = {
                     "product_buy_lots": dict(degraded_fallback_buy_lots),
                     "retry_count": retry_count,
-                    "reason": "saved_value_matches_planner_after_ocr_retries",
+                    "reason": "confirmed_partial_stock" if partial_stock else "saved_value_matches_planner_after_ocr_retries",
                 }
         retry_needed = bool(
             city_trade_due
@@ -13852,7 +15587,7 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
             "missing_tax_rate": missing_tax_rate,
             "stop_reason": state.get("product_scan_stop_reason") or "",
         }
-        product_buy_lots_to_save = product_buy_lots if (city_trade_due and city_trade_complete) else {}
+        product_buy_lots_to_save = product_buy_lots if (city_trade_due and city_trade_complete and not partial_stock) else {}
         city_tax_rate_to_save = city_tax_rate
         if city_trade_due and city_trade_complete and city_tax_rate_to_save is None:
             city_tax_rate_to_save = trade_completion.get("effective_city_tax_rate")
@@ -13861,6 +15596,7 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
             product_buy_lots=product_buy_lots_to_save,
             city_tax_rate=city_tax_rate_to_save,
             mark_read=city_trade_due and observed_city_trade_complete,
+            invalidate_lots=tuple(invalidated),
             reason="交易所买入页预扫描",
         )
         completed = list(state.get("product_scan_completed_cities") or [])
@@ -13884,7 +15620,11 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
             message += f"，丢弃异常可购入量 {rejected_count} 个"
         if city_trade_due and saved_fallback_buy_lot_goods and not degraded_city_trade_complete:
             message += f"，旧配置可补 {len(saved_fallback_buy_lot_goods)} 个（{'、'.join(saved_fallback_buy_lot_goods)}）"
-        if degraded_city_trade_complete:
+        if partial_stock:
+            details = "、".join(f"{good} 剩余 {count}，单批参考 {degraded_fallback_buy_lots[good]}"
+                               for good, count in partial_stock.items())
+            message += f"，多帧确认余量不足一批（{details}），按实选数量核对，不更新常规批量"
+        elif degraded_city_trade_complete:
             fallback_goods = list(degraded_fallback_buy_lots)
             message += (
                 f"，低置信度沿用旧数据 {len(fallback_goods)} 个（{'、'.join(fallback_goods)}）"
@@ -13984,7 +15724,12 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
                 },
             )
             return False
-        ok = _manual_two_city_recalculate_after_product_scan(city)
+        ok = _manual_two_city_recalculate_at_station(city, reason="商品状态扫描")
+        if ok:
+            state["product_scan_stock_checked_leg"] = (city, _manual_two_city_leg_run_marker(state))
+            leg = _manual_two_city_apply_offer_prices(state, _manual_two_city_active_leg())
+            if not leg.get("goods") and leg.get("excluded_prices"):
+                return _manual_two_city_stop_checkout(state, f"{city} 按进货页实价重算后没有盈利商品，停止买入。")
         _json_payload(
             "manual_two_city_business_product_scan_complete",
             {
@@ -14057,6 +15802,8 @@ class ManualTwoCityBusinessProductScanRetryMissingTradeFieldsAction(CustomAction
 
         missing_tax_rate = bool(retry.get("missing_tax_rate"))
         reason_parts = []
+        if retry.get("unchecked_goods"):
+            reason_parts.append("未看全库存：" + "、".join(retry["unchecked_goods"]))
         if missing_goods:
             reason_parts.append("缺单批量：" + "、".join(missing_goods))
         if missing_tax_rate:
@@ -14098,15 +15845,18 @@ class ManualTwoCityBusinessProductScanRetryMissingTradeFieldsAction(CustomAction
 class ManualTwoCityBusinessShouldOpenSellAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
-        phase = str(state.get("trade_phase") or "buy").strip().lower()
+        phase = _manual_two_city_trade_side(state)
+        if phase not in {"buy", "sell"}:
+            return False
         leg = _manual_two_city_active_leg()
         open_sell = phase == "sell"
         result = _manual_two_city_open_navigation(
             context,
             probe_name="ManualTwoCityBusinessTradeMenuProbe",
+            confirm_retry=True,
             source_texts=["我要卖" if open_sell else "我要买"],
             source_roi=[700, 260, 530, 220],
-            ready_nodes=["ManualTwoCityBusinessSellPageReady", "ManualTwoCityBusinessBuyPageReady"],
+            ready_nodes=["ManualTwoCityBusinessSellPageReady" if open_sell else "ManualTwoCityBusinessBuyPageReady"],
         )
         if not result["ok"]:
             _append_user_log(
@@ -14145,6 +15895,9 @@ class ManualTwoCityBusinessShouldDrinkAction(CustomAction):
         status = strength_status_from_texts(_ocr_texts(argv))
         if not _manual_two_city_bool(state.get("auto_drink"), False):
             _json_payload("manual_two_city_business_should_drink", {"ok": False, "reason": "disabled", "phase": phase})
+            return False
+        if state.get("drink_exhausted_day") == _manual_two_city_drink_day():
+            _json_payload("manual_two_city_business_should_drink", {"ok": False, "reason": "free_count_used", "phase": phase})
             return False
         if state.get("drink_unavailable"):
             _json_payload("manual_two_city_business_should_drink", {"ok": False, "reason": "drink_unavailable", "phase": phase})
@@ -14214,6 +15967,74 @@ class ManualTwoCityBusinessShouldDrinkAction(CustomAction):
         return True
 
 
+@AgentServer.custom_recognition("manual_two_city_strength_picker")
+class ManualTwoCityStrengthPickerRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        detail = _manual_two_city_ocr_detail_from_image(
+            context, "ManualTwoCityStrengthPickerOCR", ".+", getattr(argv, "image", None),
+        )
+        ready = picker_ready(_ocr_entries_from_detail(detail, verified=True), _ocr_texts_from_detail(detail))
+        return CustomRecognition.AnalyzeResult(box=(0, 0, 1280, 720) if ready else None, detail={"ready": ready})
+
+
+def _strength_entry_frame(context: Context, phase: str, attempt: int) -> EntryFrame:
+    _, entries, texts = _manual_two_city_ocr_entries(
+        context, f"ManualTwoCityStrengthEntryRecheck{attempt}", ".+", verified=True,
+    )
+    return classify_entry(
+        entries, texts, phase, _manual_two_city_state().get("current_city", ""),
+        lambda labels: _manual_two_city_detect_current_city(labels, []),
+    )
+
+
+@AgentServer.custom_action("manual_two_city_business_open_strength")
+class ManualTwoCityBusinessOpenStrengthAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        params = _argv_param(argv)
+        mode, step = params.get("mode"), params.get("step")
+        if mode not in ("drink", "recover") or step not in ("open", "retry", "skip"):
+            return False
+        state = _manual_two_city_state()
+        sent = state.pop("strength_entry_sent", None)
+        phase = state.get("drink_resume_phase" if mode == "drink" else "strength_recovery_phase")
+        if (_manual_two_city_bento_stopping(context) or state.get("transaction_verification_required")
+                or phase not in ("buy", "sell") or (step == "skip" and mode != "drink")):
+            return False
+        if step != "open":
+            prior = "open" if step == "retry" else "retry"
+            if sent != (mode, prior, phase):
+                return False
+            first = _strength_entry_frame(context, phase, 1)
+            current = first
+            if first.page == "trade":
+                if not sleep_with_stop(context, 0.2):
+                    return False
+                current = _strength_entry_frame(context, phase, 2)
+            if _manual_two_city_bento_stopping(context):
+                return False
+            if current.page == "picker":
+                # The next node verifies the destination again on its own frame.
+                print("[Trade] 已确认疲劳恢复页，继续检查，不重复点击入口。", flush=True)
+                return True
+            if current.page != "trade" or current != first:
+                print("[Trade] 未确认疲劳恢复页或原交易页状态，停止重试。", flush=True)
+                return False
+            if step == "skip":
+                state["skip_next_drink_check"] = True
+                state["trade_phase"] = phase
+                _append_user_log(MANUAL_TWO_CITY_TASK_ENTRY, "疲劳页未打开，已核实仍在原交易页，跳过本次喝酒。",
+                                 level="warning", event="manual_two_city_drink_entry_skipped")
+                return True
+            _append_user_log(MANUAL_TWO_CITY_TASK_ENTRY, "疲劳页未打开，已核实仍在原交易页，重试一次。",
+                             level="warning", event="manual_two_city_strength_entry_retry")
+        try:
+            _manual_two_city_click(context, (974, 32), 0)
+        except (OSError, RuntimeError):
+            return False
+        state["strength_entry_sent"] = (mode, step, phase)
+        return True
+
+
 @AgentServer.custom_action("manual_two_city_business_tap_drink_info")
 class ManualTwoCityBusinessTapDrinkInfoAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
@@ -14256,12 +16077,33 @@ class ManualTwoCityBusinessDrinkInfoReadyAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
         texts = _ocr_texts(argv)
-        remaining = _manual_two_city_drink_remaining_from_texts(texts)
+        entries = _ocr_entries_from_detail(getattr(argv, "reco_detail", None), verified=True)
+        remaining = _manual_two_city_drink_remaining_from_texts(texts, entries)
+        if remaining and remaining.get("total") == FATIGUE_DRINK_MAX_ATTEMPTS:
+            detail = getattr(argv, "reco_detail", None)
+            frame = getattr(detail, "raw_image", None)
+            if not isinstance(frame, np.ndarray) or frame.shape != (720, 1280, 3):
+                tasker = getattr(context, "tasker", None)
+                frame = getattr(getattr(tasker, "controller", None), "cached_image", None)
+            if isinstance(frame, np.ndarray):
+                count = verify_drink_counter(frame, remaining["remaining"])
+                # Never upgrade zero from a material balance or the general
+                # rest-area screen. Require a scored count heading on this panel.
+                if remaining["remaining"] == 0 and count == FATIGUE_DRINK_MAX_ATTEMPTS:
+                    heading = "".join(clean_text(e["text"]) for e in entries
+                                      if 925 <= e["center_x"] <= 1035 and 167 <= e["center_y"] <= 211)
+                    if "材料次数" not in heading:
+                        count = None
+                if count is None:
+                    remaining = None
+                else:
+                    remaining.update(ocr_remaining=remaining["remaining"], remaining=count, glyph_checked=True)
         if remaining:
             state["drink_info_observed"] = remaining
+            state["drink_info_day"] = _manual_two_city_drink_day()
             remain_count = _fatigue_int(remaining.get("remaining"), 0)
             if remain_count <= 0:
-                state["drink_unavailable"] = True
+                state["drink_exhausted_day"] = state["drink_info_day"]
                 _append_user_log(
                     MANUAL_TWO_CITY_TASK_ENTRY,
                     "跑商喝酒：次数提示显示剩余 0 次，本轮跳过喝酒。",
@@ -14295,6 +16137,10 @@ class ManualTwoCityBusinessDrinkInfoReadyAction(CustomAction):
         return True
 
 
+def _manual_two_city_drink_day() -> str:
+    return (datetime.now() - timedelta(hours=5)).date().isoformat()
+
+
 @AgentServer.custom_action("manual_two_city_business_drink_until_cost")
 class ManualTwoCityBusinessDrinkUntilCostAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
@@ -14318,6 +16164,12 @@ class ManualTwoCityBusinessDrinkUntilCostAction(CustomAction):
             )
             return False
         max_attempts = min(configured_max, remaining_round_attempts)
+        free_count = (state.get("drink_info_observed") or {}).get("remaining")
+        if free_count is not None:
+            max_attempts = min(max_attempts, max(0, int(free_count)))
+            if not max_attempts:
+                state["drink_unavailable"] = True
+                return False
         drink_state = {"used": {}, "unavailable": {}}
         drank_count = _run_fatigue_drink_until_cost(
             context,
@@ -14330,7 +16182,13 @@ class ManualTwoCityBusinessDrinkUntilCostAction(CustomAction):
         stop_reason = str(drink_state.get("stop_reason") or "").strip()
         if drank_count > 0:
             state["drink_used_count"] = int(state.get("drink_used_count") or 0) + drank_count
-            state["skip_next_drink_check"] = True
+            if free_count is not None and drank_count == int(free_count) and state.get("drink_info_day"):
+                # The return leg can revisit the same bar. Do not reopen it
+                # for a known zero count, or carry that zero past daily reset.
+                state["drink_exhausted_day"] = state["drink_info_day"]
+                state.pop("skip_next_drink_check", None)
+            else:
+                state["skip_next_drink_check"] = True
             if drank_count < max_attempts and stop_reason not in {"cost_confirm", "unavailable"}:
                 _append_user_log(
                     MANUAL_TWO_CITY_TASK_ENTRY,
@@ -14465,25 +16323,27 @@ class ManualTwoCityBusinessShouldRecoverStrengthAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _argv_param(argv)
         state = _manual_two_city_state()
+        if state.get("strength_recovery_stop_pending") and state.get("strength_recovery_stop_reason") in (
+            "huashi_unverified", "recovery_unverified",
+        ):
+            # A re-entered precheck cannot turn an uncertain action into exhaustion.
+            return True
         phase = str(params.get("phase") or state.get("trade_phase") or "buy").strip().lower()
         pre_buy_cleanup = bool(state.get("pre_buy_cleanup"))
         state["strength_recovery_stop_pending"] = False
         required_phase = "buy" if phase == "sell" and pre_buy_cleanup else phase
         required = _manual_two_city_required_fatigue_for_strength_check(state, phase=phase)
-        texts = _ocr_texts(argv)
-        status = strength_status_from_texts(texts)
+        if required <= 0:
+            _json_payload("manual_two_city_business_should_recover_strength",
+                          {"ok": False, "reason": "no_required_fatigue", "phase": phase, "status": None})
+            return False
+        status, texts = _manual_two_city_strength_from_detail(getattr(argv, "reco_detail", None))
         if not status:
             status, texts = _manual_two_city_read_strength_status_with_retry(
                 context,
                 f"ManualTwoCity{phase.capitalize()}StrengthRecoveryCheck",
             )
         leg = _manual_two_city_active_leg()
-        if required <= 0:
-            _json_payload(
-                "manual_two_city_business_should_recover_strength",
-                {"ok": False, "reason": "no_required_fatigue", "phase": phase, "status": status},
-            )
-            return False
         if not status:
             state["strength_recovery_stop_pending"] = True
             state["strength_recovery_stop_reason"] = "strength_status_unknown"
@@ -14623,7 +16483,9 @@ class ManualTwoCityBusinessStopIfFatigueExhaustedAction(CustomAction):
         else:
             status_text = "当前疲劳未识别"
         is_fatigue_exhausted = terminal_status == MANUAL_TWO_CITY_TERMINAL_FATIGUE_EXHAUSTED
-        if reason == "strength_status_unknown":
+        if reason in ("huashi_unverified", "recovery_unverified"):
+            message = state["terminal_reason"]
+        elif reason == "strength_status_unknown":
             message = f"跑商失败：交易所页未能识别疲劳值，安全需求 {required}，已停止继续买入/卖出/抬砍。"
         elif is_fatigue_exhausted:
             message = f"跑到疲劳耗尽：{status_text}，安全需求 {required}，恢复手段已不可用，结束跑商。"
@@ -14667,6 +16529,8 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _argv_param(argv)
         state = _manual_two_city_state()
+        if state.get("strength_recovery_stop_pending"):
+            return True
         phase = str(params.get("phase") or state.get("strength_recovery_phase") or state.get("trade_phase") or "buy").strip().lower()
         phase = "sell" if phase == "sell" else "buy"
         state["trade_phase"] = phase
@@ -14689,11 +16553,14 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
                 event="manual_two_city_strength_recovery_precheck_already_enough",
                 data={"phase": phase, "status": status, "required": required},
             )
-            _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, 0.9)
             state["skip_next_drink_check"] = True
             return True
 
         bento_result = _manual_two_city_try_bento_recovery(context, state, required=required, phase=phase)
+        if bento_result.get("stop_pending"):
+            _json_payload("manual_two_city_business_recover_strength_once",
+                          {"ok": False, "phase": phase, "required": required, "result": bento_result})
+            return True
         if bento_result.get("return_trade"):
             state["strength_recovery_last_resource"] = "便当"
             _json_payload(
@@ -14701,24 +16568,19 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
                 {"ok": True, "phase": phase, "required": required, "result": bento_result},
             )
             return True
-        if bento_result.get("used") and bento_result.get("strength_page_ready") is False:
-            _json_payload(
-                "manual_two_city_business_recover_strength_once",
-                {"ok": False, "phase": phase, "required": required, "result": bento_result},
-            )
-            return False
         if isinstance(bento_result.get("status"), dict):
             status = bento_result.get("status")
             status_texts = []
 
+        budget = _MedicineBudget()
         if not _manual_two_city_probe_medicine_actual_budget(
             context,
             state,
             status=status,
             required=required,
             phase=phase,
+            budget=budget,
         ):
-            _manual_two_city_click(context, RECOVERY_PAGE_BACK_TARGET, 0.9)
             state["skip_next_drink_check"] = True
             _json_payload(
                 "manual_two_city_business_recover_strength_once",
@@ -14743,7 +16605,12 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
                 required=required,
                 status=status,
                 phase=phase,
+                available=budget.available,
             )
+            if result.get("stop_pending"):
+                _json_payload("manual_two_city_business_recover_strength_once",
+                              {"ok": False, "phase": phase, "required": required, "result": result})
+                return True
             if result.get("used"):
                 state["strength_recovery_last_resource"] = resource
                 _json_payload(
@@ -14752,7 +16619,13 @@ class ManualTwoCityBusinessRecoverStrengthOnceAction(CustomAction):
                 )
                 return True
 
-        huashi_result = _manual_two_city_try_huashi_recovery(context, state, phase=phase)
+        huashi_result = _manual_two_city_try_huashi_recovery(context, state, phase=phase, budget=budget)
+        if huashi_result.get("stop_pending"):
+            # Continue directly into StopIfFatigueExhausted. on_error would tap
+            # Back before checking the pending failure.
+            _json_payload("manual_two_city_business_recover_strength_once",
+                          {"ok": False, "phase": phase, "required": required, "result": huashi_result})
+            return True
         if huashi_result.get("used"):
             state["strength_recovery_last_resource"] = "桦石"
             _json_payload(
@@ -14802,8 +16675,8 @@ class ManualTwoCityBusinessAfterStrengthRecoveryAction(CustomAction):
         state["skip_next_drink_check"] = True
         if state.get("strength_recovery_stop_pending"):
             _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
-                "跑商补疲劳：恢复资源不足，转入停止流程，不再继续原买卖流程。",
+                _manual_two_city_current_task_entry(state),
+                "跑商补疲劳：已收到停止标记，不再继续原买卖流程。",
                 level="warning",
                 event="manual_two_city_after_strength_recovery_stop_pending",
                 data={"phase": state.get("trade_phase"), "leg": _manual_two_city_active_leg()},
@@ -14859,13 +16732,23 @@ class ManualTwoCityBusinessStrengthRecoveryResumeAction(CustomAction):
 class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
+        # The planned stock no longer applies. A full cart alone cannot verify
+        # which goods the shop picked. Read the individual load increments.
+        if (_manual_two_city_quoted_restock(state)
+                or ((state.get("result") or {}).get("market") or {}).get("source") in {"live", "cache"}):
+            return False
         entries = _ocr_entries(argv)
         leg = _manual_two_city_set_active_leg_by_visible_goods(entries)
-        cargo_load, cargo_texts = _manual_two_city_probe_buy_page_cargo_load(
-            context,
-            "ManualTwoCityQuickBuySelectionCargoBefore",
+        known_capacity = _manual_two_city_cargo_capacity(state.get("buy_selection_last_cargo_load"))
+        cargo_load, cargo_texts, samples = _manual_two_city_probe_buy_page_cargo_load_with_retry(
+            context, "ManualTwoCityQuickBuySelectionCargoBefore", expected_capacity=known_capacity,
         )
+        if cargo_load is None and samples:
+            if state.get("buy_selection_skip_restock_quick_buy"):
+                state["buy_selection_quick_cancel_failed"] = {"reason": "skip_restock_capacity_mismatch"}
+            return False
         if state.get("buy_selection_skip_restock_quick_buy"):
+            initial_capacity = _manual_two_city_cargo_capacity(cargo_load) or known_capacity
             # Recovery/restart can leave only part of the cart selected. The top
             # button then cancels, so normalize it before selecting all stock.
             cleared, clear_texts = _manual_two_city_clear_top_all_buy_selection(
@@ -14882,11 +16765,14 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
                 )
                 return False
             state.pop("buy_selection_quick_cancel_failed", None)
-            cargo_load, cargo_texts = _manual_two_city_probe_buy_page_cargo_load(
-                context, "ManualTwoCitySkipRestockQuickBuyCargoCleared",
+            cargo_load, cargo_texts, samples = _manual_two_city_probe_buy_page_cargo_load_with_retry(
+                context, "ManualTwoCitySkipRestockQuickBuyCargoCleared", expected_capacity=initial_capacity,
             )
+            if cargo_load is None and samples:
+                state["buy_selection_quick_cancel_failed"] = {"reason": "skip_restock_capacity_mismatch"}
+                return False
             before_used = 0
-            before_capacity = 0
+            before_capacity = initial_capacity
             if isinstance(cargo_load, dict):
                 try:
                     before_used = int(cargo_load.get("used") or 0)
@@ -14894,11 +16780,16 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
                 except (TypeError, ValueError):
                     before_used = 0
                     before_capacity = 0
-            target = _manual_two_city_click_top_all_buy_target(context, entries)
+            try:
+                target = _manual_two_city_click_top_all_buy_target(context)
+            except (RuntimeError, OSError) as exc:
+                state["buy_selection_quick_cancel_failed"] = {"reason": str(exc)}
+                return False
             time.sleep(0.55)
-            after_cargo, after_texts = _manual_two_city_probe_buy_page_cargo_load(
+            after_cargo, after_texts, cargo_samples = _manual_two_city_probe_buy_page_cargo_load_with_retry(
                 context,
                 "ManualTwoCitySkipRestockQuickBuyCargoAfter",
+                expected_capacity=before_capacity,
             )
             selected_used = 0
             selected_capacity = before_capacity
@@ -14915,8 +16806,8 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
                 ["全部取消"],
                 roi=BUY_CART_SELECTED_ROI,
             )
-            selected = selected_delta > 0 or cancel_hit or _manual_two_city_cargo_load_full(after_cargo)
-            planned_goods = [str(item) for item in (leg.get("goods") or []) if str(item).strip()]
+            conflicting_capacity = bool(cargo_samples and after_cargo is None)
+            selected = not conflicting_capacity and (selected_delta > 0 or cancel_hit or _manual_two_city_cargo_load_full(after_cargo))
             if not selected:
                 state["selected_buy_goods"] = []
                 state["selected_buy_goods_actual_load"] = {}
@@ -14952,8 +16843,8 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
                 )
                 return False
 
-            state["selected_buy_goods"] = list(planned_goods)
-            state["selected_buy_goods_actual_load"] = {"__skip_restock_quick_buy__": selected_delta} if selected_delta > 0 else {}
+            state["selected_buy_goods"] = []
+            state["selected_buy_goods_actual_load"] = {}
             state["buy_selection_locked_goods"] = []
             state["buy_selection_no_delta_goods"] = []
             state["buy_selection_capacity_limited_goods"] = []
@@ -14969,6 +16860,8 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
                 "selected_delta": selected_delta,
                 "target": target,
             }
+            if cargo_load is not None:
+                state["buy_selection_initial_cargo_load"] = dict(cargo_load)
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
                 (
@@ -15029,7 +16922,11 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
             )
             return False
 
-        target = _manual_two_city_click_top_all_buy_target(context, entries)
+        try:
+            target = _manual_two_city_click_top_all_buy_target(context)
+        except (RuntimeError, OSError) as exc:
+            state["buy_selection_quick_cancel_failed"] = {"reason": str(exc)}
+            return False
         time.sleep(0.55)
         planned_total = int(plan.get("planned_total") or 0)
         expected_capacity = int(plan.get("capacity") or 0)
@@ -15112,14 +17009,8 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
             return False
 
         state.pop("buy_selection_quick_cancel_failed", None)
-        planned_goods = [str(item) for item in (plan.get("planned_goods") or []) if str(item).strip()]
-        planned_loads = {
-            str(good): int(load)
-            for good, load in (plan.get("planned_loads") or {}).items()
-            if str(good).strip()
-        }
-        state["selected_buy_goods"] = list(planned_goods)
-        state["selected_buy_goods_actual_load"] = planned_loads
+        state["selected_buy_goods"] = []
+        state["selected_buy_goods_actual_load"] = {}
         state["buy_selection_locked_goods"] = []
         state["buy_selection_no_delta_goods"] = []
         state["buy_selection_capacity_limited_goods"] = []
@@ -15134,6 +17025,8 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
             "after_cargo": after_cargo,
             "target": target,
         }
+        if cargo_load is not None:
+            state["buy_selection_initial_cargo_load"] = dict(cargo_load)
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             (
@@ -15168,19 +17061,136 @@ class ManualTwoCityBusinessQuickBuySelectionAction(CustomAction):
         return True
 
 
+def _manual_two_city_empty_stock_row(image: Any, entries: list[dict[str, Any]], good: str) -> bool:
+    """Verify the dim, single zero on the named replenishable card, not a price or a trailing zero."""
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3):
+        return False
+    names = [e for e in entries if 690 <= e["center_x"] <= 845 and match_trade_good(e["text"], [good]) == good]
+    if len(names) != 1:
+        return False
+    y = names[0]["center_y"]
+    labels = [e for e in stock_overlays(entries) if 545 <= e["center_x"] <= 585 and 44 <= e["center_y"] - y <= 64
+              and clean_text(e["text"]) == "可补充"]
+    if len(labels) != 1 or not 140 <= y <= 600:
+        return False
+    if any(565 <= e["center_x"] <= 625 and 56 <= e["center_y"] - y <= 84
+           and re.search(r"\d", e["text"]) and clean_text(e["text"]) != "0" for e in entries):
+        return False
+    # The disabled stock glyph spans 9 or 10 scanlines depending on the
+    # fractional scroll position. Align both ends to the strokes, not to an
+    # assumed centre row. The adjacent tens position must stay empty.
+    baseline = int(labels[0]["center_y"])
+    for top in range(baseline + 6, baseline + 15):
+        for height in (9, 10):
+            bottom = top + height
+            digit = image[top:bottom, 602:610, 1]
+            if digit.max() > 115 or image[top + 1:bottom, 592:601, 1].max() >= 88:
+                continue
+            ends = digit[[0, -1], 2:6]
+            sides = digit[1:-1, [1, 6]]
+            hole = digit[1:-1, 3:5]
+            # A fixed ceiling on the counter rejects valid antialiased top
+            # and bottom corners. Test contrast against the sides on that
+            # scanline, and against both strokes over the entire glyph.
+            if (ends.min() >= 66 and ends.mean(axis=1).min() >= 78
+                    and sides.min() >= 72 and sides[1:-1].min() >= 80 and sides.mean(axis=0).min() >= 86
+                    and (sides.mean(axis=1) - hole.max(axis=1)).min() >= 6
+                    and sides.mean(axis=0).min() - hole.max() >= 14
+                    and ends.mean(axis=1).min() - hole.mean() >= 16
+                    and sides.mean(axis=0).min() - hole.mean() >= 24):
+                return True
+    return False
+
+
+def _manual_two_city_no_pending_books(state: dict[str, Any], leg: dict[str, Any]) -> bool:
+    usage = _manual_two_city_buy_book_usage(state, leg)
+    planned = leg.get("restock")
+    if type(planned) is not int or planned < 0 or usage.get("error") or usage.get("inventory_shortfall"):
+        return False
+    if not usage:
+        return planned == 0
+    return bool(usage.get("attempted") and usage.get("used") == usage.get("requested") == planned)
+
+
+def _manual_two_city_verify_zero_stock(context: Context, missing: set[str]) -> bool:
+    # Only after all four selection pages. A clipped card (e.g. 香水 at
+    # y=645) must come back fully into view. Never tap it to verify stock.
+    pending = set(missing)
+    catalogue = _known_buy_goods_for_city(_manual_two_city_active_leg().get("buy_city"))
+    for index in range(5):
+        if index:
+            try:
+                _manual_two_city_swipe(context, (690, 250), (690, 480), duration=600, delay=0.65)
+            except (RuntimeError, OSError):
+                return False
+        snapshots = []
+        hit, raw, texts = _manual_two_city_ocr_entries(
+            context, f"ManualTwoCityVerifyZeroStock{index}", ".+", include_score=True, snapshots=snapshots,
+        )
+        entries = [e for e in raw if trusted_entry(e, min_score=.7)]
+        if (not hit or not snapshots or _manual_two_city_book_overlay(entries)
+                or _manual_two_city_texts_contain(texts, ["确认", "结算报告", "重新交易", *SELL_PAGE_READY_TEXTS])
+                or not any(1100 <= e["center_x"] < 1260 and 80 <= e["center_y"] < 145
+                           and clean_text(e["text"]) == "全部取消" for e in entries)):
+            return False
+        for good in pending.intersection(trade_good_labels(raw, catalogue)):
+            if _manual_two_city_empty_stock_row(snapshots[0], entries, good):
+                pending.remove(good)
+        if not pending:
+            return True
+    return False
+
+
+def _manual_two_city_log_goods_click(
+    state: dict[str, Any], leg: dict[str, Any], argv: Any, page_index: int,
+    entry: dict[str, Any], good: str, before_used: int, capacity: int,
+    result: str, after_used: int | None = None,
+) -> None:
+    """Link each attempted tap, including unsuccessful ones, to the original OCR frame."""
+    detail = getattr(argv, "reco_detail", None)
+    target = [int(entry["center_x"]), int(entry["center_y"])]
+    task = _manual_two_city_current_task_entry(state)
+    _append_user_log(
+        task, f"买入页点击 {good}，载量 {before_used} → {after_used if after_used is not None else '未确认'}。",
+        run_id=str(state.get("run_id") or ""),
+        event="manual_two_city_buy_good_click",
+        data={
+            "mode": "auto" if task == AUTO_TWO_CITY_TASK_ENTRY or state.get("auto_route_enabled") else "manual",
+            "leg": int(state.get("active_leg_index") or 0),
+            "marker": _manual_two_city_leg_run_marker(state, leg),
+            "buy_city": leg.get("buy_city"), "sell_city": leg.get("sell_city"),
+            "page_index": page_index,
+            "node": getattr(argv, "node_name", "") or f"ManualTwoCityBusinessSelectBuyGoodsPage{page_index:03d}",
+            "reco_id": getattr(detail, "reco_id", None),
+            "good": good, "raw_text": entry["text"], "score": entry.get("score"),
+            "box": [entry.get(k) for k in ("x", "y", "w", "h")], "target": target,
+            "before_used": before_used, "capacity": capacity, "after_used": after_used,
+            "cargo_delta": after_used - before_used if after_used is not None else None,
+            "result": result,
+        },
+    )
+
+
+def _manual_two_city_unstable_titles(entries: list[dict[str, Any]], pending: set[str]) -> bool:
+    """Noisy title hints can request a fresh frame, never supply a tap target."""
+    for row in entries:
+        if not (610 <= row["center_x"] <= 860 and 132 <= row["center_y"] <= 671):
+            continue
+        text = clean_text(row["text"])
+        name = text.strip(".．。·")
+        if name in pending and (text != name or not trusted_entry(row, min_score=.7)):
+            return True
+    return False
+
+
 @AgentServer.custom_action("manual_two_city_business_select_buy_goods")
 class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _argv_param(argv)
         page_index = _int_param(params, "page_index", 1, minimum=1)
         state = _manual_two_city_state()
-        entries = _ocr_entries(argv)
+        entries = _ocr_entries(argv, include_score=True)
         leg = _manual_two_city_set_active_leg_by_visible_goods(entries)
-        buy_city = str(leg.get("buy_city") or "").strip()
-        planned_goods = [str(item) for item in (leg.get("goods") or []) if str(item).strip()]
-        locked_config_goods = _manual_two_city_configured_locked_goods(buy_city)
-        locked_config_set = set(locked_config_goods)
-        scan_targets = list(dict.fromkeys(planned_goods + locked_config_goods))
         if page_index <= 1 and state.get("buy_selection_quick_cancel_failed"):
             failure = state.get("buy_selection_quick_cancel_failed")
             _append_user_log(
@@ -15195,21 +17205,54 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                 {"ok": True, "reason": "quick_buy_cancel_unconfirmed", "leg": leg, "failure": failure},
             )
             return True
+        new_selection = page_index <= 1 and not state.pop("buy_selection_resume_priority_scan", False)
+        if new_selection:
+            # The first cart may use prices from the preceding product scan.
+            # A second cart on this same screen must read its own prices.
+            if state.get("buy_selection_price_exclusions"):
+                state["buy_page_prices"] = {}
+                state.pop("buy_page_logged_exclusions", None)
+                state.pop("buy_page_final_bargain", None)
+            state["selected_buy_goods"] = []
+            state["buy_selection_price_exclusions"] = {
+                "marker": _manual_two_city_leg_run_marker(state, leg), "items": {},
+            }
+        _manual_two_city_capture_offer_prices(state, leg, argv)
+        leg = _manual_two_city_apply_offer_prices(state, leg)
+        if leg.get("excluded_prices") and not leg.get("goods"):
+            return _manual_two_city_stop_checkout(state, "按进货页实价重算后没有盈利商品，停止买入。")
+        buy_city = str(leg.get("buy_city") or "").strip()
+        planned_goods = [str(item) for item in (leg.get("goods") or []) if str(item).strip()]
+        locked_config_goods = _manual_two_city_configured_locked_goods(buy_city)
+        locked_config_set = set(locked_config_goods)
         selected = {
             str(item)
             for item in (state.get("selected_buy_goods") or [])
             if str(item).strip()
         }
         if page_index <= 1:
-            selected = set()
-            state["selected_buy_goods"] = []
+            state["buy_selection_deferred_goods"] = []
+            state.pop("buy_selection_unread_goods", None)
+        last_known_capacity = _manual_two_city_cargo_capacity(state.get("buy_selection_last_cargo_load"))
+        if new_selection:
+            state.pop("buy_selection_retried_title", None)
             state["buy_selection_locked_goods"] = []
+            state.pop("buy_selection_zero_stock", None)
             state["buy_selection_no_delta_goods"] = []
             state["buy_selection_capacity_limited_goods"] = []
             state["buy_selection_capacity_limited"] = False
             state["selected_buy_goods_actual_load"] = {}
             state["buy_selection_full_cargo"] = False
             state.pop("buy_selection_last_cargo_load", None)
+            state.pop("buy_selection_quick_all_buy", None)
+            state.pop("buy_selection_market_stock", None)
+            state.pop("buy_selection_market_stock_error", None)
+            state.pop("buy_selection_cargo_error", None)
+            if _manual_two_city_quoted_restock(state):
+                cleared, _ = _manual_two_city_clear_top_all_buy_selection(context, "ManualTwoCityMarketStockClear")
+                if not cleared:
+                    state["buy_selection_market_stock_error"] = "未能确认已清空原有选择"
+                    return True
         cumulative_locked = {
             str(item)
             for item in (state.get("buy_selection_locked_goods") or [])
@@ -15225,16 +17268,55 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
             for item in (state.get("buy_selection_capacity_limited_goods") or [])
             if str(item).strip()
         }
+        deferred_goods = set(state.get("buy_selection_deferred_goods") or [])
         actual_loads = _manual_two_city_selected_buy_actual_loads(state)
         planned_loads = _manual_two_city_planned_goods_loads(leg)
-        planned_index = {good: index for index, good in enumerate(planned_goods)}
-        restore_index = {good: len(planned_goods) + index for index, good in enumerate(locked_config_goods)}
-        cargo_load, cargo_texts = _manual_two_city_probe_buy_page_cargo_load(
+        cargo_load, cargo_texts, _ = _manual_two_city_probe_buy_page_cargo_load_with_retry(
             context,
             f"ManualTwoCityBuySelectionCargoBeforePage{page_index:03d}",
+            expected_capacity=last_known_capacity,
         )
-        if cargo_load is not None:
-            state["buy_selection_last_cargo_load"] = cargo_load
+        if cargo_load is None:
+            state["buy_selection_cargo_error"] = "无法确认选货前的仓位"
+            return True
+        if new_selection:
+            state["buy_selection_initial_cargo_load"] = dict(cargo_load)
+        market_stock = state.get("buy_selection_market_stock")
+        if _manual_two_city_quoted_restock(state):
+            if new_selection:
+                market_stock = _manual_two_city_market_stock_plan(state, leg, cargo_load)
+                state["buy_selection_market_stock"] = market_stock
+                if market_stock:
+                    _append_user_log(
+                        MANUAL_TWO_CITY_TASK_ENTRY,
+                        f"按行情补货：实际使用 {market_stock['restock']} 本进货书，剩余仓位 "
+                        f"{market_stock['capacity'] - market_stock['initial_used']}，"
+                        f"购买顺序为{'、'.join(market_stock['lots'])}。",
+                        event="manual_two_city_market_stock_plan", data=market_stock,
+                    )
+            if not market_stock or not cargo_load or (
+                cargo_load["capacity"] != market_stock["capacity"]
+                or cargo_load["used"] != market_stock["initial_used"] + sum(actual_loads.values())
+            ):
+                state["buy_selection_market_stock_error"] = "可买商品或当前仓位无法确认"
+                return True
+            excluded = set(leg.get("excluded_prices") or [])
+            if excluded:
+                market_stock["lots"] = {
+                    name: qty for name, qty in market_stock["lots"].items() if name not in excluded
+                }
+                market_stock["expected_load"] = min(
+                    market_stock["capacity"] - market_stock["initial_used"], sum(market_stock["lots"].values()),
+                )
+            planned_loads = market_stock["lots"]
+            planned_goods = list(planned_loads)
+        attempted = selected | cumulative_locked | cumulative_no_delta
+        if page_index <= 1:
+            state["buy_selection_scan_start_count"] = len(attempted)
+        planned_index = {good: index for index, good in enumerate(planned_goods)}
+        restore_index = {good: len(planned_goods) + index for index, good in enumerate(locked_config_goods)}
+        catalogue = _known_buy_goods_for_city(buy_city)
+        state["buy_selection_last_cargo_load"] = cargo_load
         cargo_full = _manual_two_city_cargo_load_full(cargo_load)
         if cargo_full:
             state["buy_selection_full_cargo"] = True
@@ -15243,25 +17325,27 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
         restored: list[str] = []
         no_delta: list[str] = []
         visible_entries: list[tuple[int, float, float, dict[str, Any], str, list[str]]] = []
-        seen_page_goods: set[str] = set()
-        for entry in sorted(entries, key=lambda item: (float(item.get("center_y") or 0), float(item.get("center_x") or 0))):
-            good = match_trade_good(entry.get("text"), scan_targets)
-            if not good:
-                continue
+        labels = trade_good_labels(entries, catalogue)
+        if not cargo_full and _manual_two_city_unstable_titles(entries, set(planned_goods) - attempted - labels.keys()):
+            # After a swipe the whole shelf can still move by half a row.
+            # Replace all coordinates together. Do not reread or apply prices.
+            node = f"ManualTwoCityBusinessSelectBuyGoodsPageRefresh{page_index:03d}"
+            detail = _manual_two_city_ocr_detail(context, node, r".+", roi=PRODUCT_SCAN_LIST_ROI)
+            entries = _ocr_entries_from_detail(detail, include_score=True) if getattr(detail, "hit", False) else []
+            labels = trade_good_labels(entries, catalogue)
+            argv = SimpleNamespace(node_name=node, reco_detail=detail)
+        for good, entry in labels.items():
             is_planned = good in planned_goods
             is_restore_target = good in locked_config_set
-            if is_planned and good in selected:
+            if is_planned and (good in selected or good in cumulative_locked):
+                continue
+            if market_stock and good in cumulative_no_delta:
                 continue
             if not is_planned and not is_restore_target:
                 continue
             x = int(float(entry.get("center_x") or 0))
             y = int(float(entry.get("center_y") or 0))
-            if not (450 <= x <= 980 and 90 <= y <= 710):
-                continue
             row_texts = trade_good_row_texts(entries, float(entry.get("center_y") or 0))
-            if good in seen_page_goods:
-                continue
-            seen_page_goods.add(good)
             visible_entries.append((planned_index.get(good, restore_index.get(good, 9999)), float(y), float(x), entry, good, row_texts))
 
         for _planned_order, _y, _x, entry, good, row_texts in sorted(visible_entries):
@@ -15271,10 +17355,8 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
             is_restore_target = good in locked_config_set
             x = int(float(entry.get("center_x") or 0))
             y = int(float(entry.get("center_y") or 0))
-            row_locked = any(
-                any(keyword in clean_text(text) for keyword in TRADE_PRODUCT_LOCK_TEXTS)
-                for text in row_texts
-            )
+            row_locked = trade_good_row_locked(entries, float(entry["center_y"]), row_texts)
+            evidence = None
             try:
                 if row_locked:
                     if is_planned:
@@ -15298,6 +17380,9 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                     continue
 
                 if not is_planned and is_restore_target:
+                    if y + 60 > PRODUCT_SCAN_LIST_ROI[1] + PRODUCT_SCAN_LIST_ROI[3]:
+                        # A clipped last row can show the title but hide its lock.
+                        continue
                     restore_result = _manual_two_city_update_product_status(
                         buy_city,
                         good,
@@ -15313,6 +17398,14 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                         data={"city": buy_city, "good": good, "result": restore_result, "texts": row_texts[:20]},
                     )
                     continue
+                # Earlier pages may contain the last, partially purchased product.
+                # Keep the space for higher-margin goods until they have been tried.
+                if any(
+                    name not in selected and name not in cumulative_locked and name not in cumulative_no_delta
+                    for name in planned_goods[:planned_index[good]]
+                ):
+                    deferred_goods.add(good)
+                    continue
                 remaining_capacity = _manual_two_city_cargo_remaining_capacity(cargo_load)
                 expected_load = planned_loads.get(good)
                 pre_click_capacity_limited = (
@@ -15322,20 +17415,30 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                     and expected_load > 0
                     and remaining_capacity < expected_load
                 )
-                before_used = None
-                if cargo_load is not None:
-                    try:
-                        before_used = int(cargo_load.get("used") or 0)
-                    except (TypeError, ValueError):
-                        before_used = None
-                context.tasker.controller.post_click(x, y).wait()
-                time.sleep(0.35)
+                before_used = cargo_load["used"]
+                before_capacity = cargo_load["capacity"]
+                evidence = (state, leg, argv, page_index, entry, good, before_used, before_capacity)
+                try:
+                    _manual_two_city_click(context, (x, y), 0.35)
+                except (RuntimeError, OSError) as exc:
+                    _manual_two_city_log_goods_click(*evidence, "click_failed")
+                    state["buy_selection_quick_cancel_failed"] = {"reason": str(exc)}
+                    return False
                 is_locked, lock_texts = _manual_two_city_product_locked_after_click(
                     context,
                     f"ManualTwoCityProductLockCheck{page_index:03d}_{len(clicked) + len(locked) + len(restored) + 1:03d}",
                     center_y=y,
+                    good=good,
+                    catalogue=catalogue,
                 )
+                if is_locked is None:
+                    _manual_two_city_log_goods_click(*evidence, "title_conflict")
+                    return _manual_two_city_stop_checkout(
+                        state, f"点击 {good} 后同一行出现不同商品名，停止本次跑商，未提交买入。",
+                    )
                 if is_locked:
+                    _manual_two_city_log_goods_click(*evidence, "locked")
+                    evidence = None
                     locked.append(good)
                     cumulative_locked.add(good)
                     transient_status = state.setdefault("transient_product_status_by_city", {})
@@ -15356,19 +17459,21 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                     _manual_two_city_close_product_detail_if_needed(context)
                     continue
 
-                after_cargo, after_cargo_texts = _manual_two_city_probe_buy_page_cargo_load(
-                    context,
-                    f"ManualTwoCityBuySelectionCargoAfter{page_index:03d}_{len(clicked) + len(no_delta) + 1:03d}",
+                probe_name = f"ManualTwoCityBuySelectionCargoAfter{page_index:03d}_{len(clicked) + len(no_delta) + 1:03d}"
+                after_cargo, after_cargo_texts, _ = _manual_two_city_probe_buy_page_cargo_load_with_retry(
+                    context, probe_name, expected_capacity=before_capacity, minimum_used=before_used + 1,
                 )
-                if after_cargo is not None:
-                    state["buy_selection_last_cargo_load"] = after_cargo
-                cargo_delta = None
-                if before_used is not None and after_cargo is not None:
-                    try:
-                        cargo_delta = int(after_cargo.get("used") or 0) - before_used
-                    except (TypeError, ValueError):
-                        cargo_delta = None
-                if cargo_delta is not None and cargo_delta <= 0:
+                if after_cargo is None or after_cargo["used"] < before_used:
+                    _manual_two_city_log_goods_click(*evidence, "cargo_unconfirmed")
+                    state["buy_selection_cargo_error"] = f"{good} 点击后的载量变化无法确认（点击前 {before_used}/{before_capacity}）"
+                    return True
+                cargo_delta = after_cargo["used"] - before_used
+                _manual_two_city_log_goods_click(
+                    *evidence, "selected" if cargo_delta else "no_delta", after_cargo["used"],
+                )
+                evidence = None
+                state["buy_selection_last_cargo_load"] = after_cargo
+                if cargo_delta == 0:
                     no_delta.append(good)
                     cumulative_no_delta.add(good)
                     cargo_load = after_cargo or cargo_load
@@ -15460,14 +17565,27 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                     event="manual_two_city_buy_good_click_failed",
                     data={"good": good, "entry": entry},
                 )
+                if evidence is not None:
+                    _manual_two_city_log_goods_click(*evidence, "cargo_unconfirmed")
+                    state["buy_selection_cargo_error"] = f"{good} 点击后无法确认本次载量变化"
+                    return True
 
-        state["selected_buy_goods"] = list(selected)
+        state["selected_buy_goods"] = [good for good in planned_goods if good in selected]
+        state["buy_selection_deferred_goods"] = [good for good in planned_goods if good in deferred_goods]
         state["buy_selection_locked_goods"] = sorted(cumulative_locked)
         state["buy_selection_no_delta_goods"] = sorted(cumulative_no_delta)
         state["buy_selection_capacity_limited_goods"] = sorted(cumulative_capacity_limited)
         state["selected_buy_goods_actual_load"] = actual_loads
         if cargo_load is not None:
             state["buy_selection_last_cargo_load"] = cargo_load
+        attempted = selected | cumulative_locked | cumulative_no_delta
+        # An OCR miss is not an unavailable product. Keep priority across
+        # sweeps and never let a missed row count as an attempted purchase.
+        if page_index >= 4:
+            unread = [g for g in planned_goods if g not in attempted and g not in deferred_goods]
+            state["buy_selection_unread_goods"] = unread
+            if market_stock:
+                market_stock["unseen_goods"] = list(unread)
         missing = [good for good in planned_goods if good not in selected and good not in cumulative_locked]
         remaining_blocks_missing = _manual_two_city_cargo_blocks_missing_goods(
             leg,
@@ -15485,7 +17603,7 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
         config_missing = [good for good in missing if good not in cumulative_no_delta]
         restore_replan = bool(restored) and not cargo_full
         planned_locked = [good for good in cumulative_locked if good in planned_goods]
-        needs_replan = restore_replan or bool(planned_locked and page_index >= 4 and not cargo_full)
+        needs_replan = restore_replan or bool(planned_locked and page_index >= 4 and not cargo_full and not market_stock)
         if needs_replan:
             _manual_two_city_mark_buy_selection_replan_needed(
                 state,
@@ -15500,7 +17618,7 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                 f"已选 {len(selected)}/{len(planned_goods)}，"
                 f"本页未解锁 {len(locked)} 个，累计未解锁 {len(cumulative_locked)} 个，"
                 f"恢复 {len(restored)} 个"
-                f"{'，剩余载量不足，剩余计划商品跳过' if capacity_limited_selection and missing else ('，载量已满，剩余计划商品跳过' if cargo_full and missing else '')}"
+                f"{'，剩余载量不足，剩余计划商品跳过' if capacity_limited_selection and missing else ('，' + _manual_two_city_cargo_full_message(cargo_load) if cargo_full and missing else '')}"
             ),
             event="manual_two_city_buy_goods_page",
             data={
@@ -15542,6 +17660,24 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
             or (cargo_full and bool(selected))
             or (capacity_limited_selection and (bool(selected) or existing_cargo_used > 0))
         )
+        if market_stock:
+            selection_ok = bool(selected) and (
+                _manual_two_city_cargo_load_full(cargo_load)
+                or set(planned_goods).issubset(attempted)
+            )
+        elif (not selection_ok and page_index == 4 and not needs_replan and not cumulative_locked
+              and selected and missing and set(missing) <= cumulative_no_delta
+              and not state.get("initial_transfer_pending") and _manual_two_city_no_pending_books(state, leg)
+              and (state.get("buy_selection_initial_cargo_load") or {}).get("used") == 0
+              and set(actual_loads) == selected and sum(actual_loads.values()) == cargo_load["used"]
+              and _manual_two_city_verify_zero_stock(context, set(missing))):
+            # This evidence belongs only to this cart. Do not mark the goods
+            # locked, change normal lots, replan the route or consume books.
+            state["buy_selection_zero_stock"] = {
+                "marker": _manual_two_city_leg_run_marker(state, leg),
+                "goods": sorted(missing), "selected": dict(actual_loads),
+            }
+            selection_ok = True
         _json_payload(
             "manual_two_city_business_select_buy_goods",
             {
@@ -15569,11 +17705,198 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
         return selection_ok
 
 
+@AgentServer.custom_action("manual_two_city_business_resume_buy_priority_scan")
+class ManualTwoCityBusinessResumeBuyPriorityScanAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        state = _manual_two_city_state()
+        if state.get("buy_selection_replan_pending"):
+            return False
+        leg = _manual_two_city_active_leg()
+        attempted = set(state.get("selected_buy_goods") or [])
+        attempted.update(state.get("buy_selection_locked_goods") or [])
+        attempted.update(state.get("buy_selection_no_delta_goods") or [])
+        market_stock = state.get("buy_selection_market_stock") or {}
+        ranked = market_stock.get("lots") or _manual_two_city_apply_offer_prices(state, leg).get("goods") or []
+        next_good = next((good for good in ranked if good not in attempted), None)
+        if next_good in (state.get("buy_selection_unread_goods") or []):
+            # One additional sweep for the first unread item, even if the
+            # whole first sweep made no progress. Keep the cart and books.
+            if state.get("buy_selection_retried_title") == next_good:
+                return False
+            state["buy_selection_retried_title"] = next_good
+            _append_user_log(
+                _manual_two_city_current_task_entry(state),
+                f"未识别到计划商品「{next_good}」，保留购物车，回到列表顶部重新查找。",
+                event="manual_two_city_retry_unread_good", data={"good": next_good},
+            )
+        elif (next_good not in (state.get("buy_selection_deferred_goods") or [])
+              or len(attempted) <= state.get("buy_selection_scan_start_count", 0)):
+            return False
+        # Reverse the three scrolls in a complete four-page scan. The next
+        # recognition reads fresh positions while keeping the existing cart.
+        for _ in range(3):
+            _manual_two_city_swipe(context, (690, 210), (690, 560), duration=600, delay=0.65)
+        state["buy_selection_resume_priority_scan"] = True
+        return True
+
+
+def _manual_two_city_stop_checkout(state: dict[str, Any], reason: str) -> bool:
+    # Do not re-enter the exchange and repeat the same transaction on recovery.
+    state.update(
+        market_replan_failed=True,
+        terminal_status=MANUAL_TWO_CITY_TERMINAL_FAILED,
+        terminal_reason=reason,
+        buy_selection_verification_error=reason,
+    )
+    _append_user_log(
+        MANUAL_TWO_CITY_TASK_ENTRY, reason, level="error", event="manual_two_city_checkout_stopped",
+    )
+    return False
+
+
+def _manual_two_city_capture_offer_prices(state: dict[str, Any], leg: dict[str, Any], argv: Any) -> None:
+    """Read the percentage and price below the same product name, before haggling."""
+    if not leg.get("buy_city") or state.get("buy_page_price_city") != leg["buy_city"]:
+        return
+    offers = {item["name"]: item for item in leg.get("purchase_candidates") or []}
+    raw = _ocr_entries_from_detail(getattr(argv, "reco_detail", None), include_score=True)
+    entries = [e for e in raw if trusted_entry(e, min_score=.7)]
+    for name, entry in trade_good_labels(raw, _known_buy_goods_for_city(leg["buy_city"])).items():
+        if name not in offers or not 700 <= entry["center_x"] < 855:
+            continue
+        base = int(offers[name].get("base_price") or 0)
+        if not base:
+            continue
+        y = entry["center_y"]
+        percentages = {
+            int(m[1]) for e in entries
+            if 720 <= e["center_x"] < 815 and 14 <= e["center_y"] - y <= 45
+            and (m := re.fullmatch(r"(\d{2,3})[%％]", clean_text(e["text"])))
+        }
+        if len(percentages) != 1:
+            continue
+        percent = percentages.pop()
+        if not 50 <= percent <= 200:
+            continue
+        expected = js_round(base * percent / 100)
+        price = _manual_two_city_trade_amount(entries, 770, int(y) + 46, 85, 33)
+        if price is None:
+            # The price of the bottom row can be clipped, but the percentage
+            # and town-specific base still determine its unit price.
+            if y + 60 < 630:
+                continue
+            price = expected
+        if abs(price - expected) > 1:
+            continue
+        state.setdefault("buy_page_prices", {})[name] = price
+
+
+def _manual_two_city_apply_offer_prices(
+    state: dict[str, Any], leg: dict[str, Any], *, checkout: bool = False,
+) -> dict[str, Any]:
+    """Reprice this cart only. Keep API data intact for later legs and settlement comparisons."""
+    prices = state.get("buy_page_prices") or {}
+    if leg.get("buy_city") != state.get("buy_page_price_city"):
+        return leg
+    # Reintroducing an already skipped row after scrolling past it can block
+    # every remaining row. Retain only this cart's exclusions across pages,
+    # including the return to page one. Checkout always prices the actual cart.
+    scan = state.get("buy_selection_price_exclusions") if not checkout else None
+    if scan and scan["marker"] != _manual_two_city_leg_run_marker(state, leg):
+        scan = None
+    excluded = dict(scan["items"]) if scan else {}
+    market = (state.get("result") or {}).get("market")
+    if market and not _manual_two_city_market_current(market):
+        # An expired destination quote cannot prove that today's cart is unprofitable.
+        prices = {}
+    if not prices and not excluded:
+        return leg
+    discount = (state.get("buy_page_final_bargain") if checkout else None)
+    if discount is None:
+        discount = _manual_two_city_buy_bargain_percent(leg)
+    candidates = []
+    for item in leg.get("purchase_candidates") or []:
+        name = item["name"]
+        if name in excluded:
+            continue
+        if name not in prices or not item.get("sell_price"):
+            candidates.append(item)
+            continue
+        price = js_round(prices[name] * (1 - discount / 100))
+        sale = int(item["sell_price"])
+        buy_tax = state.get("buy_page_tax_rate")
+        if buy_tax is None:
+            buy_tax = float(item.get("buy_tax_rate") or 0)
+        sell_tax = float(item.get("sell_tax_rate") or 0)
+        taxable = sale if item.get("special_currency_pair") else max(0, sale - price)
+        receipt = sale - taxable * sell_tax
+        margin = js_round(receipt - price * (1 + buy_tax))
+        # A price tick can make one selected line less profitable. Keep the
+        # selection and evaluate the whole cart against its actual total.
+        if margin <= 0 and not checkout and name not in (state.get("selected_buy_goods") or []):
+            excluded[name] = {"page": prices[name], "after_bargain": price, "sale": sale, "margin": margin}
+            continue
+        candidates.append({**item, "buy_price": price, "single_profit": margin, "buy_tax_rate": buy_tax})
+    if scan:
+        scan["items"] = excluded
+    candidates.sort(key=lambda item: -int(item.get("single_profit") or 0))
+    # A page supplies only a subset of the store's prices. Reranking the scan
+    # after each scroll can defer the best row on BOTH pages to the other one.
+    # Keep the route's order for traversal, and filter ineligible items. The
+    # updated margins still drive stock planning and the final profit check.
+    eligible = [name for name in (leg.get("goods") or []) if name not in excluded]
+    if excluded and state.get("buy_page_logged_exclusions") != excluded:
+        state["buy_page_logged_exclusions"] = excluded
+        _append_user_log(
+            MANUAL_TWO_CITY_TASK_ENTRY,
+            f"按进货页单价及砍价 {discount:g}% 重算，跳过预计无利润的{'、'.join(excluded)}。"
+            f"剩余计划商品为{'、'.join(eligible) or '无'}。",
+            event="manual_two_city_page_price_exclusions", data={"prices": prices, "excluded": excluded},
+        )
+    return {
+        **leg, "goods": eligible, "purchase_candidates": candidates, "excluded_prices": excluded,
+        "goods_detail": [item for item in leg.get("goods_detail") or [] if item["name"] in eligible],
+    }
+
+
+def _manual_two_city_price_selected_loads(
+    leg: dict[str, Any], loads: dict[str, int], *, include_losses: bool = False,
+) -> dict[str, Any] | None:
+    """Price only the lots confirmed by cart deltas, without changing the account's normal stock."""
+    offers = {item["name"]: item for item in leg.get("purchase_candidates") or [] if item.get("name")}
+    cost = profit = 0
+    for name, count in loads.items():
+        offer = offers.get(name) or {}
+        price = int(offer.get("buy_price") or 0)
+        margin = int(offer.get("single_profit") or 0)
+        if count <= 0 or price <= 0 or offer.get("single_profit") is None or (margin <= 0 and not include_losses):
+            return None
+        # The preview is tax-inclusive. Compare it against projected receipts,
+        # adding purchase tax back to the planner's already net unit margin.
+        cost += price * count * (1 + float(offer.get("buy_tax_rate") or 0))
+        profit += margin * count
+    if not loads:
+        return None
+    return {"goods": dict(loads), "total": sum(loads.values()), "cost": js_round(cost), "profit": profit}
+
+
 @AgentServer.custom_action("manual_two_city_business_confirm_buy_selection")
 class ManualTwoCityBusinessConfirmBuySelectionAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
-        leg = _manual_two_city_active_leg()
+        leg = _manual_two_city_apply_offer_prices(state, _manual_two_city_active_leg())
+        if state.get("buy_selection_cargo_error"):
+            _append_user_log(
+                MANUAL_TWO_CITY_TASK_ENTRY, f"选货停止：{state['buy_selection_cargo_error']}。",
+                level="error", event="manual_two_city_confirm_buy_selection_cargo_unconfirmed",
+            )
+            return False
+        if state.get("buy_selection_market_stock_error"):
+            _append_user_log(
+                MANUAL_TWO_CITY_TASK_ENTRY, f"按行情补货失败：{state['buy_selection_market_stock_error']}。",
+                level="error", event="manual_two_city_market_stock_unconfirmed",
+            )
+            return False
         quick_cancel_failure = state.pop("buy_selection_quick_cancel_failed", None)
         if quick_cancel_failure:
             _append_user_log(
@@ -15592,6 +17915,10 @@ class ManualTwoCityBusinessConfirmBuySelectionAction(CustomAction):
         selected = [str(item) for item in (state.get("selected_buy_goods") or []) if str(item).strip()]
         actual_loads = _manual_two_city_selected_buy_actual_loads(state)
         planned_total = _manual_two_city_planned_goods_total(leg)
+        market_stock = state.get("buy_selection_market_stock")
+        if market_stock:
+            planned_goods = list(market_stock["lots"])
+            planned_total = market_stock["expected_load"]
         if state.get("buy_selection_replan_pending"):
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
@@ -15618,13 +17945,20 @@ class ManualTwoCityBusinessConfirmBuySelectionAction(CustomAction):
                 },
             )
             return False
-        cargo_load, texts = _manual_two_city_probe_buy_page_cargo_load(
-            context,
-            "ManualTwoCityConfirmBuySelectionCargo",
+        last_cargo = state.get("buy_selection_last_cargo_load")
+        cargo_load, texts, samples = _manual_two_city_probe_buy_page_cargo_load_with_retry(
+            context, "ManualTwoCityConfirmBuySelectionCargo",
+            expected_capacity=_manual_two_city_cargo_capacity(last_cargo),
         )
-        if cargo_load is None and isinstance(state.get("buy_selection_last_cargo_load"), dict):
-            cargo_load = dict(state.get("buy_selection_last_cargo_load") or {})
-        if not selected:
+        if cargo_load is None and samples:
+            _append_user_log(
+                MANUAL_TWO_CITY_TASK_ENTRY, "买入前读到的货仓容量与选货时不一致，停止买入。",
+                level="error", event="manual_two_city_pre_buy_capacity_mismatch",
+                data={"last_cargo": last_cargo, "samples": samples},
+            )
+            return _manual_two_city_stop_checkout(state, "货仓容量前后不一致，停止买入。")
+        bulk_selected = bool((state.get("buy_selection_quick_all_buy") or {}).get("ok"))
+        if not selected and not bulk_selected:
             capacity_limited_with_existing_cargo = False
             if state.get("buy_selection_capacity_limited") and isinstance(cargo_load, dict):
                 try:
@@ -15665,25 +17999,27 @@ class ManualTwoCityBusinessConfirmBuySelectionAction(CustomAction):
             return False
 
         if cargo_load is None:
-            _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
-                "买入前选货复核：未能读取右侧载货量，已选商品非空，继续进入砍价/买入。",
-                level="warning",
-                event="manual_two_city_confirm_buy_selection_cargo_unreadable",
-                data={"leg": leg, "selected": selected, "actual_loads": actual_loads, "texts": texts[:20]},
-            )
-            _json_payload(
-                "manual_two_city_business_confirm_buy_selection",
-                {"ok": True, "reason": "cargo_unreadable", "leg": leg, "selected": selected, "actual_loads": actual_loads},
-            )
-            return True
+            return _manual_two_city_stop_checkout(state, "无法重新读取选货后的货仓，停止买入。")
 
         capacity = int(cargo_load.get("capacity") or 0)
         used = int(cargo_load.get("used") or 0)
-        planned_ratio = planned_total / capacity if capacity > 0 else 0
+        initial = state.get("buy_selection_initial_cargo_load") or (state.get("buy_selection_quick_all_buy") or {}).get("before_cargo")
+        initial_used = int(initial["used"] if initial else (market_stock or {}).get("initial_used", 0))
+        added = used - initial_used
+        if (capacity <= 0 or used > capacity or added <= 0
+                or (initial and int(initial["capacity"]) != capacity)
+                or (last_cargo and int(last_cargo["used"]) != used)
+                or (initial and not bulk_selected and (
+                    set(actual_loads) != set(selected) or any(q <= 0 for q in actual_loads.values())
+                    or sum(actual_loads.values()) != added
+                ))):
+            return _manual_two_city_stop_checkout(
+                state, f"货仓复核不符，原有 {initial_used}，本次新增 {added}，逐项记录 {sum(actual_loads.values())}，停止买入。",
+            )
+        planned_ratio = planned_total / (capacity - initial_used)
         actual_ratio = used / capacity if capacity > 0 else 0
         strict = capacity > 0 and planned_ratio >= POST_BUY_CARGO_VERIFY_PLANNED_RATIO
-        planned_load_ratio = used / planned_total if planned_total > 0 else 1
+        planned_load_ratio = added / planned_total if planned_total > 0 else 1
         capacity_ok = (not strict) or actual_ratio >= POST_BUY_CARGO_VERIFY_PASS_RATIO
         planned_load_ok = planned_total <= 0 or planned_load_ratio >= POST_BUY_CARGO_VERIFY_PLANNED_LOAD_PASS_RATIO
         capacity_limited_ok = (
@@ -15691,16 +18027,68 @@ class ManualTwoCityBusinessConfirmBuySelectionAction(CustomAction):
             and used > 0
             and (bool(selected) or _manual_two_city_existing_cargo_limited_buy(state))
         )
-        skip_restock_quick_buy = bool(state.get("buy_selection_skip_restock_quick_buy")) and bool(selected)
+        skip_restock_quick_buy = bool(state.get("buy_selection_skip_restock_quick_buy")) and bulk_selected
         missing = [good for good in planned_goods if good not in selected]
+        empty = state.pop("buy_selection_zero_stock", None)
+        if empty:
+            if (market_stock or bulk_selected or initial_used or not missing or not selected
+                    or not _manual_two_city_no_pending_books(state, leg)
+                    or empty["marker"] != _manual_two_city_leg_run_marker(state, leg)
+                    or empty["goods"] != sorted(missing) or empty["selected"] != actual_loads
+                    or not set(missing) <= set(state.get("buy_selection_no_delta_goods") or [])):
+                return _manual_two_city_stop_checkout(state, "临时缺货商品与本次购物车不一致，停止买入。")
         book_shortfall = _manual_two_city_buy_book_shortfall(state, leg)
         book_shortfall_ok = bool(book_shortfall) and used > 0 and not missing
-        passed = skip_restock_quick_buy or capacity_limited_ok or book_shortfall_ok or (capacity_ok and planned_load_ok)
+        passed = skip_restock_quick_buy or capacity_limited_ok or book_shortfall_ok or (
+            capacity_ok and planned_load_ok and (not missing or bulk_selected or _manual_two_city_cargo_load_full(cargo_load))
+        )
+        if market_stock:
+            passed = _manual_two_city_market_load_verified(state, cargo_load)
+        projection = _manual_two_city_price_selected_loads(leg, actual_loads, include_losses=True)
+        planned_lots = market_stock["lots"] if market_stock else _manual_two_city_planned_goods_loads(leg)
+        # A complete itemized order can legitimately fill 95–98% of the train.
+        # The load ratio must not demand goods that were never in this plan.
+        # Only bypass the ratio if the last click and fresh cart agree and
+        # every product reached its own target, not just the aggregate total.
+        itemized = bool(
+            not market_stock and not bulk_selected and initial
+            and len(selected) == len(set(selected)) == len(planned_goods) == len(planned_lots)
+            and set(actual_loads) == set(planned_goods) == set(planned_lots)
+            and sum(planned_lots.values()) == planned_total
+        )
+        complete_order = bool(
+            not passed and not capacity_ok and itemized
+            and last_cargo and last_cargo.get("capacity") == capacity
+            and 0 <= initial_used < capacity and 0 < planned_total <= added
+            and selected == planned_goods
+            and all(actual_loads[name] >= count for name, count in planned_lots.items())
+        )
+        if complete_order and added == planned_total:
+            passed = True
+        if empty or (complete_order and added > planned_total) or (itemized and added < planned_total):
+            # A changed stock reading is valid only if a separate fresh read agrees
+            # with every individual selection delta. Never persist this as a normal lot.
+            again, _, _ = _manual_two_city_probe_buy_page_cargo_load_with_retry(
+                context, "ManualTwoCityRecheckReducedStock", expected_capacity=capacity,
+            )
+            if not again or int(again["used"]) != used or again.get("capacity") != capacity:
+                return _manual_two_city_stop_checkout(state, "实际库存与计划不同，二次复核时仓量不一致，停止买入。")
+            passed = True
+            estimate = f"本次预计利润 {projection['profit']:,}" if projection else "当前行情不完整，付款前按实选数量复核"
+            reason = f"{'、'.join(missing)} 已核实可补充且库存为 0，本单跳过" if empty else (
+                "计划商品已选齐，库存高于预估" if added > planned_total else "计划商品已选齐，库存低于预估"
+            )
+            _append_user_log(
+                MANUAL_TWO_CITY_TASK_ENTRY,
+                f"{reason}，按实选 {added}/{planned_total} 件重算，{estimate}。",
+                event="manual_two_city_rechecked_available_stock",
+                data=projection or {"goods": actual_loads, "total": added},
+            )
         if not passed:
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
                 (
-                    f"买入前选货复核：实际已选载量 {used}/{capacity}，计划 {planned_total}/{capacity}，"
+                    f"买入前选货复核：原有 {initial_used}，新增 {added}，计划新增 {planned_total}，合计 {used}/{capacity}，"
                     "实际载量低于计划或未达到满仓要求，停止买入。"
                 ),
                 level="error",
@@ -15734,20 +18122,39 @@ class ManualTwoCityBusinessConfirmBuySelectionAction(CustomAction):
                     "planned_total": planned_total,
                 },
             )
-            return False
+            return _manual_two_city_stop_checkout(state, f"选货复核失败，计划新增 {planned_total}，实际新增 {added}，停止买入。")
 
+        stock_changes = {
+            good: {"planned": planned_lots[good], "selected": quantity}
+            for good, quantity in actual_loads.items()
+            if good in planned_lots and planned_lots[good] != quantity
+        }
+        # A visit can have more or less stock than the permanent account
+        # estimate. Keep this cart's quantities separate from normal inventory.
+        stock_note = ""
+        if stock_changes:
+            # Replace the transient restock estimate only after the sum of
+            # the per-item increases agrees with the independent cart read.
+            if market_stock and sum(actual_loads.values()) == added:
+                market_stock["lots"] = dict(actual_loads)
+                market_stock["expected_load"] = added
+            stock_note = " 本单按实选数量重算，" + "、".join(
+                f"{good} {row['planned']}→{row['selected']} 件" for good, row in stock_changes.items()
+            ) + "。"
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
             (
-                f"买入前选货复核：实际已选载量 {used}/{capacity}，计划 {planned_total}/{capacity}，"
-                f"已选 {len(selected)}/{len(planned_goods)}。"
-                f"{' 载量已满，剩余计划商品按实际满仓跳过。' if missing and _manual_two_city_cargo_load_full(cargo_load) else ''}"
-                f"{' 进货书不足，已按实际可购库存通过复核。' if book_shortfall_ok else ''}"
+                f"买入前选货复核：原有 {initial_used}，新增 {added}，计划新增 {planned_total}，合计 {used}/{capacity}，"
+                + ("已确认全部买入。" if bulk_selected else f"已选 {len(selected)}/{len(planned_goods)}。")
+                + stock_note
+                + (f" {message}。" if missing and (message := _manual_two_city_cargo_full_message(cargo_load)) else "")
+                + f"{' 进货书不足，已按实际可购库存通过复核。' if book_shortfall_ok else ''}"
             ),
             level="warning" if book_shortfall_ok else "info",
             event="manual_two_city_confirm_buy_selection_ok",
             data={
                 "leg": leg,
+                "stock_changes": stock_changes,
                 "selected": selected,
                 "missing": missing,
                 "actual_loads": actual_loads,
@@ -15763,10 +18170,15 @@ class ManualTwoCityBusinessConfirmBuySelectionAction(CustomAction):
                 "book_shortfall": book_shortfall,
                 "book_shortfall_ok": book_shortfall_ok,
                 "strict": strict,
+                "complete_itemized_order": complete_order,
+                "initial_used": initial_used,
+                "added": added,
+                "projection": projection,
                 "texts": texts[:20],
             },
         )
         state["buy_selection_verified_cargo_load"] = dict(cargo_load)
+        state["buy_selection_rechecked_plan"] = projection
         _json_payload(
             "manual_two_city_business_confirm_buy_selection",
             {
@@ -15786,6 +18198,11 @@ class ManualTwoCityBusinessConfirmBuySelectionAction(CustomAction):
 class ManualTwoCityBusinessBuyGoodsMissingAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
+        if state.get("buy_selection_verification_error"):
+            return False
+        reason = state.get("buy_selection_cargo_error") or state.get("buy_selection_market_stock_error")
+        if reason:
+            return _manual_two_city_stop_checkout(state, f"选货复核失败，{reason}，停止买入。")
         city = normalize_city_name(str(state.get("buy_selection_replan_city") or "").strip())
         missing = [str(item) for item in (state.get("buy_selection_replan_missing") or []) if str(item).strip()]
         locked = [str(item) for item in (state.get("buy_selection_replan_locked") or []) if str(item).strip()]
@@ -15837,7 +18254,7 @@ class ManualTwoCityBusinessBuyGoodsMissingAction(CustomAction):
             retry_counts[city] = retry_count + 1
         state["selected_buy_goods"] = []
         state["buy_selection_replan_pending"] = False
-        ok = _manual_two_city_recalculate_after_product_scan(city)
+        ok = _manual_two_city_recalculate_at_station(city, reason="买入商品复核")
         if not ok:
             _json_payload(
                 "manual_two_city_business_buy_goods_missing",
@@ -15868,12 +18285,1020 @@ class ManualTwoCityBusinessBuyGoodsMissingAction(CustomAction):
         return True
 
 
+def _manual_two_city_trade_amount(entries: list[dict[str, Any]], x: int, y: int, width: int, height: int) -> int | None:
+    fields = [item["text"] for item in entries
+              if x <= item["center_x"] < x + width and y <= item["center_y"] < y + height]
+    value = unique_value(parse_amount(text) for text in fields)
+    # A detached minus is common before a highlighted profit. Never
+    # silently discard it when recognizing the adjacent integer.
+    if value is not None and any(normalize_number(text) in {"-", "–", "—", "﹣"} for text in fields):
+        return -abs(value)
+    return value
+
+
+def _settlement_tax_rates(entries: list[dict[str, Any]], left: int) -> set[int]:
+    rates = set()
+    for entry in entries:
+        if not (left <= entry["center_x"] < left + 235 and 495 <= entry["center_y"] < 528):
+            continue
+        text = normalize_number(entry["text"])
+        # OCR sometimes detaches the percentage label from the tax amount.
+        label = re.fullmatch(r"[(（]?([0-9.]+%)税率[)）]?", text)
+        rate = tax_rate_units(label[1] if label else text)
+        if rate is not None:
+            rates.add(rate)
+    return rates
+
+
+def _sell_profit_rows(entries: list[dict[str, Any]]) -> list[int | None]:
+    return [_manual_two_city_trade_amount(entries, 895, y, 82, 21) for y in (366, 387, 408, 429)]
+
+
+def _sell_ranking_fields(entries: list[dict[str, Any]]) -> list[int | None] | None:
+    """Only the ranking column may include a short label and a colon before a signed amount."""
+    rows = []
+    for y in (366, 387, 408, 429):
+        values = set()
+        minus = False
+        for item in entries:
+            if not (880 <= item["center_x"] < 977 and y <= item["center_y"] < y + 21):
+                continue
+            text = normalize_number(item["text"])
+            if text in {"-", "–", "—", "﹣"}:
+                minus = True
+                continue
+            if item["center_x"] < 895:
+                continue
+            # PC can split the third name into two OCR boxes, leaving
+            # "阿：161,112" inside the amount column. Never trim arbitrary text.
+            match = re.fullmatch(r"[\u4e00-\u9fff]{0,2}[:：]([+-]?\d{1,3}(?:,\d{3})+)", text)
+            value = parse_amount(match[1] if match else text)
+            if value is not None:
+                values.add(value)
+        if len(values) > 1 or (minus and not values):
+            return None
+        amount = next(iter(values), None)
+        rows.append(-abs(amount) if minus else amount)
+    return rows
+
+
+def _sell_confirmed_ranking(
+    frames: list[list[dict[str, Any]]], preview: dict[str, Any], first: dict[str, Any], tax: int,
+) -> list[int] | None:
+    """Corroborate a complete ranking from one frame. Other frames can only veto it."""
+    expected, rate = preview.get("profit"), preview.get("tax_rate_bp")
+    if (not expected or expected <= 0 or rate is None or first.get("tax_rate_bp") != rate
+            or first.get("trade_exp") != expected or tax != (expected * rate + 5000) // 10000):
+        return None
+    complete = None
+    observed = [first["rows"]]
+    for entries in frames:
+        if not _settlement_side_matches(entries, "sell"):
+            continue
+        rows = _sell_ranking_fields(entries)
+        if rows is None:
+            return None
+        observed.append(rows)
+        if (None not in rows and sum(rows) == expected
+                and _manual_two_city_trade_amount(entries, 555, 528, 235, 37) == preview["total"]
+                and _manual_two_city_trade_amount(entries, 555, 495, 235, 33) == tax
+                and _settlement_tax_rates(entries, 555) == {rate}
+                and _manual_two_city_trade_amount(entries, 835, 171, 123, 36) == expected):
+            complete = rows
+    if complete and all(value is None or value == amount
+                        for row in observed for value, amount in zip(row, complete)):
+        return complete
+    return None
+
+
+def _buy_tax_matches_cart(
+    entries: list[dict[str, Any]], preview: dict[str, Any], subtotal: int,
+) -> bool:
+    """Reconcile the entire submitted basket and each of the three named receipt rows."""
+    goods = preview.get("goods") or {}
+    prices = preview.get("cart_unit_prices") or {}
+    load = preview.get("load") or {}
+    if not all(isinstance(field, dict) for field in (goods, prices, load)):
+        return False
+    if (len(goods) < 4 or not all(type(n) is int and n > 0 and type(prices.get(k)) is int
+                                  and prices[k] > 0 for k, n in goods.items())
+            or sum(goods.values()) != load.get("delta")
+            or sum(prices[k] * n for k, n in goods.items()) != subtotal):
+        return False
+    seen = set()
+    for y in (360, 387, 414):
+        row = [e for e in entries if y <= e["center_y"] < y + 27]
+        names = [clean_text(e["text"]).strip("■") for e in row if 770 <= e["center_x"] < 895]
+        units = [parse_integer(e["text"]) for e in row if 895 <= e["center_x"] < 971]
+        amounts = [parse_integer(e["text"]) for e in row if 971 <= e["center_x"] < 1091]
+        if len(names) != 1 or names[0] in seen or names[0] not in goods:
+            return False
+        name = names[0]
+        if units != [prices[name]] or amounts != [prices[name] * goods[name]]:
+            return False
+        seen.add(name)
+    return True
+
+
+def _buy_tax_matches_split_label(
+    entries: list[dict[str, Any]], preview: dict[str, Any], total: int, tax: int,
+) -> bool:
+    """Corroborate a directly read tax, never rewrite a rate or infer a missing amount."""
+    rate = preview.get("tax_rate_bp")
+    if not (preview.get("side") == "buy" and preview.get("dispatched") and preview.get("selected")
+            and not preview.get("transfer") and preview.get("buy_leg")
+            and preview["buy_leg"] == _manual_two_city_leg_run_marker()
+            and isinstance(rate, int) and 0 < rate <= 10000 and tax > 0
+            and _settlement_side_matches(entries, "buy")):
+        return False
+    column = [e for e in entries if 875 <= e["center_x"] < 1110]
+    row = sorted((e for e in column if 495 <= e["center_y"] < 528), key=lambda e: e["center_x"])
+    if (len(row) not in (2, 3) or not all(e.get("w", 0) > 0 and "x" in e for e in row)
+            or parse_integer(row[0]["text"]) != tax
+            or row[0]["x"] + row[0]["w"] > row[1]["x"]
+            or abs(row[0]["center_y"] - row[1]["center_y"]) > 8):
+        return False
+    other = None
+    if len(row) == 2:
+        if normalize_number(row[1]["text"]) != "0%税率":
+            return False
+    else:
+        # The percentage and a digit attached to 税率 can claim the same
+        # pixels. A clean rate (including 15%) is never eligible for this.
+        label, suffix = row[1:]
+        overlap = label["x"] + label["w"] - suffix["x"]
+        other = tax_rate_units(label["text"])
+        if (not re.fullmatch(r"[0-9]{1,2}\.[0-9]%", normalize_number(label["text"]))
+                or not re.fullmatch(r"[0-9]税率[)）]?", normalize_number(suffix["text"]))
+                or not 1 <= overlap <= min(12, label["w"] // 3, suffix["w"] // 3)
+                or abs(label["center_y"] - suffix["center_y"]) > 5
+                or not other or other == rate or preview.get("retried")):
+            return False
+    headline = [e for e in column if 528 <= e["center_y"] < 565]
+    if len(headline) != 1 or parse_amount(headline[0]["text"]) != total:
+        return False
+    # One independent box per ranking slot including the aggregate. No
+    # borrowing subtotals from a previous animation frame or another order.
+    if not any(e["text"].strip() == "其他" and 770 <= e["center_x"] < 895
+               and 441 <= e["center_y"] < 468 for e in entries):
+        return False
+    subtotal = 0
+    previous_bottom = 0
+    for y in (360, 387, 414, 441):
+        cells = [e for e in entries if 971 <= e["center_x"] < 1091 and y <= e["center_y"] < y + 27]
+        if len(cells) != 1 or cells[0].get("h", 0) <= 0 or cells[0].get("y", -1) < previous_bottom:
+            return False
+        amount = parse_integer(cells[0]["text"])
+        if not amount:
+            return False
+        previous_bottom = cells[0]["y"] + cells[0]["h"]
+        subtotal += amount
+    if total - subtotal != tax or tax != (subtotal * rate + 5000) // 10000:
+        return False
+    return other is None or (
+        tax != (subtotal * other + 5000) // 10000 and _buy_tax_matches_cart(entries, preview, subtotal)
+    )
+
+
+def _settlement_tax(
+    entries: list[dict[str, Any]], preview: dict[str, Any], buying: bool, total: int | None,
+    profit: int | None, raw_tax: int | None,
+) -> tuple[int | None, str]:
+    """Reconcile the tax row without feeding estimates back into checkout."""
+    rates = _settlement_tax_rates(entries, 875 if buying else 555)
+    same_total = total is not None and total > 0 and total == preview.get("total")
+    # A missing headline cannot turn two conflicting rates into a clean
+    # direct reading. It never qualifies the receipt for reconciliation.
+    if same_total or (buying and total is None and rates):
+        rates.add(preview.get("tax_rate_bp"))
+    rates.discard(None)
+    if len(rates) > 1 or (raw_tax is not None and raw_tax < 0):
+        if (buying and same_total and raw_tax is not None and len(rates) == 2
+                and _buy_tax_matches_split_label(entries, preview, total, raw_tax)):
+            return raw_tax, "subtotals"
+        return None, "unverified"
+    direct = (raw_tax, "read") if raw_tax is not None else (None, "unverified")
+    rate = next(iter(rates), None)
+    if buying and total is not None:
+        # Three item lines plus the aggregate labelled 其他. Each must be
+        # independently present. Do not assume a missing line is worth zero.
+        amounts = [_manual_two_city_trade_amount(entries, 971, y, 120, 27)
+                   for y in (360, 387, 414, 441)]
+        if all(v is not None and v >= 0 for v in amounts):
+            subtotal = sum(amounts)
+            difference = total - subtotal
+            if same_total and rate is not None and difference == (subtotal * rate + 5000) // 10000:
+                return (difference, "subtotals") if raw_tax != difference else direct
+            if rate is None and raw_tax != difference:
+                return None, "unverified"
+        if rate is not None and raw_tax is not None:
+            # At an exact half coin the game rounds up. A symmetric tolerance
+            # also accepts a truncated digit at exactly that boundary.
+            if ((total - raw_tax) * rate + 5000) // 10000 != raw_tax:
+                return None, "unverified"
+    elif not buying and rate is not None and profit is not None and raw_tax is not None:
+        if (max(profit, 0) * rate + 5000) // 10000 != raw_tax:
+            return None, "unverified"
+    return direct
+
+
+def _manual_two_city_record_settlement(
+    side: str, entries: list[dict[str, Any]], *, sale_frames: list[list[dict[str, Any]]] | None = None,
+) -> None:
+    # Read the stable report just before dismissal. On its first animation
+    # frame the total and taxes may still be counting up.
+    state = _manual_two_city_state()
+    preview = state.pop("trade_preview", {})
+    if preview.get("side") != side:
+        preview = {}
+    buying = side == "buy"
+    x = 875 if buying else 555
+    total = _manual_two_city_trade_amount(entries, x, 528, 235, 37)
+    tax = _manual_two_city_trade_amount(entries, x, 495, 235, 33)
+    profit = None if buying else _manual_two_city_trade_amount(entries, 975, 484, 170, 55)
+    # The closing crop may lose the final digit. Accept the earlier full
+    # report only when both settled amounts and the preview corroborate it.
+    earlier = state.pop("sell_report_first_read", {})
+    # Every submission (including a retry) owns a fresh preview object. Equal
+    # amounts alone cannot distinguish two orders on the same route.
+    rate = preview.get("tax_rate_bp")
+    closing_rates = _settlement_tax_rates(entries, 555) if not buying else set()
+    report_rates = closing_rates | ({rate, earlier.get("tax_rate_bp")} - {None})
+    same_report = (
+        not buying and earlier.get("preview") is preview
+        and earlier.get("leg") == _manual_two_city_leg_run_marker(state)
+        and not earlier.get("tax_rate_conflict") and len(report_rates) <= 1
+        and total is not None and tax is not None
+        and earlier.get("total") == total == preview.get("total") and earlier.get("tax") == tax
+    )
+    first_profit = earlier.get("profit")
+    if (same_report and profit is None and first_profit is not None and first_profit == preview.get("profit")
+            and (not report_rates or tax == (max(0, first_profit) * next(iter(report_rates)) + 5000) // 10000)):
+        profit = first_profit
+    first_rows_used = False
+    confirmed_rows = None
+    if not buying and total is not None and total == preview.get("total") and profit != preview.get("profit"):
+        # A cropped 总利润 may be a plausible integer. Require all four
+        # signed ranking lines, the same order and the actual tax to agree.
+        profits = _sell_profit_rows(entries)
+        if (rate is not None and closing_rates <= {rate} and None not in profits and sum(profits) == preview.get("profit")
+                and tax == (max(0, sum(profits)) * rate + 5000) // 10000):
+            profit = sum(profits)
+        elif same_report and profit is None and preview.get("dispatched") and preview.get("selected"):
+            # Ranking rows may settle before the animated headline. Use one
+            # complete frame only. Never fill holes by joining two partial lists.
+            first = earlier["rows"]
+            if (rate is not None and earlier["tax_rate_bp"] == rate
+                    and closing_rates == {rate}
+                    and None not in first
+                    and all(v is None or v == old for v, old in zip(profits, first))
+                    and 0 < sum(first) == preview.get("profit") == earlier["trade_exp"]
+                    == _manual_two_city_trade_amount(entries, 835, 171, 123, 36)
+                    and tax == (sum(first) * rate + 5000) // 10000):
+                profit = sum(first)
+                first_rows_used = True
+            elif (closing_rates == {rate}
+                  and _manual_two_city_trade_amount(entries, 835, 171, 123, 36) == preview.get("profit")):
+                confirmed_rows = _sell_confirmed_ranking([*(sale_frames or []), entries], preview, earlier, tax)
+                if confirmed_rows:
+                    profit = sum(confirmed_rows)
+    raw_tax = tax
+    tax, tax_source = _settlement_tax(entries, preview, buying, total, profit, raw_tax)
+    mismatches = []
+    for field, label, actual in (("total", "总价", total), ("profit", "利润", profit)):
+        if actual is not None and preview.get(field) is not None and preview[field] != actual:
+            mismatches.append(f"{label}预览 {preview[field]:,}，成交 {actual:,}")
+    rows = []
+    price_notes = []
+    if buying:
+        leg = _manual_two_city_active_leg()
+        offers = {item["name"]: item for item in leg.get("purchase_candidates") or [] if item.get("name")}
+        current_prices = preview.get("cart_unit_prices") or {}
+        for entry in entries:
+            if not (770 <= entry["center_x"] < 895 and 357 <= entry["center_y"] < 460):
+                continue
+            name = clean_text(entry["text"]).strip("■")
+            if name not in offers:
+                continue
+            y = int(entry["center_y"]) - 12
+            price = _manual_two_city_trade_amount(entries, 895, y, 76, 25)
+            subtotal = _manual_two_city_trade_amount(entries, 971, y, 120, 25)
+            quantity = subtotal // price if price and subtotal and subtotal % price == 0 else None
+            reference = None if preview.get("transfer") else offers[name].get("buy_price")
+            quoted = current_prices.get(name)
+            rows.append({
+                "name": name, "price": price, "subtotal": subtotal, "quantity": quantity,
+                "reference_price": reference, "cart_price": quoted,
+            })
+            if price and quoted and quoted != price:
+                mismatches.append(f"{name}本单核价 {quoted:,}，成交单价 {price:,}")
+            if price and reference and reference != price:
+                note = f"{name}接口参考价 {reference:,}，成交单价 {price:,}"
+                price_notes.append(note)
+            planned = (preview.get("goods") or {}).get(name)
+            if quantity and planned and quantity != planned:
+                mismatches.append(f"{name}已选 {planned}，成交 {quantity}")
+    report = {
+        "side": side, "total": total, "tax": tax, "profit": profit, "rows": rows,
+        "tax_source": tax_source, "tax_ocr": raw_tax,
+        "preview": preview, "mismatches": mismatches, "reference_differences": price_notes,
+    }
+    if first_rows_used:
+        report.update(profit_source="first_report_rows", profit_rows=earlier["rows"])
+    elif confirmed_rows:
+        report.update(profit_source="verified_report_rows", profit_rows=confirmed_rows)
+    state[f"last_{side}_settlement"] = report
+    note = "买入" if buying else "卖出"
+    note += f"结算，总价 {total:,}" if total is not None else "结算，未读到总价"
+    if tax is not None:
+        note += f"，税额 {tax:,}"
+        if tax_source == "subtotals":
+            note += "（按四行小计、总价和税率核实）"
+    else:
+        note += "，税额未核实"
+    if profit is not None:
+        note += f"，本次全部售出商品总利润 {profit:,}"
+        if first_rows_used:
+            note += "（按首帧四项利润、两帧总价与税额核实）"
+        elif confirmed_rows:
+            note += "（按同帧四项利润、贸易经验与税额核实）"
+    if not buying and preview.get("retried"):
+        note += "。行情复核后重提，以上为游戏报告金额，实收以钱包变化为准"
+    _append_user_log(
+        MANUAL_TWO_CITY_TASK_ENTRY, note + "。" + "。".join(mismatches + price_notes),
+        level="warning" if mismatches or total is None else "info",
+        event="manual_two_city_settlement", data=report,
+    )
+
+
+def _manual_two_city_transfer_overlap(
+    context: Context, image: Any, fragments: list[str], before: dict[str, Any],
+) -> tuple[int, int, int] | None:
+    # All-buy on the opening transfer has no post-selection counter yet.
+    # The old counter can constrain the original load and capacity only.
+    capacity = _manual_two_city_cargo_capacity(before)
+    left, right = fragments
+    if not capacity or right != f"{left[-1]}1{capacity}":
+        return None
+    candidate = parse_cart(f"{left}/{capacity}", buying=True)
+    if not candidate or candidate[0] != before.get("used"):
+        return None
+    if matches_numeric_strip(image[382:410, 1095:1206], left + "/"):
+        return candidate
+    # Keep text detection enabled. Reject a different count or a weak box,
+    # even when the original preview and the total looked plausible.
+    detail = _manual_two_city_ocr_detail_from_image(
+        context, "ManualTwoCityTransferCartRow", r".+", image, roi=[1100, 370, 170, 60],
+    )
+    row = _ocr_entries_from_detail(detail, verified=True)
+    if len(row) != 1 or row != _ocr_entries_from_detail(detail):
+        return None
+    return candidate if parse_cart(row[0]["text"], buying=True) == candidate else None
+
+
+def _manual_two_city_sell_button_label(
+    context: Context, image: Any, entries: list[dict[str, Any]], texts: list[str],
+) -> tuple[int, int] | None:
+    """The upload icon and 卖出 sometimes form a single OCR box. Recheck only its label."""
+    if getattr(image, "shape", ())[:2] != (720, 1280):
+        return None
+    buttons = [e for e in entries if 880 <= e["center_x"] < 1240 and 594 <= e["center_y"] < 700]
+    if len(buttons) != 1 or clean_text(buttons[0]["text"]) != "企卖出":
+        return None
+    merged = buttons[0]
+    if (not trusted_entry(merged, min_score=.7) or merged.get("score") is None
+            or not 990 <= merged.get("x", 0) <= 1020 or not 82 <= merged.get("w", 0) <= 116
+            or not 1090 <= merged["x"] + merged["w"] <= 1115
+            or not 635 <= merged["center_y"] <= 660):
+        return None
+    # A cropped label must not turn a prompt, a purchase or an unrelated
+    # suffix into a sale, even if the other candidate has a low score.
+    if _manual_two_city_texts_contain(texts, ["预计买入", "买入总价", "取消卖出", "是否确认", "重新交易", "结算报告"]):
+        return None
+    trusted = verified_exchange_entries(entries)
+    if not (any(clean_text(e["text"]) == "预计卖出" and 865 <= e["center_x"] < 1000
+                and 78 <= e["center_y"] <= 140 for e in trusted)
+            and any(clean_text(e["text"]).startswith("卖出总价") and 860 <= e["center_x"] < 1030
+                    and 565 <= e["center_y"] < 601 for e in trusted)):
+        return None
+    hit, labels, _ = _manual_two_city_ocr_entries_from_image(
+        context, "ManualTwoCityCheckoutSellButtonLabel", r".+", image,
+        roi=[1046, 627, 61, 42], include_score=True,
+    )
+    if not hit or len(labels) != 1:
+        return None
+    label = labels[0]
+    if (clean_text(label["text"]) == "卖出" and label.get("score") is not None
+            and trusted_entry(label, min_score=.90) and 1062 <= label["center_x"] <= 1090
+            and 635 <= label["center_y"] <= 660):
+        return int(label["center_x"]), int(label["center_y"])
+    return None
+
+
+def _manual_two_city_trade_preview(
+    context: Context, side: str, *, full_frame: bool = False,
+    frame: tuple[bool, list[dict[str, Any]], list[str]] | None = None,
+    snapshot: Any = None,
+) -> dict[str, Any]:
+    buying = side == "buy"
+    snapshots = []
+    _, entries, texts = frame or _manual_two_city_ocr_entries(
+        context, f"ManualTwoCityCheckout{side.title()}" + ("Full" if full_frame else ""), r".+",
+        roi=None if full_frame else [850, 78, 420, 625], include_score=True, snapshots=snapshots,
+    )
+    observed = entries
+    entries = verified_exchange_entries(observed)
+    image = snapshots[0] if snapshots else None
+    controls = {"买入", "全部买入"} if buying else {"卖出", "出售", "确认卖出", "确认出售"}
+    targets = [
+        (int(item["center_x"]), int(item["center_y"])) for item in entries
+        if 880 <= item["center_x"] < 1240 and 594 <= item["center_y"] < 700
+        and clean_text(item["text"]).strip("!！") in controls
+    ]
+    # On the 720p buy page OCR sometimes merges the trolley icon with 买入.
+    # Require both headings and a single icon+label box within the actual
+    # button. Do not accept a substring such as 取消买入 or an arbitrary icon.
+    if not targets and buying:
+        verified_texts = _verified_texts(entries)
+        if (any("买入总价" in t for t in verified_texts) and "预计买入" in verified_texts
+                and not _manual_two_city_texts_contain(verified_texts, SELL_PAGE_READY_TEXTS)):
+            targets = [
+                (int(item["center_x"]), int(item["center_y"])) for item in entries
+                if 1020 <= item["center_x"] <= 1095 and 631 <= item["center_y"] <= 668
+                and clean_text(item["text"]) == "兴买入"
+            ]
+    if not targets and not buying:
+        label = _manual_two_city_sell_button_label(
+            context, snapshot if snapshot is not None else image, observed, texts,
+        )
+        if label:
+            targets = [label]
+    if len(targets) != 1 or _manual_two_city_texts_contain(texts, ["结算报告", "是否确认", "重新交易"]):
+        raise ValueError("当前页面无法唯一确认交易按钮")
+    # The right hand cart remains in place during haggling. Read all values
+    # from one fresh frame so a retry cannot mix quantities from old quotes.
+    row = sorted((e for e in entries if in_exchange_cargo_row(e)),
+                 key=lambda e: e["center_x"])
+    fragments = [normalize_number(clean_text(e["text"])).replace("U", "0") for e in row]
+    # OCR can split "2+446 / 1170" into two boxes, or misread the slash as a separate "1".
+    if (len(fragments) in {2, 3} and re.fullmatch(r"\d{1,4}[+-]\d{1,4}", fragments[0])
+            and re.fullmatch(r"\d{3,4}", fragments[-1]) and (len(fragments) == 2 or fragments[1] in {"1", "/"})):
+        raw = fragments[0] + "/" + fragments[-1]
+    else:
+        raw = "".join(fragments)
+    raw = normalize_ratio(raw).replace("/.", "/")
+    overlap = (len(fragments) == 2 and re.fullmatch(r"\d{1,4}[+-]\d{1,4}", fragments[0])
+               and re.fullmatch(r"\d1\d{3,4}", fragments[1]))
+    if "/" not in raw:
+        state = _manual_two_city_state()
+        reference = ((state.get("buy_selection_verified_cargo_load") or state.get("buy_selection_initial_cargo_load"))
+                     if buying else (
+            state.get("sell_page_cargo") or state.get("pre_buy_cleanup_cargo")
+            or (state.get("last_verified_purchase") or {}).get("cargo_load")
+        ))
+        capacity = _manual_two_city_cargo_capacity(reference)
+        if (capacity and raw.endswith("1" + str(capacity))
+                and (not overlap or fragments[1] == "1" + str(capacity))):
+            # Use the verified capacity to disambiguate OCR 0+547 11170
+            # and 471-471 1 1170 without guessing a new quantity.
+            raw = raw[:-len(str(capacity)) - 1] + "/" + str(capacity)
+    cart = parse_cart(raw, buying=buying)
+    if not cart and (overlap or (buying and "+" in raw)) and frame is None:
+        # Compare the entire left side and separator with pixels from this
+        # frame. Do not infer a purchase from planned stock or a trimmed digit.
+        state = _manual_two_city_state()
+        reference = (state.get("buy_selection_verified_cargo_load") if buying else
+                     state.get("sell_page_cargo") or state.get("pre_buy_cleanup_cargo"))
+        capacity = _manual_two_city_cargo_capacity(reference)
+        if (buying and overlap and state.get("initial_transfer_pending") and not reference
+                and getattr(image, "shape", ())[:2] == (720, 1280)):
+            cart = _manual_two_city_transfer_overlap(
+                context, image, fragments, state.get("buy_selection_initial_cargo_load") or {},
+            )
+        elif capacity and getattr(image, "shape", ())[:2] == (720, 1280):
+            left = ""
+            if overlap and fragments[1][1:] == f"1{capacity}":
+                left = fragments[0]
+            elif buying and raw.endswith(f"1/{capacity}"):
+                initial = (state.get("buy_selection_initial_cargo_load") or {}).get("used")
+                if initial is not None:
+                    proposed = f"{initial}+{reference['used'] - initial}"
+                    if raw == f"{proposed}1/{capacity}":
+                        left = proposed
+            if left and matches_numeric_strip(image[382:410, 1095:1206], left + "/"):
+                cart = parse_cart(f"{left}/{capacity}", buying=buying)
+    if not cart and frame is None and row and ("+" if buying else "-") in raw:
+        # Re-read the value as one line on the same snapshot. A new
+        # screenshot here would mix the buttons and price of different carts.
+        state = _manual_two_city_state()
+        reference = (state.get("buy_selection_verified_cargo_load") if buying else
+                     state.get("sell_page_cargo") or state.get("pre_buy_cleanup_cargo"))
+        if reference and getattr(image, "shape", ())[:2] == (720, 1280):
+            detail = _manual_two_city_ocr_detail_from_image(
+                context, f"ManualTwoCityCheckout{side.title()}Load", r".+", image,
+                roi=[1095, 381, 158, 30], only_rec=True,
+            )
+            reread = _ocr_entries_from_detail(detail, include_score=True)
+            independent = (parse_cart(reread[0]["text"], buying=buying)
+                           if len(reread) == 1 and trusted_entry(reread[0], min_score=.7) else None)
+            if independent:
+                base, change, cap = independent
+                initial = (state.get("buy_selection_initial_cargo_load") or {}).get("used")
+                if (cap == reference.get("capacity") and
+                        ((buying and initial == base and base + change == reference.get("used"))
+                         or (not buying and base == reference.get("used") and raw.startswith(f"{base}-{change}")))):
+                    cart = independent
+    load = None
+    if cart:
+        initial, delta, capacity = cart
+        load = {"initial": initial, "delta": delta, "capacity": capacity}
+    elif buying and "+" not in raw and "-" not in raw:
+        if _manual_two_city_state().get("initial_transfer_pending"):
+            pair = unique_value(_manual_two_city_initial_load_candidates(row))
+            if pair and 0 < pair[0] <= pair[1]:
+                load = {"initial": 0, "delta": pair[0], "capacity": pair[1]}
+        else:
+            cargo = _manual_two_city_parse_buy_page_cargo_load(row, roi=[1100, 370, 170, 60])
+            if cargo and 0 < cargo["used"] <= cargo["capacity"]:
+                load = {"initial": 0, "delta": cargo["used"], "capacity": cargo["capacity"]}
+    cart_controls = {clean_text(e["text"]) for e in entries
+                     if 1100 <= e["center_x"] < 1260 and 80 <= e["center_y"] < 145}
+    preview = {
+        "side": side, "target": targets[0], "load": load,
+        "total": _manual_two_city_trade_amount(entries, 1150, 532 if buying else 565, 115, 31),
+        "profit": None if buying else _manual_two_city_trade_amount(entries, 1150, 532, 115, 31),
+        "tax_rate_bp": unique_value(tax_rate_units(e["text"]) for e in entries
+                                    if 1150 <= e["center_x"] < 1265 and 496 <= e["center_y"] < 529),
+        "selected": "全部取消" in cart_controls and not cart_controls.intersection({"全部买入", *SELL_ALL_TEXTS}),
+    }
+    if not buying and full_frame and preview["selected"] and load and (preview["profit"] or 0) > 0:
+        previous = _manual_two_city_state().get("trade_preview") or {}
+        source = snapshot if snapshot is not None else image
+        # A full-screen pass can read a leading digit next to the coin
+        # (896218 -> 1896218). Check the original checkout region on this
+        # exact frame. Never strip digits or carry profit across repricing.
+        if (source is not None and previous.get("side") == "sell" and previous.get("dispatched")
+                and previous.get("selected") and previous.get("load") == load
+                and preview["total"] and previous.get("total") == preview["total"]
+                and previous.get("tax_rate_bp") == preview["tax_rate_bp"]
+                and (previous.get("profit") or 0) > 0 and previous["profit"] != preview["profit"]):
+            local = _manual_two_city_ocr_entries_from_image(
+                context, "ManualTwoCityRecheckSaleProfit", r".+", source,
+                roi=[850, 78, 420, 625], include_score=True,
+            )
+            if not local[0]:
+                raise ValueError("未能复核同一卖单的利润")
+            check = _manual_two_city_trade_preview(context, "sell", frame=local, snapshot=source)
+            if (check["profit"] != previous["profit"]
+                    or any(check[k] != preview[k] for k in ("selected", "load", "total", "tax_rate_bp"))):
+                raise ValueError("同一卖单的利润或选中货物复核不一致")
+            preview["profit"] = check["profit"]
+    # A cropped OCR pass can duplicate the last digit across overlapping
+    # boxes ("1021-1019", "911170") or invent one ("800-798", "311170").
+    # Require a complete, independently recognized cart at the same price.
+    # Only the initial live crop may acquire another frame. An injected
+    # same-frame verification must never re-enter full-screen recovery.
+    if (frame is None and not buying and not full_frame and load is None and preview["selected"]
+            and len(fragments) == 2 and re.fullmatch(r"\d{1,4}-\d{1,4}", fragments[0])
+            and re.fullmatch(r"\d1\d{3,4}", fragments[1])):
+        fresh = _manual_two_city_trade_preview(context, side, full_frame=True)
+        reread = fresh["load"]
+        if (reread and f'{reread["initial"]}-{reread["delta"]}' == fragments[0]
+                and fragments[1][1:] == "1" + str(reread["capacity"])
+                and all(fresh[k] == preview[k] for k in ("total", "profit", "selected"))):
+            return fresh
+    return preview
+
+
+def _manual_two_city_reprice_cart(state: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any] | None:
+    """Refresh the locked route without consuming books or resetting the existing selection."""
+    leg = _manual_two_city_active_leg()
+    loads = _manual_two_city_selected_buy_actual_loads(state)
+    if not loads or loads != previous.get("goods") or set(loads) != set(state.get("selected_buy_goods") or []):
+        raise ValueError("无法确认原购物车商品及逐项数量")
+    try:
+        market, offers = quote_trade_cart(
+            uid=str((state.get("result") or {}).get("uid") or state.get("uid") or ""),
+            buy_city=leg["buy_city"], sell_city=leg["sell_city"],
+            bargain_percent=state.get("buy_page_final_bargain", _manual_two_city_buy_bargain_percent(leg)),
+            raise_percent=_manual_two_city_sell_raise_percent(leg),
+        )
+    except (TradeMarketUnavailable, TimeoutError, ConnectionError):
+        return None
+    if not _manual_two_city_market_current(market):
+        return None
+    projection = _manual_two_city_price_selected_loads({"purchase_candidates": offers}, loads, include_losses=True)
+    if projection is None:
+        return None
+    return {**projection, "market_time": market["refresh_time"], "market": market}
+
+
+def _manual_two_city_refresh_sell_cart(
+    context: Context, previous: dict[str, Any], *,
+    selected_frame: tuple[bool, list[dict[str, Any]], list[str]] | None = None,
+) -> None:
+    """Rebuild a rejected sell cart without leaving the page or losing the negotiated raise.
+
+    The game only refreshes prices for goods still on the left. Fully
+    selected goods keep their old prices until the whole cart is cleared.
+    The top-right control toggles the cart. Never tap the lower submit button here.
+    """
+    load = previous.get("load")
+    if not load or not previous.get("selected") or previous.get("retried") or not previous.get("dispatched"):
+        raise ValueError("无法核实此前提交的卖单")
+    for clear, label in ((True, "Cancel"), (False, "Select")):
+        for attempt in range(3):
+            if clear and attempt == 0 and selected_frame is not None:
+                frame = selected_frame
+            else:
+                frame = _manual_two_city_exchange_frame(context, f"ManualTwoCityRefreshSell{label}{attempt}")
+            hit, entries, texts = frame
+            if _manual_two_city_texts_contain(texts, ["结算报告", "是否确认"]):
+                raise ValueError("重选时已出现结算或确认框")
+            wallet = _manual_two_city_sell_wallet(entries)
+            if previous.get("wallet_before") is not None:
+                if wallet is None:
+                    continue
+                if wallet != previous["wallet_before"]:
+                    raise ValueError("重选时余额已有变化")
+            buttons = [e for e in entries if 1100 <= e["center_x"] < 1260 and 80 <= e["center_y"] < 145]
+            if not clear and any("取消" in clean_text(e["text"]) for e in buttons):
+                continue
+            controls = [(int(e["center_x"]), int(e["center_y"])) for e in buttons
+                        if clean_text(e["text"]) in (["全部取消"] if clear else SELL_ALL_TEXTS)]
+            if not hit or len(controls) != 1 or not _manual_two_city_texts_contain(
+                _verified_texts(entries), ["预计卖出", "卖出总价", "抬价幅度"],
+            ):
+                continue
+            if clear:
+                try:
+                    cart = _manual_two_city_trade_preview(context, "sell", full_frame=True, frame=frame)
+                except ValueError:
+                    continue
+                if not cart.get("selected") or cart.get("load") != load:
+                    continue
+            else:
+                cargo = _manual_two_city_sell_inventory(entries, load["capacity"])
+                if cargo != {"used": load["initial"], "capacity": load["capacity"]}:
+                    continue
+            _manual_two_city_click(context, controls[0], 0.55)
+            break
+        else:
+            raise ValueError("不能确认原卖单货物及重选按钮，未再次提交")
+    _append_user_log(
+        _manual_two_city_current_task_entry(_manual_two_city_state()),
+        "卖出页已取消并重新全选，保留抬价，按更新后的商品价格复核。", event="manual_two_city_sell_cart_refreshed",
+    )
+
+
+def _manual_two_city_estimate_sale_margin(previous: dict[str, Any], total: int) -> int:
+    # The profit row is before tax, while the total is after tax. Recover
+    # the cost of these same goods before comparing a refreshed net quote.
+    profit, rate = previous.get("profit"), previous.get("tax_rate_bp")
+    if not profit or profit <= 0 or rate is None or not 0 <= rate <= 10000:
+        raise ValueError("无法核对原卖单利润及税率")
+    tax = (profit * rate + 5000) // 10000
+    cost = previous["total"] + tax - profit
+    if cost < 0:
+        raise ValueError("原卖单利润与税后总价不符")
+    return total - cost
+
+
+def _manual_two_city_validate_retry(
+    previous: dict[str, Any], current: dict[str, Any], projection: dict[str, Any] | None,
+) -> None:
+    if (previous.get("side") != current["side"] or previous.get("retried")
+            or not current.get("selected") or not previous.get("selected")
+            or not current.get("load") or current["load"] != previous.get("load")
+            or (current.get("total") or 0) <= 0 or (previous.get("total") or 0) <= 0):
+        raise ValueError("无法确认同一笔交易的原价、新价及选中数量")
+    if current["side"] == "buy" and projection is not None:
+        if projection["total"] != current["load"]["delta"]:
+            raise ValueError("逐项重算数量与购物车不一致")
+        if current["total"] >= projection["cost"] + projection["profit"]:
+            raise ValueError("新报价下预计净收益不足")
+    elif current["side"] == "sell":
+        profit = current.get("profit")
+        if profit is None:
+            profit = _manual_two_city_estimate_sale_margin(previous, current["total"])
+        if profit <= 0:
+            raise ValueError("新卖价下没有正收益")
+
+
+def _manual_two_city_validate_checkout_side(state: dict[str, Any], side: str) -> None:
+    if side not in {"buy", "sell"} or side != _manual_two_city_trade_side(state):
+        raise ValueError("交易方向与当前任务阶段不一致")
+    leg = _manual_two_city_active_leg()
+    if side == "sell" and state.get("pre_buy_cleanup"):
+        expected = state.get("pre_buy_cleanup_city") or leg.get("buy_city")
+    elif side == "buy" and state.get("initial_transfer_pending"):
+        expected = state.get("initial_transfer_source_city")
+    else:
+        expected = leg.get(f"{side}_city")
+    city = normalize_city_name(str(state.get("current_city") or "").strip())
+    if not city or city != normalize_city_name(str(expected or "").strip()):
+        raise ValueError(f"当前城市 {city or '未知'} 与本次交易城市 {expected or '未知'} 无法核对")
+
+
+def _manual_two_city_validate_sale_load(state: dict[str, Any], load: dict[str, Any] | None) -> None:
+    if not load or not 0 < load["delta"] <= load["initial"] or load["capacity"] <= 0:
+        raise ValueError("无法确认卖出件数、原有货物和仓容，保留货物")
+    cleanup = bool(state.get("pre_buy_cleanup"))
+    purchase = state.get("last_verified_purchase") or {}
+    # Journey loot can put a train over capacity. Verify the actual arrival
+    # inventory separately instead of applying the buying limit to sales.
+    if load["initial"] > load["capacity"] and not (
+        state.get("sell_page_cargo") or (cleanup and state.get("pre_buy_cleanup_cargo"))
+    ):
+        raise ValueError("到站载量超过仓容，尚未独立核实到站货物")
+    # The inventory can grow on the road. A freshly read sell page or an
+    # immediate cleanup, however, must match exactly before submission.
+    for reference in (state.get("sell_page_cargo"), state.get("pre_buy_cleanup_cargo") if cleanup else None):
+        if reference and (load["initial"] != reference["used"] or load["capacity"] != reference["capacity"]):
+            raise ValueError("卖出前货仓或仓容发生变化，保留货物")
+    if not cleanup and purchase and not purchase.get("transfer"):
+        loaded = purchase["cargo_load"]
+        if load["capacity"] != loaded["capacity"] or load["initial"] < loaded["used"]:
+            raise ValueError("到站货物少于发车时已核实的货物，或仓容不符，保留货物")
+        # Do not require an empty hold. Old or picked-up local merchandise
+        # cannot be sold here, but the current trade's purchased lots can.
+        if load["delta"] < purchase["added"]:
+            raise ValueError(f"仅选中 {load['delta']} 件，少于本段新购的 {purchase['added']} 件，保留货物")
+
+
+def _confirmed_market_rejection(argv: Any) -> bool:
+    """A timeout alone never authorizes repricing a recovered sell click."""
+    entries = _ocr_entries_from_detail(getattr(argv, "reco_detail", None), verified=True)
+    return any(
+        500 <= entry["center_x"] <= 780 and 310 <= entry["center_y"] <= 410
+        and re.fullmatch(r"交易所行情已经发生变动[，,]?请重新交易[。！!]?", "".join(entry["text"].split()))
+        for entry in entries
+    )
+
+
+@AgentServer.custom_action("manual_two_city_business_submit_trade")
+class ManualTwoCityBusinessSubmitTradeAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        state = _manual_two_city_state()
+        params = _argv_param(argv)
+        side, retry = params["side"], bool(params.get("retry"))
+        previous = state.get("trade_preview") or {}
+        try:
+            if state.get("market_replan_failed"):
+                return False
+            _manual_two_city_validate_checkout_side(state, side)
+            after_timeout = bool(params.get("market_after_timeout"))
+            if after_timeout:
+                # A lost PC click and a subsequent explicit server rejection
+                # are different events. Only the latter starts a new quote.
+                if not (side == "sell" and retry and previous.get("side") == "sell"
+                        and previous.get("retry_reason") == "not_applied" and previous.get("dispatched")
+                        and previous.get("wallet_before") is not None and _confirmed_market_rejection(argv)):
+                    raise ValueError("未能确认补点后的行情拒绝，未再次卖出")
+                previous = dict(previous, retried=False)
+                time.sleep(0.65)
+            if retry and (previous.get("side") != side or previous.get("retried")):
+                raise ValueError("无法确认原交易或已重试过一次")
+            projection = None
+            market = (state.get("result") or {}).get("market") or {}
+            planned_buy = side == "buy" and not state.get("initial_transfer_pending")
+            if side == "buy" and not _manual_two_city_check_destination(state):
+                return False
+            refreshed = planned_buy and (retry or not _manual_two_city_market_current(market))
+            if refreshed:
+                baseline = previous if retry else {
+                    "goods": _manual_two_city_selected_buy_actual_loads(state),
+                }
+                projection = _manual_two_city_reprice_cart(state, baseline)
+            if side == "sell" and retry:
+                _manual_two_city_refresh_sell_cart(context, previous)
+            # Keep the offer and button recognition immediately before the tap.
+            wallet_before = _manual_two_city_read_sell_wallet(context) if side == "sell" else None
+            if side == "buy" and retry and previous.get("wallet_before") is not None:
+                # The same top-bar wallet is present on both tabs. A change
+                # confirmed on two fresh frames contradicts a rejected order.
+                # A missing quote is still not evidence of a loss.
+                observed = _manual_two_city_read_sell_wallet(context)
+                if (observed is not None and observed != previous["wallet_before"]
+                        and _manual_two_city_read_sell_wallet(context) == observed):
+                    raise ValueError("原买单提交后钱包余额已变化，不重复付款")
+            if side == "sell" and retry and previous.get("wallet_before") is not None:
+                if wallet_before is None:
+                    wallet_before = _manual_two_city_read_sell_wallet(context)
+                if wallet_before != previous["wallet_before"]:
+                    raise ValueError("重选后无法确认余额未变，保留货物")
+            current = _manual_two_city_trade_preview(context, side)
+            if not current["selected"]:
+                raise ValueError("未能确认购物车仍有选中商品")
+            if planned_buy and not refreshed and not _manual_two_city_market_current(market):
+                # OCR can straddle a refresh boundary. Reprice once, then
+                # read the button, quantities and total again after the fetch.
+                expired = current
+                projection = _manual_two_city_reprice_cart(state, {
+                    "goods": _manual_two_city_selected_buy_actual_loads(state),
+                })
+                refreshed = True
+                current = _manual_two_city_trade_preview(context, side)
+                _manual_two_city_validate_retry(expired, current, projection)
+            if side == "sell":
+                if retry and current.get("profit") is None:
+                    # Read a new, complete preview. Never splice a profit
+                    # from one price into an order with another price.
+                    fresh = _manual_two_city_trade_preview(context, side, full_frame=True)
+                    if not fresh.get("selected") or fresh.get("load") != current.get("load"):
+                        raise ValueError("复读卖出利润时选中货物发生变化")
+                    if fresh.get("profit") is None and fresh.get("total") != current.get("total"):
+                        raise ValueError("复读卖出利润时无法确认当前总价")
+                    current = fresh
+                profit = current.get("profit")
+                if (profit is None and not retry) or (current.get("total") or 0) <= 0:
+                    raise ValueError("无法确认税后卖出总价及利润，保留货物")
+                if profit is not None and profit <= 0:
+                    raise ValueError(f"卖出页显示利润 {profit:,}，无正收益，保留货物")
+                _manual_two_city_validate_sale_load(state, current.get("load"))
+            if side == "buy":
+                current["wallet_before"] = state.get("buy_page_wallet")
+                current["goods"] = _manual_two_city_selected_buy_actual_loads(state)
+                current["buy_leg"] = _manual_two_city_leg_run_marker(state)
+                if refreshed:
+                    market = (projection or {}).get("market") or {}
+                current["market_time"] = int(market.get("refresh_time") or 0)
+                verified = state.get("buy_selection_verified_cargo_load")
+                load = current.get("load")
+                if state.get("initial_transfer_pending"):
+                    current["transfer"] = True
+                    if not load or (current.get("total") or 0) <= 0:
+                        raise ValueError("未能核对异地开局选货数量或付款总价")
+                    before = state.get("buy_selection_initial_cargo_load")
+                    if not before or before.get("used") != load["initial"] or before.get("capacity") != load["capacity"]:
+                        raise ValueError("异地开局全选前后原有载货量或货仓容量不一致")
+                    state["buy_selection_verified_cargo_load"] = {
+                        "used": load["initial"] + load["delta"], "capacity": load["capacity"],
+                    }
+                else:
+                    if not verified:
+                        raise ValueError("缺少选货复核记录")
+                    initial = state.get("buy_selection_initial_cargo_load") or {}
+                    if load and (load["initial"] + load["delta"] != verified["used"] or load["capacity"] != verified["capacity"]
+                                 or (initial and load["initial"] != initial["used"])):
+                        raise ValueError("当前购物车载量与选货复核结果不符")
+                    if not refreshed:
+                        local_leg = _manual_two_city_apply_offer_prices(state, _manual_two_city_active_leg(), checkout=True)
+                        projection = _manual_two_city_price_selected_loads(local_leg, current["goods"], include_losses=True)
+                        if local_leg.get("buy_city") == state.get("buy_page_price_city"):
+                            current["cart_unit_prices"] = {
+                                item["name"]: item.get("buy_price")
+                                for item in local_leg.get("purchase_candidates") or []
+                                if item["name"] in (state.get("buy_page_prices") or {}) and item.get("sell_price")
+                            }
+                    if (not current["goods"] or any(n <= 0 for n in current["goods"].values())
+                            or set(current["goods"]) != set(state.get("selected_buy_goods") or [])):
+                        raise ValueError("无法逐项确认已选货物")
+                    if not load or load["delta"] != sum(current["goods"].values()) or (current.get("total") or 0) <= 0:
+                        raise ValueError("无法确认已选数量和含税实付金额")
+                    if projection is not None:
+                        receipts = projection["cost"] + projection["profit"]
+                        net = receipts - current["total"]
+                        if net <= 0:
+                            raise ValueError(
+                                f"含税实付 {current['total']:,}，预计税后卖出 {receipts:,}，预计净收益 {net:,}，停止买入"
+                            )
+                        _append_user_log(
+                            MANUAL_TWO_CITY_TASK_ENTRY,
+                            f"付款前复核，新增 {projection['total']} 件，含税实付 {current['total']:,}，预计税后卖出 {receipts:,}，"
+                            f"预计净收益 {net:,}。",
+                            event="manual_two_city_checkout_profit",
+                            data={"projection": projection, "preview": current, "receipts": receipts, "net": net},
+                        )
+                    else:
+                        _append_user_log(
+                            MANUAL_TWO_CITY_TASK_ENTRY,
+                            f"暂无完整有效行情，已核对原购物车 {load['delta']} 件，按交易所现价 {current['total']:,} 继续买入。",
+                            level="warning", event="manual_two_city_checkout_without_quote",
+                        )
+                    state["buy_selection_rechecked_plan"] = projection
+            if retry:
+                _manual_two_city_validate_retry(previous, current, projection)
+                if side == "sell" and current.get("profit") is None:
+                    estimate = _manual_two_city_estimate_sale_margin(previous, current["total"])
+                    _append_user_log(
+                        MANUAL_TWO_CITY_TASK_ENTRY,
+                        f"卖出利润未读清，按原报价、毛利及税率反推同批货成本，估算税后收益 {estimate:,}。",
+                        event="manual_two_city_retry_profit_estimate",
+                    )
+                _append_user_log(
+                    MANUAL_TWO_CITY_TASK_ENTRY,
+                    f"行情更新后已复核，数量 {current['load']['delta']}，原价 {previous['total']:,}，页面现价 {current['total']:,}，仅重试一次。",
+                    event="manual_two_city_trade_repriced", data={"preview": current, "projection": projection},
+                )
+            current["retried"] = retry
+            if retry:
+                current["retry_reason"] = "market_rejected"
+            if side == "sell":
+                state.pop("sale_recovered_without_report", None)
+                current["wallet_before"] = wallet_before
+            state["trade_preview"] = current
+            _manual_two_city_click(context, current["target"], 0)
+            current["dispatched"] = True
+            if side == "sell" and state.get("pre_buy_cleanup"):
+                state["pre_buy_cleanup_preview"] = current
+            return True
+        except Exception as exc:
+            return _manual_two_city_stop_checkout(state, f"交易复核失败，停止提交。{exc}")
+
+
+@AgentServer.custom_action("manual_two_city_business_recheck_buy")
+class ManualTwoCityBusinessRecheckBuyAction(CustomAction):
+    """Only the first, ordinary buy can recover an unanswered button press."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        state = _manual_two_city_state()
+        old = state.get("trade_preview") or {}
+        if (state.get("market_replan_failed") or state.get("buy_cargo_verification_pending")
+                or state.get("transaction_verification_required") or state.get("initial_transfer_pending")
+                or old.get("side") != "buy" or old.get("transfer") or old.get("retried") is not False
+                or old.get("retry_reason") or old.get("dispatched") is not True
+                or not old.get("selected") or not old.get("load")
+                or old.get("buy_leg") != _manual_two_city_leg_run_marker(state)
+                or (state.get("last_buy_settlement") or {}).get("preview") is old):
+            return False
+        try:
+            _manual_two_city_validate_checkout_side(state, "buy")
+            before, load = old.get("wallet_before"), old["load"]
+            initial = state.get("buy_selection_initial_cargo_load") or {}
+            verified = state.get("buy_selection_verified_cargo_load") or {}
+            projection = None
+            for attempt in range(2):
+                if attempt:
+                    time.sleep(0.6)
+                frame = _manual_two_city_exchange_frame(context, f"ManualTwoCityRecheckBuy{attempt}")
+                hit, entries, texts = frame
+                if not hit:
+                    raise ValueError("无法重新读取交易页")
+                labels = _verified_texts(entries)
+                if _manual_two_city_texts_contain(labels, ["买入结算报告"]):
+                    return True  # The pipeline must still recognize and process the actual report.
+                if (_manual_two_city_book_overlay(entries)
+                        or _manual_two_city_texts_contain(texts, [
+                            "确认", "确定", "支付", "是否", "结算报告", "重新交易", "全部买入", *SELL_PAGE_READY_TEXTS,
+                        ]) or any(clean_text(t) == "取消" or re.search(r"(行情|价格).*(变动|变化)", clean_text(t))
+                                  for t in texts)):
+                    raise ValueError("交易页存在弹窗或购物车状态不明")
+                location = [e["text"] for e in entries if 150 <= e["center_x"] <= 335 and 585 <= e["center_y"] <= 635]
+                if (_manual_two_city_detect_current_city(location, _manual_two_city_legs()) != state.get("current_city")
+                        or not _manual_two_city_texts_contain(labels, ["预计买入", "买入总价"])):
+                    raise ValueError("不能确认仍在原城市买入页")
+                if (before is None or before != state.get("buy_page_wallet") or before < (old.get("total") or 0)
+                        or _manual_two_city_sell_wallet(entries) != before):
+                    raise ValueError("无法确认付款前后钱包余额未变")
+                # A bare used/capacity pair could describe an already paid load.
+                # Require the explicit +delta in both fresh cart readings.
+                if (initial.get("used") != load["initial"] or verified.get("used") != load["initial"] + load["delta"]
+                        or initial.get("capacity") != load["capacity"] or verified.get("capacity") != load["capacity"]
+                        or not any("+" in normalize_number(e["text"]) for e in entries
+                                   if 376 <= e["center_y"] < 420 and 1100 < e["center_x"] < 1260)):
+                    raise ValueError("无法核实原购物车载量")
+                current = _manual_two_city_trade_preview(context, "buy", full_frame=True, frame=frame)
+                _manual_two_city_validate_retry(old, current, projection)
+                if (current["total"] != old["total"] or current["tax_rate_bp"] is None
+                        or current["tax_rate_bp"] != old.get("tax_rate_bp")):
+                    raise ValueError("购物车总价或税率已变化")
+                if not attempt:
+                    # Refresh the same goods without changing the selection.
+                    # Do this between reads so the final frame follows the fetch.
+                    if not _manual_two_city_check_destination(state):
+                        return False
+                    projection = _manual_two_city_reprice_cart(state, old)
+            if (not projection or not _manual_two_city_market_current(projection.get("market") or {})
+                    or old["buy_leg"] != _manual_two_city_leg_run_marker(state)
+                    or _manual_two_city_selected_buy_actual_loads(state) != old.get("goods")
+                    or projection.get("goods") != old.get("goods") or state.get("trade_preview") is not old):
+                raise ValueError("无法确认原单商品或最新收益")
+            retry = {**old, **current, "retried": True, "retry_reason": "not_applied", "dispatched": False,
+                     "market_time": projection["market_time"]}
+            state["trade_preview"] = retry
+            state["buy_selection_rechecked_plan"] = projection
+            _manual_two_city_click(context, retry["target"], 0)
+            retry["dispatched"] = True
+            _append_user_log(
+                _manual_two_city_current_task_entry(state),
+                f"买入未生效，两次核对原城市、钱包、选中 {load['delta']} 件及总价 {retry['total']:,} 未变，"
+                "按最新行情核对收益后补点一次，等待结算报告。",
+                event="manual_two_city_buy_not_applied", data={"preview": retry, "projection": projection},
+            )
+            return True
+        except Exception as exc:
+            return _manual_two_city_stop_checkout(state, f"买入结果复核未通过，停止提交。{exc}")
+
+
 @AgentServer.custom_action("manual_two_city_business_buy_report_ready")
 class ManualTwoCityBusinessBuyReportReadyAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
         _manual_two_city_haggle_book_budget(state, "buy", settled=True)
         leg = _manual_two_city_active_leg()
+        state["buy_cargo_verification_pending"] = True
+        state.pop("last_buy_settlement", None)
         if state.get("initial_transfer_pending"):
             source = str(state.get("initial_transfer_source_city") or state.get("current_city") or "").strip()
             destination = str(state.get("initial_transfer_destination_city") or "").strip()
@@ -15898,7 +19323,7 @@ class ManualTwoCityBusinessBuyReportReadyAction(CustomAction):
             return True
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
-            f"{leg.get('buy_city') or ''} 买入完成，准备关闭结算报告并前往 {leg.get('sell_city') or ''}。",
+            f"{leg.get('buy_city') or ''} 已看到买入报告，准备关闭报告并在路线图复核货仓。",
             event="manual_two_city_buy_report_ready",
             data={"leg": leg},
         )
@@ -15964,124 +19389,219 @@ class ManualTwoCityBusinessCloseBuyReportAction(CustomAction):
         return True
 
 
+def _manual_two_city_map_cargo(context: Context) -> tuple[dict[str, int] | None, list[str]]:
+    # The top bar is visible on the route map. Restrict to its cargo number,
+    # excluding fatigue, currency and station labels that also contain digits.
+    seen: list[str] = []
+    for i, roi in enumerate(([935, 8, 120, 48], [895, 0, 160, 64], [950, 11, 100, 40])):
+        if i:
+            time.sleep(0.45)
+        snapshots = []
+        _, entries, texts = _manual_two_city_ocr_entries(
+            context, f"ManualTwoCityMapCargo{i+1:03d}", r".+", roi=roi, include_score=True,
+            snapshots=snapshots,
+        )
+        seen.extend(texts)
+        # The icon can appear as a non-numeric OCR box. Preserve weak and
+        # conflicting numeric fragments until this whole frame is checked.
+        field = [e for e in entries if re.search(r"[\d/／|｜丨∣Il⁄∕]", e["text"])]
+        pair = read_fraction(field, min_score=.7, max_digits=4, allow_split=True, require_score=False).value
+        if pair is None and len(snapshots) == 1:
+            pair = _manual_two_city_reread_cargo_fraction(context, snapshots[0], field, route_map=True)
+            if pair:
+                seen.append(f"{pair[0]}/{pair[1]}")
+        if pair and 100 <= pair[1] and pair[0] <= pair[1]:
+            return {"used": pair[0], "capacity": pair[1]}, seen
+    return None, seen
+
+
+def _manual_two_city_departure_wallet(context: Context) -> int | None:
+    # Reuse the lobby frame immediately before the map opened. The map
+    # itself shows fatigue and cargo in the top bar, not the wallet.
+    try:
+        node = context.tasker.get_latest_node("ManualTwoCityBusinessOpenRouteMap")
+        if not node or not node.completed:
+            return None
+        entries = _ocr_entries_from_detail(node.recognition, verified=True)
+    except Exception:
+        return None
+    return _manual_two_city_trade_amount(entries, 242, 675, 162, 34)
+
+
+def _manual_two_city_buy_wallet_audit(report: dict[str, Any], after: int | None) -> dict[str, int]:
+    """Compare observed balances to the receipt, never alter a charge or a quote."""
+    preview = report.get("preview") or {}
+    before, total = preview.get("wallet_before"), report.get("total")
+    if before is None or after is None or not total or total != preview.get("total"):
+        return {}
+    audit = {"before": before, "after": after, "decrease": before - after, "receipt": total,
+             "difference": before - after - total}
+    prices, goods = preview.get("cart_unit_prices") or {}, preview.get("goods") or {}
+    rate, tax = preview.get("tax_rate_bp"), report.get("tax")
+    if (not goods or rate is None or tax is None
+            or not all(isinstance(prices.get(k), int) and prices[k] > 0 and v > 0 for k, v in goods.items())):
+        return audit
+    lines = [prices[k] * v for k, v in goods.items()]
+    if sum(lines) + tax == total and (sum(lines) * rate + 5000) // 10000 == tax:
+        audit["itemized_estimate"] = sum(lines) + sum((n * rate + 5000) // 10000 for n in lines)
+    return audit
+
+
 @AgentServer.custom_action("manual_two_city_business_verify_cargo_after_buy")
 class ManualTwoCityBusinessVerifyCargoAfterBuyAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
-        leg = _manual_two_city_active_leg()
-        if state.get("initial_transfer_in_progress"):
-            _json_payload(
-                "manual_two_city_business_verify_cargo_after_buy",
-                {"ok": True, "reason": "initial_transfer_skip", "leg": leg},
-            )
+        on_map = _argv_param(argv).get("on_map")
+        if on_map and not state.get("buy_cargo_verification_pending"):
+            # The same map entry is also used when travelling without buying.
             return True
-
-        cargo_load, texts = _manual_two_city_probe_buy_page_cargo_load(
-            context,
-            "ManualTwoCityVerifyCargoAfterBuy",
-        )
-        cargo_load_source = "live_ocr"
-        if cargo_load is None and isinstance(state.get("buy_selection_verified_cargo_load"), dict):
-            cargo_load = dict(state.get("buy_selection_verified_cargo_load") or {})
-            cargo_load_source = "pre_buy_verified"
-        planned_total = _manual_two_city_planned_goods_total(leg)
-        if cargo_load is None:
-            _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
-                "买入后货仓复核：未能读取货仓载量，继续发车；若肉眼发现未满，请保留日志继续定位。",
-                level="warning",
-                event="manual_two_city_post_buy_cargo_unreadable",
-                data={"leg": leg, "planned_total": planned_total, "texts": texts[:20]},
-            )
-            _json_payload(
-                "manual_two_city_business_verify_cargo_after_buy",
-                {"ok": True, "reason": "cargo_unreadable", "leg": leg, "planned_total": planned_total, "texts": texts[:20]},
-            )
-            return True
-
-        capacity = int(cargo_load.get("capacity") or 0)
-        used = int(cargo_load.get("used") or 0)
-        planned_ratio = planned_total / capacity if capacity > 0 else 0
-        actual_ratio = used / capacity if capacity > 0 else 0
-        strict = capacity > 0 and planned_ratio >= POST_BUY_CARGO_VERIFY_PLANNED_RATIO
-        planned_load_ratio = used / planned_total if planned_total > 0 else 1
-        capacity_ok = (not strict) or actual_ratio >= POST_BUY_CARGO_VERIFY_PASS_RATIO
-        planned_load_ok = planned_total <= 0 or planned_load_ratio >= POST_BUY_CARGO_VERIFY_PLANNED_LOAD_PASS_RATIO
-        capacity_limited_ok = bool(state.get("buy_selection_capacity_limited")) and used > 0
-        skip_restock_quick_buy = bool(state.get("buy_selection_skip_restock_quick_buy"))
-        book_shortfall = _manual_two_city_buy_book_shortfall(state, leg)
-        book_shortfall_ok = bool(book_shortfall) and used > 0
-        passed = skip_restock_quick_buy or capacity_limited_ok or book_shortfall_ok or (capacity_ok and planned_load_ok)
-        level = "warning" if book_shortfall_ok else ("info" if passed else "error")
-        message = (
-            f"买入后货仓复核：实际 {used}/{capacity}，计划 {planned_total}/{capacity}。"
-            if capacity > 0
-            else f"买入后货仓复核：实际 {used}/-，计划 {planned_total}/-。"
-        )
-        if not passed:
-            message += "实际载量低于计划或未达到满仓要求，停止发车以避免半仓跑商。"
+        verified = state.get("buy_selection_verified_cargo_load")
+        if not verified:
+            return _manual_two_city_stop_checkout(state, "缺少买入前的已选货仓记录，停止发车。")
+        if on_map:
+            cargo, texts = _manual_two_city_map_cargo(context)
         else:
-            message += "进货书不足，已按实际可购库存复核通过，继续发车。" if book_shortfall_ok else "复核通过，继续发车。"
-        if cargo_load_source == "pre_buy_verified":
-            message = (
-                f"买入后货仓复核：现场未显示货仓数字，沿用买入前选货复核载量 "
-                f"{used}/{capacity if capacity > 0 else '-'}，计划 {planned_total}/{capacity if capacity > 0 else '-'}。"
+            cargo, texts, _ = _manual_two_city_probe_buy_page_cargo_load_with_retry(
+                context, "ManualTwoCityVerifyCargoAfterBuy", expected_capacity=verified["capacity"],
             )
-            message += (
-                "进货书不足，已按实际可购库存复核通过，继续发车。"
-                if book_shortfall_ok
-                else ("复核通过，继续发车。" if passed else "实际载量低于计划或未达到满仓要求，停止发车以避免半仓跑商。")
-            )
+        initial = state.get("buy_selection_initial_cargo_load") or {}
+        initial_used = int(initial.get("used") or 0)
+        added = int(verified["used"]) - initial_used
+        passed = bool(cargo and cargo["capacity"] == verified["capacity"] and cargo["used"] == verified["used"] and added > 0)
+        actual = f"{cargo['used']}/{cargo['capacity']}" if cargo else "未读到"
+        message = (
+            f"买入后货仓复核，原有 {initial_used}，新增 {added}，预计 {verified['used']}/{verified['capacity']}，"
+            f"实读 {actual}。" + ("复核通过。" if passed else "未能确认一致，停止发车。")
+        )
+        data = {
+            "initial_used": initial_used, "added": added, "verified_cargo": verified,
+            "cargo_load": cargo, "cargo_load_source": "route_map" if on_map else "live_ocr", "texts": texts[:20],
+        }
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            message,
-            level=level,
+            MANUAL_TWO_CITY_TASK_ENTRY, message, level="info" if passed else "error",
             event="manual_two_city_post_buy_cargo_verified" if passed else "manual_two_city_post_buy_cargo_insufficient",
-            data={
-                "leg": leg,
-                "cargo_load": cargo_load,
-                "planned_total": planned_total,
-                "planned_ratio": planned_ratio,
-                "actual_ratio": actual_ratio,
-                "planned_load_ratio": planned_load_ratio,
-                "capacity_ok": capacity_ok,
-                "planned_load_ok": planned_load_ok,
-                "capacity_limited_ok": capacity_limited_ok,
-                "skip_restock_quick_buy": skip_restock_quick_buy,
-                "book_shortfall": book_shortfall,
-                "book_shortfall_ok": book_shortfall_ok,
-                "strict": strict,
-                "cargo_load_source": cargo_load_source,
-                "texts": texts[:20],
-            },
+            data=data,
         )
-        _json_payload(
-            "manual_two_city_business_verify_cargo_after_buy",
-            {
-                "ok": passed,
-                "leg": leg,
-                "cargo_load": cargo_load,
-                "planned_total": planned_total,
-                "planned_ratio": planned_ratio,
-                "actual_ratio": actual_ratio,
-                "planned_load_ratio": planned_load_ratio,
-                "capacity_ok": capacity_ok,
-                "planned_load_ok": planned_load_ok,
-                "capacity_limited_ok": capacity_limited_ok,
-                "skip_restock_quick_buy": skip_restock_quick_buy,
-                "book_shortfall": book_shortfall,
-                "book_shortfall_ok": book_shortfall_ok,
-                "strict": strict,
-                "cargo_load_source": cargo_load_source,
-            },
-        )
-        return passed
+        _json_payload("manual_two_city_business_verify_cargo_after_buy", {"ok": passed, **data})
+        if not passed:
+            return _manual_two_city_stop_checkout(state, message)
+        state.pop("buy_cargo_verification_pending", None)
+        departure = _manual_two_city_departure_wallet(context) if on_map else None
+        audit = _manual_two_city_buy_wallet_audit(state.get("last_buy_settlement") or {}, departure)
+        if audit:
+            note = f"买入报告 {audit['receipt']:,}，买入页至发车前钱包减少 {audit['decrease']:,}，差额 {audit['difference']:+,}。"
+            if audit["difference"] and audit.get("itemized_estimate") == audit["decrease"]:
+                note += "差额与分商品分别取整计税相符。"
+            _append_user_log(MANUAL_TWO_CITY_TASK_ENTRY, note, event="manual_two_city_buy_wallet", data=audit)
+        state["last_verified_purchase"] = {
+            **data, "projection": state.get("buy_selection_rechecked_plan"),
+            "transfer": bool(state.get("initial_transfer_in_progress")),
+            "departure_wallet": departure,
+        }
+        return True
+
+
+def _manual_two_city_sell_inventory(
+    entries: list[dict[str, Any]], capacity: int = 0,
+) -> dict[str, int] | None:
+    values = set()
+    row = sorted((item for item in verified_exchange_entries(entries) if in_exchange_cargo_row(item)),
+                 key=lambda item: item.get("center_x", item.get("x", 0)))
+    fragments = [normalize_ratio(clean_text(item["text"])) for item in row]
+    # Only join complete operands around a visible separator. Never append
+    # a detached digit to a complete counter or infer stock from a cart.
+    if len(fragments) in (2, 3) and capacity:
+        joined = "".join(fragments)
+        if (fragments[0].rstrip("/").isdigit() and fragments[-1].lstrip("/") == str(capacity)
+                and re.fullmatch(r"\d{1,4}/" + str(capacity), joined)
+                and (len(fragments) == 2 or fragments[1] == "/")):
+            fragments = [joined]
+    for raw in fragments:
+        match = re.fullmatch(r"(\d{1,4})/\.?(\d{3,4})", raw)
+        if match:
+            values.add((int(match[1]), int(match[2])))
+            continue
+        if capacity:
+            # A known map capacity distinguishes 1187/1170 from 118711170.
+            compact = re.fullmatch(r"(\d{1,4})1\.?" + str(capacity), raw)
+            if compact:
+                values.add((int(compact[1]), capacity))
+                continue
+        if re.search(r"[0-9+-]", raw):
+            return None
+    if len(values) != 1:
+        return None
+    used, observed = values.pop()
+    return {"used": used, "capacity": observed} if observed > 0 else None
+
+
+def _manual_two_city_empty_sell_inventory(context: Context, capacity: int) -> dict[str, int] | None:
+    """Read the hold independently of the cart, after clearing a partial sale."""
+    for attempt in range(2):
+        hit, entries, texts = _manual_two_city_exchange_frame(context, f"ManualTwoCitySellEmptyHold{attempt}")
+        if not hit or _manual_two_city_texts_contain(texts, ["结算报告", "是否确认", *BUY_PAGE_READY_TEXTS]):
+            continue
+        controls = [clean_text(e["text"]) for e in entries
+                    if 1100 <= e["center_x"] < 1260 and 80 <= e["center_y"] < 145]
+        if (not any(text in SELL_ALL_TEXTS for text in controls)
+                or _manual_two_city_texts_contain(texts, ["全部取消"])
+                or not _manual_two_city_texts_contain(_verified_texts(entries), ["预计卖出", "卖出总价", "抬价幅度"])):
+            continue
+        inventory = _manual_two_city_sell_inventory(entries, capacity)
+        if inventory and inventory["used"]:
+            return inventory
+    return None
+
+
+def _manual_two_city_cleanup_city_matches(state: dict[str, Any], entries: list[dict[str, Any]]) -> bool:
+    expected = state.get("pre_buy_cleanup_city")
+    location = [e["text"] for e in entries if 150 <= e["center_x"] <= 335 and 585 <= e["center_y"] <= 635]
+    return bool(expected) and _manual_two_city_detect_current_city(
+        location, _manual_two_city_legs(), when_absent=expected,
+    ) == expected
 
 
 @AgentServer.custom_action("manual_two_city_business_sell_page_ready")
 class ManualTwoCityBusinessSellPageReadyAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         texts = _ocr_texts(argv)
+        if _manual_two_city_texts_contain(texts, BUY_PAGE_READY_TEXTS):
+            return False
+        state = _manual_two_city_state()
+        if _manual_two_city_trade_side(state) != "sell":
+            return _manual_two_city_stop_checkout(state, "当前任务不在卖出阶段，保留已打开的卖出页及已有选择。")
+        if state.get("pre_buy_cleanup"):
+            entries = _ocr_entries_from_detail(getattr(argv, "reco_detail", None), verified=True)
+            if not _manual_two_city_texts_contain(_verified_texts(entries), SELL_PAGE_READY_TEXTS):
+                return _manual_two_city_stop_checkout(state, "尚未确认清仓卖出页，停止交易。")
+            if not _manual_two_city_cleanup_city_matches(state, entries):
+                return _manual_two_city_stop_checkout(state, "清仓卖出页城市与原买入城市不一致，停止交易。")
+        if _manual_two_city_texts_contain(texts, ["当前货舱中没有交易品", "当前货仓中没有交易品"]):
+            if not state.get("pre_buy_cleanup"):
+                return _manual_two_city_stop_checkout(state, "当前货舱没有交易品，停止卖出，不重试全选。")
+        state.pop("sell_page_cargo", None)
+        purchase = state.get("last_verified_purchase") or {}
+        departure = purchase.get("departure_wallet")
+        if departure is not None and not state.get("pre_buy_cleanup") and "arrival_wallet" not in purchase:
+            arrival = _manual_two_city_sell_wallet(
+                _ocr_entries_from_detail(getattr(argv, "reco_detail", None), verified=True),
+            )
+            purchase["arrival_wallet"] = arrival
+            if arrival is not None:
+                _append_user_log(
+                    MANUAL_TWO_CITY_TASK_ENTRY,
+                    f"发车前至到站首次进入卖出页钱包变化 {arrival - departure:+,}，单独记录，不计入交易结算。",
+                    event="manual_two_city_travel_wallet",
+                    data={"before": departure, "after": arrival, "change": arrival - departure},
+                )
+        reference = state.get("pre_buy_cleanup_cargo") if state.get("pre_buy_cleanup") else purchase.get("cargo_load")
+        if not _manual_two_city_texts_contain(texts, ["全部取消"]):
+            inventory = _manual_two_city_sell_inventory(
+                _ocr_entries_from_detail(getattr(argv, "reco_detail", None), include_score=True),
+                _manual_two_city_cargo_capacity(reference),
+            )
+            if inventory and inventory["used"]:
+                state["sell_page_cargo"] = inventory
         leg = _manual_two_city_active_leg()
         cleared, clear_texts = _manual_two_city_clear_top_all_sell_selection(
             context,
@@ -16100,6 +19620,18 @@ class ManualTwoCityBusinessSellPageReadyAction(CustomAction):
                 {"ok": False, "reason": "stale_selection_clear_failed", "texts": clear_texts[:20]},
             )
             return False
+        # On entry an outstanding menu click can select a row. The initial
+        # "1238-1/1170" is not evidence of an unselected hold. Recover that
+        # evidence before select-all, never from the final sale preview.
+        if reference and "sell_page_cargo" not in state:
+            inventory = _manual_two_city_empty_sell_inventory(context, _manual_two_city_cargo_capacity(reference))
+            if inventory:
+                state["sell_page_cargo"] = inventory
+                _append_user_log(
+                    MANUAL_TWO_CITY_TASK_ENTRY,
+                    f"全选卖出前复核到站载货量 {inventory['used']}/{inventory['capacity']}。",
+                    event="manual_two_city_sell_inventory_recovered", data=inventory,
+                )
         if _manual_two_city_texts_contain(clear_texts, ["全部取消"]):
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
@@ -16150,24 +19682,29 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
             _json_payload("manual_two_city_business_apply_sell_haggle", {"ok": True, "target_percent": 0})
             return True
 
+        book_budget = _manual_two_city_haggle_book_budget(state, "sell")
         try:
             click_count = 0
-            book_budget = _manual_two_city_haggle_book_budget(state, "sell")
             haggle_books_used = book_budget["used"]
             current_percent: float | None = None
             final_percent: float | None = None
             stop_reason = ""
             start_time = time.perf_counter()
             while time.perf_counter() - start_time < HAGGLE_ACTION_TIMEOUT_SECONDS:
-                popup = _manual_two_city_confirm_buy_haggle_book_popup(
+                # Only the immediate response to this iteration's request can
+                # use its reservation. Never reconfirm after page recovery.
+                can_request = (use_haggle_book and not book_budget.get("requested")
+                               and haggle_books_used < HAGGLE_BOOK_MAX_USES_PER_TRADE)
+                popup, current_percent = _manual_two_city_read_haggle_state(
                     context,
                     leg=leg,
                     target_percent=target_percent,
                     current_percent=current_percent,
                     click_count=click_count,
                     probe_name=f"ManualTwoCitySellHaggleBookBeforeRead{click_count + 1:03d}",
-                    allow_confirm=use_haggle_book and haggle_books_used < HAGGLE_BOOK_MAX_USES_PER_TRADE,
+                    allow_confirm=can_request,
                     book_budget=book_budget,
+                    deadline=start_time + HAGGLE_ACTION_TIMEOUT_SECONDS,
                 )
                 if popup.get("status") == "confirmed":
                     haggle_books_used = max(haggle_books_used + 1, book_budget["used"])
@@ -16187,7 +19724,6 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
                         raise RuntimeError(f"cannot close sell haggle book popup: {close_texts[:12]}")
                     break
 
-                current_percent = _manual_two_city_read_buy_haggle_percent(context)
                 _append_user_log(
                     MANUAL_TWO_CITY_TASK_ENTRY,
                     f"抬价：当前 {_manual_two_city_format_percent(current_percent)}%，目标 {target_percent}%。",
@@ -16197,16 +19733,12 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
                 if current_percent is not None and current_percent >= target_percent:
                     break
 
-                clicked, button_texts = _manual_two_city_click_ocr_text(
-                    context,
-                    f"ManualTwoCitySellHaggleButton{click_count + 1:03d}",
-                    BUY_HAGGLE_BUTTON_TEXTS,
-                    roi=BUY_HAGGLE_BUTTON_ROI,
-                    fallback=BUY_HAGGLE_BUTTON_TARGET,
-                    delay=1.65,
+                stop_reason = _manual_two_city_click_haggle_button(
+                    context, f"ManualTwoCitySellHaggleButton{click_count + 1:03d}",
+                    current_percent, use_haggle_book, book_budget,
                 )
-                if not clicked:
-                    raise RuntimeError(f"cannot find sell haggle button: {button_texts[:12]}")
+                if stop_reason:
+                    break
                 click_count += 1
 
                 popup = _manual_two_city_confirm_buy_haggle_book_popup(
@@ -16216,7 +19748,7 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
                     current_percent=current_percent,
                     click_count=click_count,
                     probe_name=f"ManualTwoCitySellHaggleBookAfterClick{click_count:03d}",
-                    allow_confirm=use_haggle_book and haggle_books_used < HAGGLE_BOOK_MAX_USES_PER_TRADE,
+                    allow_confirm=can_request,
                     book_budget=book_budget,
                 )
                 if popup.get("status") == "confirmed":
@@ -16275,14 +19807,18 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
                 event="manual_two_city_sell_haggle_failed",
                 data={"leg": leg, "target_percent": target_percent, "traceback": traceback.format_exc(limit=6)},
             )
-            _json_payload("manual_two_city_business_apply_sell_haggle_failed", {"ok": False, "error": error})
+            _json_payload("manual_two_city_business_apply_sell_haggle_failed", {
+                "ok": False, "error": error, "haggle_books_used": book_budget["used"],
+                "haggle_books_reserved": int(bool(book_budget.get("requested"))),
+            })
             return False
 
         target_reached = final_percent is not None and final_percent >= target_percent
         if not target_reached:
             reason_label = {
                 "book_disabled": "未开启再交涉请求书",
-                "book_limit_reached": "本次请求书额度已用完",
+                "book_limit_reached": ("已预留请求书额度，等待结算" if book_budget.get("requested")
+                                       else "本次请求书额度已用完"),
                 "unavailable": "议价书不足",
                 "confirm_failed": "议价书确认未生效",
                 "attempts_unavailable": "议价次数不足",
@@ -16301,6 +19837,7 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
                     "final_percent": final_percent,
                     "click_count": click_count,
                     "haggle_books_used": haggle_books_used,
+                    "haggle_books_reserved": int(bool(book_budget.get("requested"))),
                     "use_haggle_book": use_haggle_book,
                     "stop_reason": stop_reason,
                     "leg": leg,
@@ -16315,6 +19852,7 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
                     "final_percent": final_percent,
                     "click_count": click_count,
                     "haggle_books_used": haggle_books_used,
+                    "haggle_books_reserved": int(bool(book_budget.get("requested"))),
                     "use_haggle_book": use_haggle_book,
                     "stop_reason": stop_reason,
                     "leg": leg,
@@ -16331,6 +19869,7 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
                 "final_percent": final_percent,
                 "click_count": click_count,
                 "haggle_books_used": haggle_books_used,
+                "haggle_books_reserved": int(bool(book_budget.get("requested"))),
                 "use_haggle_book": use_haggle_book,
                 "leg": leg,
             },
@@ -16344,6 +19883,7 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
                 "final_percent": final_percent,
                 "click_count": click_count,
                 "haggle_books_used": haggle_books_used,
+                "haggle_books_reserved": int(bool(book_budget.get("requested"))),
                 "use_haggle_book": use_haggle_book,
                 "leg": leg,
             },
@@ -16351,16 +19891,155 @@ class ManualTwoCityBusinessApplySellHaggleAction(CustomAction):
         return True
 
 
+def _manual_two_city_sell_wallet(entries: list[dict[str, Any]]) -> int | None:
+    return _manual_two_city_trade_amount(entries, 1100, 10, 170, 36)
+
+
+def _manual_two_city_read_sell_wallet(context: Context) -> int | None:
+    # This optional baseline is used only if the normal settlement times out.
+    if context is None:
+        return None
+    _, entries, _ = _manual_two_city_ocr_entries(
+        context, "ManualTwoCityWalletBeforeSell", ".+", roi=[1090, 4, 188, 54], verified=True,
+    )
+    return _manual_two_city_sell_wallet(entries)
+
+
+@AgentServer.custom_recognition("manual_two_city_business_sale_already_settled")
+class ManualTwoCityBusinessSaleAlreadySettledRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        done = bool(_manual_two_city_state().get("sale_recovered_without_report"))
+        return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1) if done else None, detail={"ok": done})
+
+
+@AgentServer.custom_action("manual_two_city_business_recheck_sale")
+class ManualTwoCityBusinessRecheckSaleAction(CustomAction):
+    """Recover a missing receipt without leaving the exchange or haggling again."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        state = _manual_two_city_state()
+        old = state.get("trade_preview") or {}
+        if old.get("side") != "sell" or not old.get("dispatched") or not old.get("load"):
+            return False
+        load = old["load"]
+        before = old.get("wallet_before")
+        try:
+            _manual_two_city_validate_checkout_side(state, "sell")
+            first_quote = None
+            for attempt in range(2):
+                if attempt:
+                    time.sleep(0.6)
+                snapshots = []
+                frame = _manual_two_city_exchange_frame(context, f"ManualTwoCityRecheckSale{attempt}", snapshots=snapshots)
+                hit, entries, texts = frame
+                if not hit:
+                    return False
+                verified = _verified_texts(entries)
+                if _manual_two_city_texts_contain(verified, ["卖出结算报告", "出售结算报告"]):
+                    return True  # Normal SellReportReady closes and records it.
+                if before is None or _manual_two_city_texts_contain(texts, ["是否确认", "重新交易", "结算报告"]):
+                    return False
+                wallet = _manual_two_city_sell_wallet(entries)
+                if wallet is None:
+                    return False
+                if wallet != before:
+                    remaining = _manual_two_city_sell_inventory(entries, load["capacity"])
+                    if (wallet - before != old["total"] or "全部取消" in verified
+                            or not _manual_two_city_texts_contain(verified, ["全部卖出", "全部出售"])
+                            or remaining != {"used": load["initial"] - load["delta"], "capacity": load["capacity"]}):
+                        return False
+                    # Both independent counters moved by the exact quoted values.
+                    state["sale_recovered_without_report"] = True
+                    state["last_sell_settlement"] = {
+                        "side": "sell", "total": wallet - before, "tax": None, "profit": None,
+                        "preview": state.pop("trade_preview"), "source": "wallet_and_inventory",
+                    }
+                    _manual_two_city_haggle_book_budget(state, "sell", settled=True)
+                    _append_user_log(
+                        _manual_two_city_current_task_entry(state),
+                        f"未读到卖出报告，余额已增加 {wallet - before:,}，货仓已减少 {load['delta']}，继续下一段。",
+                        event="manual_two_city_sale_recovered", data=state["last_sell_settlement"],
+                    )
+                    return True
+                if old.get("retried") or (old.get("profit") or 0) <= 0:
+                    return False
+                current = _manual_two_city_trade_preview(
+                    context, "sell", full_frame=True, frame=frame, snapshot=snapshots[0] if snapshots else None,
+                )
+                if not current.get("selected") or current.get("load") != load:
+                    return False
+                total, profit = current.get("total"), current.get("profit")
+                if not total or not profit or profit <= 0 or total <= 0:
+                    return False
+                if first_quote is not None and first_quote != (total, profit):
+                    return False
+                first_quote = (total, profit)
+                _manual_two_city_validate_sale_load(state, current["load"])
+            # The receipt timeout and two independent full frames agree that
+            # the original selection is untouched and no money was received.
+            _manual_two_city_refresh_sell_cart(context, old, selected_frame=frame)
+            snapshots = []
+            fresh = _manual_two_city_exchange_frame(context, "ManualTwoCityRecheckSaleFinal", snapshots=snapshots)
+            if not fresh[0] or _manual_two_city_sell_wallet(fresh[1]) != before:
+                return False
+            current = _manual_two_city_trade_preview(
+                context, "sell", full_frame=True, frame=fresh, snapshot=snapshots[0] if snapshots else None,
+            )
+            _manual_two_city_validate_retry(old, current, None)
+            _manual_two_city_validate_sale_load(state, current["load"])
+            if current.get("profit") is None:
+                return False
+            quote = f"刷新后报价 {current['total']:,}，利润 {current['profit']:,}"
+            current.update(retried=True, retry_reason="not_applied", wallet_before=before)
+            state["trade_preview"] = current
+            _manual_two_city_click(context, current["target"], 0)
+            current["dispatched"] = True
+            if state.get("pre_buy_cleanup"):
+                state["pre_buy_cleanup_preview"] = current
+            _append_user_log(
+                _manual_two_city_current_task_entry(state),
+                f"卖出未生效，连续两次核对余额、载量、选中 {load['delta']} 件未变，{quote}，补点一次卖出。",
+                event="manual_two_city_sale_not_applied", data={"preview": current, "previous": old},
+            )
+            return True
+        except (ValueError, RuntimeError) as exc:
+            _append_user_log(
+                _manual_two_city_current_task_entry(state), f"卖出结果复核未通过，{exc}",
+                level="warning", event="manual_two_city_sale_recheck_failed",
+            )
+            return False
+
+
 @AgentServer.custom_action("manual_two_city_business_sell_report_ready")
 class ManualTwoCityBusinessSellReportReadyAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        _manual_two_city_haggle_book_budget(_manual_two_city_state(), "sell", settled=True)
+        state = _manual_two_city_state()
+        entries = _ocr_entries_from_detail(getattr(argv, "reco_detail", None), verified=True)
+        # SellReportReady already matched a sale title. Reject contrary labels
+        # in the OCR detail even if the pipeline also matched the right one.
+        if not _settlement_side_matches(entries, "sell", allow_missing=True):
+            entries = []
+        rates = _settlement_tax_rates(entries, 555)
+        state["sell_report_first_read"] = {
+            "preview": state.get("trade_preview"),
+            "leg": _manual_two_city_leg_run_marker(state),
+            "total": _manual_two_city_trade_amount(entries, 555, 528, 235, 37),
+            "tax": _manual_two_city_trade_amount(entries, 555, 495, 235, 33),
+            "profit": _manual_two_city_trade_amount(entries, 975, 484, 170, 55),
+            "tax_rate_bp": unique_value(rates),
+            "tax_rate_conflict": len(rates) > 1,
+            "trade_exp": _manual_two_city_trade_amount(entries, 835, 171, 123, 36),
+            "rows": _sell_profit_rows(entries),
+        }
+        _manual_two_city_haggle_book_budget(state, "sell", settled=True)
         leg = _manual_two_city_active_leg()
+        label = (f"{state.get('current_city') or '当前城市'} 买入前清仓" if state.get("pre_buy_cleanup")
+                 else f"{leg.get('buy_city') or ''} -> {leg.get('sell_city') or ''}")
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            f"{leg.get('buy_city') or ''} -> {leg.get('sell_city') or ''} 卖出完成，准备关闭结算报告。",
+            _manual_two_city_current_task_entry(state),
+            f"{label} 已收到卖出结算报告，准备核实金额并关闭。",
             event="manual_two_city_sell_report_ready",
-            data={"leg": leg, "texts": _ocr_texts(argv)[:40]},
+            data={"leg": leg, "pre_buy_cleanup": bool(state.get("pre_buy_cleanup")), "texts": _ocr_texts(argv)[:40]},
         )
         _json_payload("manual_two_city_business_sell_report_ready", {"ok": True, "leg": leg})
         return True
@@ -16384,8 +20063,14 @@ class ManualTwoCityBusinessCloseSellReportAction(CustomAction):
                 data={"leg": leg, "traceback": traceback.format_exc(limit=6)},
             )
             _json_payload("manual_two_city_business_close_sell_report", {"ok": False, "leg": leg, "error": str(exc)})
+            state = _manual_two_city_state()
+            if state.get("pre_buy_cleanup"):
+                return _manual_two_city_stop_checkout(state, "关闭清仓结算报告失败，停止后续买入。")
             return False
         if not closed:
+            state = _manual_two_city_state()
+            if state.get("pre_buy_cleanup"):
+                return _manual_two_city_stop_checkout(state, "清仓结算报告尚未关闭，停止后续买入。")
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
                 "关闭卖出结算报告：多次点击后仍检测到结算报告，继续后续流程并交给入口兜底处理。",
@@ -16403,65 +20088,58 @@ class ManualTwoCityBusinessCloseSellReportAction(CustomAction):
         return True
 
 
+def _manual_two_city_cleanup_no_sale(context: Context, state: dict[str, Any]) -> bool:
+    """A missed select-all tap alone says nothing about local merchandise."""
+    if state.get("pre_buy_cleanup_preview") or state.get("current_city") != state.get("pre_buy_cleanup_city"):
+        return False
+    hit, entries, texts = _manual_two_city_exchange_frame(context, "ManualTwoCityCleanupNoSale")
+    if not hit or _manual_two_city_texts_contain(texts, [*BUY_PAGE_READY_TEXTS, "全部取消", "结算报告", "是否确认"]):
+        return False
+    if not _manual_two_city_texts_contain(_verified_texts(entries), SELL_PAGE_READY_TEXTS):
+        return False
+    if not _manual_two_city_cleanup_city_matches(state, entries):
+        return False
+    cargo = state.get("pre_buy_cleanup_cargo") or {}
+    inventory = _manual_two_city_sell_inventory(entries, _manual_two_city_cargo_capacity(cargo))
+    if not inventory or inventory != {"used": cargo.get("used"), "capacity": cargo.get("capacity")}:
+        return False
+    return any(
+        430 <= e["center_x"] <= 1100 and 125 <= e["center_y"] <= 570
+        and re.fullmatch(
+            r"(?:当前)?(?:货[仓舱]中?)?(?:没有|暂无|无)可(?:出?售|卖出|售卖)的?(?:交易品|商品|货物)"
+            r"|(?:全部|所有)(?:交易品|商品|货物)均?(?:为|是)本地(?:交易品|商品|货物|货)(?:无法(?:出售|卖出))?",
+            clean_text(e["text"]).strip("!！。"),
+        ) for e in entries
+    )
+
+
 @AgentServer.custom_action("manual_two_city_business_sell_goods_missing")
 class ManualTwoCityBusinessSellGoodsMissingAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
         leg = _manual_two_city_active_leg()
         if state.get("pre_buy_cleanup"):
+            if not _manual_two_city_cleanup_no_sale(context, state):
+                return _manual_two_city_stop_checkout(state, "清仓全选未生效，未确认没有可卖商品，停止买入。")
+            switched, switch_texts = _manual_two_city_cleanup_switch(context, selling=False)
+            if not switched:
+                return _manual_two_city_stop_checkout(state, "清仓无可卖商品，但未能确认切回买入页，停止选货。")
             cargo_load = state.pop("pre_buy_cleanup_cargo", None)
             cleanup_signature = state.pop("pre_buy_cleanup_signature", None)
             state.pop("pre_buy_cleanup", None)
+            state.pop("pre_buy_cleanup_city", None)
             state.pop("pre_buy_cleanup_raise_percent", None)
             state.pop("pre_buy_cleanup_strength_required", None)
+            state.pop("last_verified_purchase", None)
+            state.pop("sell_page_cargo", None)
             _manual_two_city_clear_existing_cargo_limit(state)
             if cleanup_signature:
                 state["pre_buy_cleanup_skip_signature"] = cleanup_signature
             state["selected_buy_goods"] = []
             state["trade_phase"] = "buy"
-            try:
-                clicked, switch_texts = _manual_two_city_click_ocr_text(
-                    context,
-                    "ManualTwoCityPreBuyCleanupLocalGoodsSwitchToBuy",
-                    ["我要买"],
-                    roi=TRADE_SWITCH_TO_BUY_ROI,
-                    fallback=TRADE_SWITCH_TO_BUY_TARGET,
-                    delay=1.0,
-                )
-            except Exception as exc:
-                _append_user_log(
-                    MANUAL_TWO_CITY_TASK_ENTRY,
-                    f"买入前清仓：本地货无法卖出，切回买入页失败：{type(exc).__name__}: {exc}",
-                    level="error",
-                    event="manual_two_city_pre_buy_cleanup_local_goods_switch_failed",
-                    data={
-                        "active_leg_index": state.get("active_leg_index"),
-                        "leg": leg,
-                        "cargo_load": cargo_load,
-                        "traceback": traceback.format_exc(limit=6),
-                    },
-                )
-                _json_payload(
-                    "manual_two_city_business_sell_goods_missing",
-                    {"ok": False, "reason": "switch_to_buy_failed", "error": str(exc), "pre_buy_cleanup": True},
-                )
-                return False
-            if not clicked:
-                _append_user_log(
-                    MANUAL_TWO_CITY_TASK_ENTRY,
-                    "买入前清仓：卖出页全是本地货，准备跳过卖出，但未能切回买入页。",
-                    level="error",
-                    event="manual_two_city_pre_buy_cleanup_local_goods_switch_not_clicked",
-                    data={"active_leg_index": state.get("active_leg_index"), "leg": leg, "cargo_load": cargo_load},
-                )
-                _json_payload(
-                    "manual_two_city_business_sell_goods_missing",
-                    {"ok": False, "reason": "switch_to_buy_not_clicked", "pre_buy_cleanup": True},
-                )
-                return False
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
-                "买入前清仓：卖出页全是本地货，全部卖出未选中，跳过卖出并切回买入页继续补货。",
+                "买入前清仓：已确认没有可卖商品，切回买入页继续补货。",
                 level="warning",
                 event="manual_two_city_pre_buy_cleanup_local_goods_skip_sell",
                 data={
@@ -16479,8 +20157,8 @@ class ManualTwoCityBusinessSellGoodsMissingAction(CustomAction):
 
         _append_user_log(
             MANUAL_TWO_CITY_TASK_ENTRY,
-            "卖出商品未选中：卖出页没有成功全选货仓商品，已停止，避免误操作。",
-            level="error",
+            "卖出页未能确认全选，本次未提交卖单，将按恢复流程重新检查交易页。",
+            level="warning",
             event="manual_two_city_sell_goods_missing",
             data={"active_leg_index": state.get("active_leg_index"), "leg": leg},
         )
@@ -16495,7 +20173,20 @@ class ManualTwoCityBusinessSellGoodsMissingAction(CustomAction):
 class ManualTwoCityBusinessAfterSellAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
+        task_entry = _manual_two_city_current_task_entry(state)
         current_leg = _manual_two_city_active_leg()
+        if state.get("pre_buy_cleanup"):
+            preview = state.get("pre_buy_cleanup_preview")
+            receipt = state.get("last_sell_settlement") or {}
+            if (state.get("market_replan_failed") or not preview or not preview.get("dispatched")
+                    or not state.get("pre_buy_cleanup_city") or state["pre_buy_cleanup_city"] != state.get("current_city")
+                    or receipt.get("side") != "sell" or receipt.get("preview") is not preview
+                    or not receipt.get("total") or receipt["total"] != preview.get("total")):
+                return _manual_two_city_stop_checkout(state, "本次清仓未核实卖出实收金额，停止后续买入。")
+            state.pop("pre_buy_cleanup_preview", None)
+            state.pop("pre_buy_cleanup_city", None)
+        state.pop("sell_page_cargo", None)
+        state.pop("last_verified_purchase", None)
         if state.get("pre_buy_cleanup"):
             cargo_load = state.pop("pre_buy_cleanup_cargo", None)
             state.pop("pre_buy_cleanup_signature", None)
@@ -16506,51 +20197,12 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
             _manual_two_city_clear_existing_cargo_limit(state)
             state["selected_buy_goods"] = []
             state["trade_phase"] = "buy"
-            try:
-                clicked, switch_texts = _manual_two_city_click_ocr_text(
-                    context,
-                    "ManualTwoCityPreBuyCleanupSwitchToBuy",
-                    ["我要买"],
-                    roi=TRADE_SWITCH_TO_BUY_ROI,
-                    fallback=TRADE_SWITCH_TO_BUY_TARGET,
-                    delay=1.0,
-                )
-            except Exception as exc:
-                _append_user_log(
-                    MANUAL_TWO_CITY_TASK_ENTRY,
-                    f"买入前清仓完成后切回买入页失败：{type(exc).__name__}: {exc}",
-                    level="error",
-                    event="manual_two_city_pre_buy_cleanup_switch_to_buy_failed",
-                    data={
-                        "active_leg_index": state.get("active_leg_index"),
-                        "leg": current_leg,
-                        "cargo_load": cargo_load,
-                        "traceback": traceback.format_exc(limit=6),
-                    },
-                )
-                _json_payload(
-                    "manual_two_city_business_after_sell",
-                    {"ok": False, "pre_buy_cleanup": True, "reason": "switch_to_buy_failed", "error": str(exc)},
-                )
-                return False
-            if not clicked:
-                _json_payload(
-                    "manual_two_city_business_after_sell",
-                    {"ok": False, "pre_buy_cleanup": True, "reason": "switch_to_buy_not_clicked"},
-                )
-                return False
+            # Closing a settlement can reveal the menu, a buy tab or a sell
+            # tab. Let AfterSell's normal next nodes identify the live page.
             _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
-                (
-                    "买入前清仓完成：已从卖出页切回买入页，继续本段买入。"
-                ),
+                task_entry, "买入前清仓完成，继续本段买入。",
                 event="manual_two_city_pre_buy_cleanup_done",
-                data={
-                    "active_leg_index": state.get("active_leg_index"),
-                    "leg": current_leg,
-                    "cargo_load": cargo_load,
-                    "switch_texts": switch_texts[:20],
-                },
+                data={"active_leg_index": state.get("active_leg_index"), "leg": current_leg, "cargo_load": cargo_load},
             )
             _json_payload(
                 "manual_two_city_business_after_sell",
@@ -16565,13 +20217,14 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
 
         next_index, next_leg = _manual_two_city_next_leg_after_current()
         if next_leg:
+            state["round_legs_completed"] = state.get("round_legs_completed", 0) + 1
             state["active_leg_index"] = next_index
             state["selected_buy_goods"] = []
             state["trade_phase"] = "buy"
             state["current_city"] = str(next_leg.get("buy_city") or current_leg.get("sell_city") or "")
             state.pop("strength_recovery_required", None)
             _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
+                task_entry,
                 (
                     f"下一段：准备在 {next_leg.get('buy_city') or '-'} 买入，"
                     f"前往 {next_leg.get('sell_city') or '-'}。"
@@ -16585,15 +20238,18 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
         legs = _manual_two_city_legs()
         if _manual_two_city_until_fatigue_exhausted(state) and legs:
             completed_rounds = int(state.get("completed_rounds") or 0) + 1
-            next_leg = legs[0]
+            city = str(current_leg.get("sell_city") or "")
+            if not _manual_two_city_recalculate_at_station(city, reason="新一轮跑商规划", new_round=True):
+                return False
+            next_leg = _manual_two_city_active_leg()
             state["completed_rounds"] = completed_rounds
-            state["active_leg_index"] = 0
+            state["round_legs_completed"] = 0
             state["selected_buy_goods"] = []
             state["trade_phase"] = "buy"
             state["current_city"] = str(current_leg.get("sell_city") or next_leg.get("buy_city") or "")
             state.pop("strength_recovery_required", None)
             _append_user_log(
-                MANUAL_TWO_CITY_TASK_ENTRY,
+                task_entry,
                 (
                     f"跑到疲劳耗尽：第 {completed_rounds} 轮已完成，"
                     f"继续下一轮 {next_leg.get('buy_city') or '-'} -> {next_leg.get('sell_city') or '-'}。"
@@ -16608,17 +20264,18 @@ class ManualTwoCityBusinessAfterSellAction(CustomAction):
                     "loop_next_round": True,
                     "completed_rounds": completed_rounds,
                     "next_leg": next_leg,
-                    "active_leg_index": 0,
+                    "active_leg_index": state["active_leg_index"],
                 },
             )
             return True
 
+        state["round_legs_completed"] = len(legs)
         state["trade_phase"] = "done"
         state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_ONE_ROUND_COMPLETE
         state["terminal_reason"] = "所有买入、行车和卖出段已执行"
         _append_user_log(
-            MANUAL_TWO_CITY_TASK_ENTRY,
-            "手动双城跑商完成：所有买入、行车和卖出段已执行。",
+            task_entry,
+            f"{_manual_two_city_log_label(state)}完成：所有买入、行车和卖出段已执行。",
             event="manual_two_city_business_complete",
             data={"last_leg": current_leg},
         )
@@ -16633,10 +20290,12 @@ class ManualTwoCityBusinessDoneAction(CustomAction):
         task_entry = _manual_two_city_current_task_entry(state)
         task_label = _manual_two_city_log_label(state)
         recovery = _manual_two_city_strength_recovery_state(state)
-        config_result = _fatigue_read_option_config_values(
-            task_name=task_entry,
-            option_name="ManualTwoCityMedicineLimits",
-        )
+        config_result = {
+            "source": "current_run",
+            "values": {key: state[key] for key in (
+                *(item["limit_key"] for item in FATIGUE_MEDICINE_RESOURCES.values()), "huashi_use_limit"
+            ) if key in state},
+        }
         used = dict(recovery.get("used") or {})
         terminal_status = str(state.get("terminal_status") or "").strip()
         terminal_reason = str(state.get("terminal_reason") or "").strip()
@@ -16853,9 +20512,9 @@ class ManualTwoCityBusinessDestinationUnavailableAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
         task_entry = _manual_two_city_current_task_entry(state)
-        texts = _ocr_texts(argv)
-        status = classify_city_unlock_probe(texts)
         destination_city = normalize_city_name(_manual_two_city_travel_target_city())
+        texts = _city_panel_texts(getattr(argv, "reco_detail", None), destination_city)
+        status = classify_city_unlock_probe(texts)
         if status != "unavailable" or not destination_city:
             _json_payload(
                 "manual_two_city_business_destination_unavailable",
@@ -17035,8 +20694,59 @@ class ManualTwoCityBusinessDepartFatiguePopupAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         state = _manual_two_city_state()
         leg = _manual_two_city_active_leg()
+        state["recovery_target"] = ""
+        recovery = _manual_two_city_strength_recovery_state(state)
+        bento = _fatigue_bool(state.get("use_bento"), False) and not recovery["unavailable"].get("便当")
+        medicine = any(_manual_two_city_medicine_limit_state(state, resource, huashi=resource == "桦石")[0]
+                       for resource in (*FATIGUE_MEDICINE_RESOURCES, "桦石"))
+        failure = ""
+        if bento or medicine:
+            try:
+                anchors = ["请选择恢复疲劳值方式", "前往便当柜", "FATIGUE"]
+                ready, _, _ = _manual_two_city_ocr_entries(context, "ManualDepartRecoveryPage", anchors)
+                if not ready:
+                    _, entries, _ = _manual_two_city_ocr_entries(context, "ManualDepartOpenRecovery", ["^恢复疲劳(值)?$", "^前往恢复$"])
+                    buttons = [entry for entry in entries if clean_text(entry.get("text")) in ("恢复疲劳", "恢复疲劳值", "前往恢复")]
+                    if len(buttons) == 1:
+                        _manual_two_city_click(context, (int(buttons[0]["center_x"]), int(buttons[0]["center_y"])), 0.9)
+                        ready, _, _ = _manual_two_city_ocr_entries(context, "ManualDepartOpenedRecoveryPage", anchors)
+                if not ready:
+                    raise RuntimeError("未确认疲劳恢复页")
+                required = _manual_two_city_required_fatigue_with_buffer(_manual_two_city_leg_required_fatigue(leg))
+                status, _ = _manual_two_city_read_strength_status_with_retry(context, "ManualDepartRecoveryStrength")
+                if not status or required <= 0 or _manual_two_city_strength_enough(status, required):
+                    raise RuntimeError("弹窗与当前疲劳或路段需求无法核对")
+                marker = _manual_two_city_leg_run_marker(state, leg)
+                previous = state.get("depart_recovery_progress") or {}
+                if previous.get("leg") == marker and status["remaining"] <= previous["remaining"]:
+                    raise RuntimeError("上次补给后剩余疲劳未增加")
+                state["depart_recovery_progress"] = {"leg": marker, "remaining": status["remaining"]}
+                state["strength_recovery_required"] = required
+                state["strength_recovery_last_status"] = status
+                state["strength_recovery_phase"] = "buy"
+                state.pop("strength_recovery_last_resource", None)
+                state.pop("strength_recovery_stop_pending", None)
+                recovered = ManualTwoCityBusinessRecoverStrengthOnceAction().run(context, None)
+                if state.get("strength_recovery_stop_pending"):
+                    return ManualTwoCityBusinessStopIfFatigueExhaustedAction().run(context, None)
+                if not recovered or not state.get("strength_recovery_last_resource"):
+                    raise RuntimeError("补给结果无法确认")
+                state["trade_phase"] = "depart"
+                state.pop("strength_recovery_required", None)
+                state["recovery_target"] = "depart"
+                state["recovery_reason"] = "发车前完成疲劳补给，重新进入出发流程"
+                _append_user_log(_manual_two_city_current_task_entry(state), state["recovery_reason"],
+                                 event="manual_two_city_depart_fatigue_recovered", data={"leg": leg, "required": required})
+                return True
+            except (RuntimeError, OSError) as exc:
+                failure = str(exc)
         state["trade_phase"] = "done"
-        if _manual_two_city_until_fatigue_exhausted(state):
+        if failure:
+            state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_FAILED
+            state["terminal_reason"] = f"发车前补给未核实：{failure}"
+            level = "error"
+            message = state["terminal_reason"]
+        elif _manual_two_city_until_fatigue_exhausted(state):
             state["terminal_status"] = MANUAL_TWO_CITY_TERMINAL_FATIGUE_EXHAUSTED
             state["terminal_reason"] = "出发时触发疲劳不足提示"
             level = "warning"
@@ -17073,6 +20783,56 @@ def _manual_two_city_should_continue_travel(status: dict[str, Any]) -> bool:
     )
 
 
+def _manual_two_city_brake_selected(image: Any) -> bool:
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3) or image.dtype != np.uint8:
+        return False
+    # The selected B has a dark-red disk; the unselected D has a white disk.
+    # Sample both the background and the contrasting letter on each disk. A
+    # dimmed D must never authorize a tap, even if route OCR remains readable.
+    blue, green, red = np.median(image[633:640, 1181:1187], axis=(0, 1))
+    drive_white = np.median(image[612:620, 1253:1258], axis=(0, 1))
+    brake_letter = image[626:650, 1185:1201].min(axis=2) >= 192
+    drive_letter = image[604:626, 1239:1254].max(axis=2) < 72
+    return bool(red >= 95 and green < 45 and blue < 45 and drive_white.min() >= 230
+                and brake_letter.sum() >= 22 and drive_letter.sum() >= 20)
+
+
+def _manual_two_city_travel_continue_probe(
+    context: Context, image: Any, previous_status: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    # The previous recognition is useful for progress logging. Only observations
+    # on this image may authorize a D click.
+    status = dict(previous_status or travel_status_from_texts([]))
+    if image is None:
+        return {"ok": False, "reason": "no_image", "status": status}
+    try:
+        hud = cruise_hud_state(context, image)
+        if hud == "cruising":
+            status["cruising"] = True
+            return {"ok": False, "reason": "cruising", "status": status}
+        if hud != "absent" or not _manual_two_city_brake_selected(image):
+            return {"ok": False, "reason": "obscured" if hud == "obscured" else "brake_unconfirmed", "status": status}
+        hit, _, texts = _manual_two_city_ocr_entries_from_image(
+            context, "ManualTwoCityBusinessTravelContinueProbe", ["目的地", "剩余行程", "巡航"],
+            image, roi=[460, 16, 380, 145],
+        )
+        status = travel_status_from_texts(texts)
+        if hit and _manual_two_city_should_continue_travel(status):
+            # Encounter, loading and confirmation screens can leave route text
+            # behind them. The normal top-bar return button is outside this ROI.
+            overlay = _manual_two_city_ocr_detail_from_image(
+                context, "ManualTwoCityBusinessTravelContinueOverlay",
+                ["^正在", "确认", "确定", "取消", "护卫队迎击", "敌方等级", "应对方式", "请选择", "撞击脱离", "点击空白"],
+                image, roi=[200, 155, 1020, 555],
+            )
+            if overlay is not None and not overlay.hit:
+                return {"ok": True, "reason": "continue_available", "status": status}
+            return {"ok": False, "reason": "overlay_probe_failed" if overlay is None else "obscured", "status": status}
+        return {"ok": False, "reason": "not_stopped_on_route", "status": status}
+    except Exception as exc:
+        return {"ok": False, "reason": "hud_probe_error", "status": status, "error": str(exc)}
+
+
 @AgentServer.custom_recognition("manual_two_city_business_travel_continue_available")
 class ManualTwoCityBusinessTravelContinueAvailableRecognition(CustomRecognition):
     def analyze(
@@ -17080,30 +20840,23 @@ class ManualTwoCityBusinessTravelContinueAvailableRecognition(CustomRecognition)
         context: Context,
         argv: CustomRecognition.AnalyzeArg,
     ) -> CustomRecognition.AnalyzeResult:
-        image = getattr(argv, "image", None)
-        if image is None:
-            return CustomRecognition.AnalyzeResult(box=None, detail={"ok": False, "reason": "no_image"})
-        try:
-            hit, _entries, texts = _manual_two_city_ocr_entries_from_image(
-                context,
-                "ManualTwoCityBusinessTravelContinueProbe",
-                ["目的地", "剩余行程", "巡航"],
-                image,
-                roi=[460, 16, 380, 145],
-            )
-            status = travel_status_from_texts(texts)
-        except Exception as exc:
-            return CustomRecognition.AnalyzeResult(
-                box=None, detail={"ok": False, "reason": "hud_probe_error", "error": str(exc)},
-            )
-        ready = bool(hit and _manual_two_city_should_continue_travel(status))
-        # Revalidate the current frame immediately before the D-gear click.
-        # The ordinary stopped HUD's "立即返航" button is not a route event.
+        probe = _manual_two_city_travel_continue_probe(context, getattr(argv, "image", None))
         return CustomRecognition.AnalyzeResult(
-            box=(1248, 616, 1, 1) if ready else None,
-            detail={"ok": ready, "reason": "continue_available" if ready else "not_stopped_on_route",
-                    "status": status},
+            box=(1248, 616, 1, 1) if probe["ok"] else None, detail=probe,
         )
+
+
+@AgentServer.custom_action("manual_two_city_business_tap_travel_continue")
+class ManualTwoCityBusinessTapTravelContinueAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        # A PC user may hold the mouse while a recognized travel screen changes.
+        # Take the final frame after the release wait, just before sending input.
+        if not wait_mouse_button_released(context):
+            return False
+        probe = _manual_two_city_travel_continue_probe(context, _raw_screencap(context))
+        if not probe["ok"]:
+            return False
+        return run_guarded_click(context, f"{argv.node_name}GuardedTap", 1248, 616, wait_release=False)
 
 
 @AgentServer.custom_action("manual_two_city_business_travel_continue_if_needed")
@@ -17112,23 +20865,28 @@ class ManualTwoCityBusinessTravelContinueIfNeededAction(CustomAction):
         state = _manual_two_city_state()
         leg = _manual_two_city_active_leg()
         texts = _ocr_texts(argv)
-        status = travel_status_from_texts(texts)
+        probe = _manual_two_city_travel_continue_probe(
+            context, _manual_two_city_screencap(context), travel_status_from_texts(texts),
+        )
+        status = probe["status"]
         state["travel_last_status"] = status
         state["travel_last_status_at"] = time.monotonic()
         _manual_two_city_log_travel_progress(status, leg)
-        should_tap = _manual_two_city_should_continue_travel(status)
+        should_tap = probe["ok"]
         if should_tap:
             _append_user_log(
                 MANUAL_TWO_CITY_TASK_ENTRY,
-                "行车：检测到列车未在巡航，准备挂 D 挡继续前进。",
+                "行车：已确认列车停在 B 挡，准备挂 D 挡继续前进。",
                 event="manual_two_city_travel_continue_needed",
                 data={"leg": leg, "status": status, "texts": texts[:20]},
             )
         _json_payload(
             "manual_two_city_business_travel_continue_if_needed",
-            {"ok": should_tap, "should_tap": should_tap, "leg": leg, "status": status},
+            {**probe, "should_tap": should_tap, "leg": leg},
         )
-        return should_tap
+        # The next recognition checks a fresh frame before allowing D. A train
+        # already in cruise completed this check successfully.
+        return True
 
 
 @AgentServer.custom_action("manual_two_city_business_travel_stall_watchdog")
@@ -17137,9 +20895,19 @@ class ManualTwoCityBusinessTravelStallWatchdogAction(CustomAction):
         stalled, payload = _manual_two_city_travel_stall_watchdog(context)
         _json_payload(
             "manual_two_city_business_travel_stall_watchdog",
-            {"ok": stalled, **payload},
+            {"ok": True, "stalled": stalled, **payload},
         )
-        return stalled
+        return True
+
+
+@AgentServer.custom_recognition("manual_two_city_business_travel_stall_pending")
+class ManualTwoCityBusinessTravelStallPendingRecognition(CustomRecognition):
+    def analyze(self, context: Context, argv: CustomRecognition.AnalyzeArg) -> CustomRecognition.AnalyzeResult:
+        state = _manual_two_city_state()
+        pending = bool(state.get("travel_stall_restart_pending") or state.get("travel_stall_failed_pending"))
+        return CustomRecognition.AnalyzeResult(
+            box=(0, 0, 1, 1) if pending else None, detail={"pending": pending},
+        )
 
 
 @AgentServer.custom_action("manual_two_city_business_travel_stall_dispatch")
@@ -17180,6 +20948,27 @@ class ManualTwoCityBusinessTravelStuckRestartDoneAction(CustomAction):
         return True
 
 
+def _arrival_city_from_title(context: Context) -> str:
+    # The line below the city title is the parent station. Mission text on the
+    # right may also mention other route endpoints. Neither proves our location.
+    image = _manual_two_city_screencap(context)
+    if image is None:
+        return ""
+    detail = _manual_two_city_ocr_detail_from_image(
+        context, "ManualTwoCityArrivalTitle", ".+", image, roi=[142, 490, 490, 82],
+    )
+    return _verified_city_title(detail)
+
+
+def _verified_city_title(detail: Any) -> str:
+    if not getattr(detail, "hit", False):
+        return ""
+    texts = _verified_texts(_ocr_entries_from_detail(detail, verified=True))
+    names = {normalize_city_name(clean_text(text)) for text in texts}
+    matches = names.intersection(_manual_two_city_known_city_names())
+    return matches.pop() if len(matches) == 1 else ""
+
+
 @AgentServer.custom_action("manual_two_city_business_travel_arrived")
 class ManualTwoCityBusinessTravelArrivedAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
@@ -17201,10 +20990,27 @@ class ManualTwoCityBusinessTravelArrivedAction(CustomAction):
                 {"ok": False, "reason": "travel_hud_still_active", "leg": leg, "status": status, "texts": texts[:40]},
             )
             return False
-        current_city = _manual_two_city_detect_current_city(texts, _manual_two_city_legs()) or _manual_two_city_travel_target_city()
-        if current_city:
-            state["current_city"] = current_city
-            state["travel_arrived_city"] = current_city
+        current_city = _arrival_city_from_title(context)
+        expected = normalize_city_name(_manual_two_city_travel_target_city())
+        has_journey = bool(state.get("startup_travel_in_progress") or state.get("initial_transfer_in_progress")
+                           or state.get("travel_started_at") is not None)
+        if not current_city or (has_journey and current_city != expected):
+            _append_user_log(
+                _manual_two_city_current_task_entry(state),
+                f"到站核验未通过，实际城市 {current_city or '未读出'}，目标城市 {expected or '未确定'}，暂停交易。",
+                level="warning", event="manual_two_city_arrival_city_unverified",
+                data={"expected": expected, "actual": current_city},
+            )
+            return False
+        state["current_city"] = current_city
+        state["travel_arrived_city"] = current_city
+        state.pop("travel_started_at", None)
+        if not has_journey:
+            # Returning from a startup overlay is not proof of a paid cargo leg.
+            # Resume through the ordinary buy-page inventory/cleanup checks.
+            state["trade_phase"] = "buy"
+            _manual_two_city_set_active_leg_by_city(current_city)
+            return True
         if state.get("startup_travel_in_progress"):
             target_city = normalize_city_name(str(state.get("startup_travel_target_city") or current_city or "").strip())
             arrived_city = normalize_city_name(str(current_city or target_city).strip())

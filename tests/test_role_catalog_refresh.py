@@ -243,6 +243,14 @@ class RoleCatalogRefreshTest(unittest.TestCase):
                 self.assertEqual(payload["role_resonance"]["已读角色"], 3)
                 self.assertTrue(trade._manual_two_city_smart_scan_status(self.state, "daily")["due"])
 
+    def test_full_scan_retains_visible_previous_level_but_records_missing_badge(self):
+        self.seed_scan()
+        self.scan["role_resonance_votes"].pop("已读角色")
+        result = trade._complete_role_resonance_read(self.roles, scan_mode="full")
+        self.assertEqual(result["role_resonance"]["已读角色"], 3)
+        self.assertIn("已读角色", result["unresolved_role_resonance"])
+        self.assertFalse(result["ok"])
+
     def test_targeted_scan_does_not_claim_whole_catalog_or_erase_old_roles(self):
         self.seed_scan(reason="all_targets_resolved")
         self.scan["role_resonance_seen_roles"] = ["美琪"]

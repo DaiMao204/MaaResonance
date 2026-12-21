@@ -1,0 +1,410 @@
+{
+    "task": [
+        {
+            "name": "EventStageFarm",
+            "label": "限时活动刷关",
+            "entry": "EventStageFarmStart",
+            "description": "默认从「箱庭内外」进入「破坏箱庭」，挑战「调查报告7」。也可从已打开的关卡详情页开始。可刷到澄明度不足或打满指定次数，按需开启连战或限次恢复澄明度。",
+            "group": [
+                "daily"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "EventStageTarget",
+                "EventStageRunMode",
+                "EventStageUseNativeAutoRepeat",
+                "EventStageUseClarityMedicine",
+                "EventStageFormationMode",
+                "EventStagePreferNativeAuto",
+                "EventStageLeaderSkill"
+            ]
+        }
+    ],
+    "option": {
+        "EventStageTarget": {
+            "type": "select",
+            "label": "活动刷关入口",
+            "description": "可自动进入「箱庭内外」的「破坏箱庭」，或直接挑战当前打开的关卡。",
+            "default_case": "MiniscapeBreak",
+            "cases": [
+                {
+                    "name": "MiniscapeBreak",
+                    "label": "箱庭内外 · 破坏箱庭",
+                    "option": [
+                        "EventStageName"
+                    ],
+                    "pipeline_override": {
+                        "EventStageFarmOptTarget": {
+                            "attach": {
+                                "target": "miniscape_break"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "CurrentStageDetail",
+                    "label": "当前关卡详情页",
+                    "pipeline_override": {
+                        "EventStageFarmOptTarget": {
+                            "attach": {
+                                "target": "current_stage_detail"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "EventStageName": {
+            "type": "input",
+            "label": "目标关卡名称",
+            "description": "填写「破坏箱庭」中的关卡名称。助手会在关卡列表中查找，默认目标为「调查报告7」。",
+            "inputs": [
+                {
+                    "name": "target_stage_name",
+                    "label": "关卡名称",
+                    "default": "调查报告7",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "EventStageFarmOptStageName": {
+                    "attach": {
+                        "target_stage_name": "{target_stage_name}"
+                    }
+                }
+            }
+        },
+        "EventStageRunMode": {
+            "type": "select",
+            "label": "刷关停止条件",
+            "description": "可在澄明度不足时结束，也可按指定次数结束。若允许恢复澄明度，仍受本轮体力药和桦石的次数上限限制。",
+            "default_case": "UntilClarityExhausted",
+            "cases": [
+                {
+                    "name": "UntilClarityExhausted",
+                    "label": "刷到澄明度不足",
+                    "pipeline_override": {
+                        "EventStageFarmOptRunMode": {
+                            "attach": {
+                                "run_mode": "until_clarity_exhausted"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "FixedCount",
+                    "label": "指定次数",
+                    "option": [
+                        "EventStageRunCount"
+                    ],
+                    "pipeline_override": {
+                        "EventStageFarmOptRunMode": {
+                            "attach": {
+                                "run_mode": "fixed_count"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "EventStageRunCount": {
+            "type": "input",
+            "label": "刷关次数",
+            "description": "选择「指定次数」时生效。填写大于 0 的整数，默认 3 次。",
+            "inputs": [
+                {
+                    "name": "run_count",
+                    "label": "次数",
+                    "default": "3",
+                    "pipeline_type": "int",
+                    "verify": "^[1-9]\\d*$",
+                    "pattern_msg": "请输入大于 0 的整数。"
+                }
+            ],
+            "pipeline_override": {
+                "EventStageFarmOptRunCount": {
+                    "attach": {
+                        "run_count": "{run_count}"
+                    }
+                }
+            }
+        },
+        "EventStageUseNativeAutoRepeat": {
+            "type": "switch",
+            "label": "优先使用关卡自动连战",
+            "description": "选择「刷到澄明度不足」时，优先打开关卡详情页的「自动战斗」，由游戏在「2秒后开始战斗」倒计时结束后继续挑战。选择「指定次数」时逐场开始并计数。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "EventStageFarmOptNativeRepeat": {
+                            "attach": {
+                                "use_native_auto_repeat": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "EventStageFarmOptNativeRepeat": {
+                            "attach": {
+                                "use_native_auto_repeat": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "EventStageUseClarityMedicine": {
+            "type": "switch",
+            "label": "澄明度不足时使用体力药或桦石",
+            "description": "开启后可分别设置使用次数。默认关闭，澄明度不足时会取消挑战并返回大厅，日常队列可继续运行。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "EventStageFarmClarityRecovery": {
+                            "enabled": false
+                        },
+                        "EventStageFarmOptUseMedicine": {
+                            "attach": {
+                                "use_medicine": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "option": [
+                        "EventStageClarityLimits"
+                    ],
+                    "pipeline_override": {
+                        "EventStageFarmClarityRecovery": {
+                            "enabled": true
+                        },
+                        "EventStageFarmLowClarityPrompt": {
+                            "enabled": false
+                        },
+                        "EventStageFarmClarityDisabledFinish": {
+                            "enabled": false
+                        },
+                        "EventStageFarmOptUseMedicine": {
+                            "attach": {
+                                "use_medicine": true
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "EventStageClarityLimits": {
+            "type": "input",
+            "label": "体力药和桦石使用次数",
+            "description": "分别设置本轮上限。0 表示不使用，正数为最多使用次数。填 -1 时，体力药不限次数，桦石仍然最多用 8 次。",
+            "inputs": [
+                {
+                    "name": "lollipop_use_limit",
+                    "label": "仙人掌能量棒棒糖使用次数",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "roll_use_limit",
+                    "label": "仙人掌跳跳卷使用次数",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "candy_use_limit",
+                    "label": "仙人掌能量跳糖使用次数",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|0|[1-9]\\d*)$",
+                    "pattern_msg": "请输入 -1、0 或正整数。"
+                },
+                {
+                    "name": "huashi_use_limit",
+                    "label": "桦石使用次数（最多 8 次）",
+                    "default": "0",
+                    "pipeline_type": "int",
+                    "verify": "^(-1|[0-8])$",
+                    "pattern_msg": "请输入 -1 或 0-8。"
+                }
+            ],
+            "pipeline_override": {
+                "EventStageFarmClarityRecovery": {
+                    "custom_action_param": {
+                        "lollipop_use_limit": "{lollipop_use_limit}",
+                        "roll_use_limit": "{roll_use_limit}",
+                        "candy_use_limit": "{candy_use_limit}",
+                        "huashi_use_limit": "{huashi_use_limit}"
+                    }
+                }
+            }
+        },
+        "EventStageFormationMode": {
+            "type": "select",
+            "label": "编队方式",
+            "description": "可沿用当前阵容、只补空位，或按角色名单重新编队。",
+            "default_case": "Off",
+            "cases": [
+                {
+                    "name": "Off",
+                    "label": "沿用当前阵容，直接开战",
+                    "pipeline_override": {
+                        "EventStageFarmFormationEmpty": {
+                            "enabled": false
+                        },
+                        "EventStageFarmFormationStrict": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "EmptyOnly",
+                    "label": "只补空位，保留已有角色",
+                    "option": [
+                        "EventStageFormationRoles"
+                    ],
+                    "pipeline_override": {
+                        "EventStageFarmFormationEmpty": {
+                            "enabled": true
+                        },
+                        "EventStageFarmFormationQuickSelect": {
+                            "attach": {
+                                "fill_empty_from": "EventStageFarmFormationEmpty"
+                            }
+                        },
+                        "EventStageFarmFormationStrict": {
+                            "enabled": false
+                        }
+                    }
+                },
+                {
+                    "name": "Strict",
+                    "label": "严格按名单编队",
+                    "option": [
+                        "EventStageFormationRoles"
+                    ],
+                    "pipeline_override": {
+                        "EventStageFarmFormationEmpty": {
+                            "enabled": false
+                        },
+                        "EventStageFarmFormationStrict": {
+                            "enabled": true
+                        },
+                        "EventStageFarmFormationQuickSelect": {
+                            "attach": {
+                                "fill_empty_from": ""
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "EventStageFormationRoles": {
+            "type": "input",
+            "label": "上阵角色名单",
+            "description": "按优先级填写角色全名，用逗号或顿号分隔。留空会保留当前阵容。",
+            "inputs": [
+                {
+                    "name": "target_roles",
+                    "label": "角色优先级",
+                    "default": "",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "EventStageFarmFormationQuickSelect": {
+                    "custom_action_param": {
+                        "target_roles": "{target_roles}",
+                        "max_team_size": 5
+                    }
+                },
+                "EventStageFarmFormationEmpty": {
+                    "custom_recognition_param": {
+                        "target_roles": "{target_roles}",
+                        "strict_match": false
+                    }
+                },
+                "EventStageFarmFormationStrict": {
+                    "custom_recognition_param": {
+                        "target_roles": "{target_roles}",
+                        "strict_match": true
+                    }
+                }
+            }
+        },
+        "EventStagePreferNativeAuto": {
+            "type": "switch",
+            "label": "优先使用游戏自带的自动战斗",
+            "description": "开启后，支持自动战斗的关卡由游戏出牌，助手等待战斗结束。关卡禁用自动战斗或关闭本项时，由助手出牌。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "EventStageFarmBattleAutoOptPreferNativeAuto": {
+                            "attach": {
+                                "prefer_native_auto": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "EventStageFarmBattleAutoOptPreferNativeAuto": {
+                            "attach": {
+                                "prefer_native_auto": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "EventStageLeaderSkill": {
+            "type": "switch",
+            "label": "自动出牌时优先释放队长得意技",
+            "description": "助手出牌时，如果队长得意技已就绪，会先用得意技。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "EventStageFarmBattleAutoOptLeaderSkill": {
+                            "attach": {
+                                "prefer_leader_skill": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "EventStageFarmBattleAutoOptLeaderSkill": {
+                            "attach": {
+                                "prefer_leader_skill": false
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

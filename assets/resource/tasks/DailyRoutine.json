@@ -1,0 +1,232 @@
+{
+    "task": [
+        {
+            "name": "DailyRoutine",
+            "label": "日常收菜与领奖",
+            "entry": "DailyRoutineStart",
+            "description": "依次处理邮箱、派遣委托、好友名片支援、限时签到和营收排行榜点赞，最后领取「导航手册」和「环游手册」奖励。",
+            "group": [
+                "daily"
+            ],
+            "resource": [
+                "official"
+            ],
+            "controller": [
+                "ADB",
+                "Win32",
+                "Win32BackgroundWindowPos",
+                "Win32BackgroundCursorPos"
+            ],
+            "option": [
+                "DailyMailEnabled",
+                "DailyDispatchEnabled",
+                "DailyFriendSupportEnabled",
+                "DailyEventCheckinEnabled",
+                "DailyRevenueLikeEnabled",
+                "DailyActivityClaimEnabled",
+                "DailyBattlePassEnabled"
+            ]
+        }
+    ],
+    "option": {
+        "DailyMailEnabled": {
+            "type": "switch",
+            "label": "领取邮箱附件",
+            "description": "进入邮箱并点击「一键领取」，保留已读邮件。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyRoutineMailStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyRoutineMailStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyDispatchEnabled": {
+            "type": "switch",
+            "label": "领取派遣委托奖励",
+            "description": "领取已完成的委托。可在下一项选择是否再次委托，进行中的委托会继续计时。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "option": [
+                        "DailyDispatchReassign"
+                    ],
+                    "pipeline_override": {
+                        "DailyRoutineDispatchStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyRoutineDispatchStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyDispatchReassign": {
+            "type": "switch",
+            "label": "领取后再次委托",
+            "description": "在「委托报告」点击「再次委托」。关闭后仅领取奖励并关闭报告。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyRoutineDispatchStep": {
+                            "custom_action_param": {
+                                "reassign": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyRoutineDispatchStep": {
+                            "custom_action_param": {
+                                "reassign": false
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyFriendSupportEnabled": {
+            "type": "switch",
+            "label": "领取好友名片支援金币",
+            "description": "从个人头像进入「好友」的名片页面，领取支援金币。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyRoutineFriendSupportStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyRoutineFriendSupportStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyEventCheckinEnabled": {
+            "type": "switch",
+            "label": "领取限时签到奖励",
+            "description": "在「活动」的「限时活动」中查找签到活动，领取当前可领的奖励，如「启程签到」和「开启箱庭签到」。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyRoutineEventCheckinStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyRoutineEventCheckinStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyRevenueLikeEnabled": {
+            "type": "switch",
+            "label": "营收排行榜点赞",
+            "description": "进入营收排行榜的「全部玩家」页签，补足当天剩余的点赞次数，每天最多 3 次。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyRoutineRevenueLikeStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyRoutineRevenueLikeStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyActivityClaimEnabled": {
+            "type": "switch",
+            "label": "领取每日活跃点数和宝箱",
+            "description": "在「导航手册」的「每日活跃」中领取已完成任务的点数，再领取已点亮的 100 至 600 点宝箱。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyRoutineActivityStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyRoutineActivityStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        },
+        "DailyBattlePassEnabled": {
+            "type": "switch",
+            "label": "领取环游手册奖励",
+            "description": "逐个打开「环游手册」中的通行证，领取每日任务、每周任务和等级奖励。",
+            "default_case": "Yes",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "DailyRoutineBattlePassStep": {
+                            "enabled": true
+                        }
+                    }
+                },
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "DailyRoutineBattlePassStep": {
+                            "enabled": false
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

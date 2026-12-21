@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import ast
 import copy
+import re
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+
+from agent.utils.input_guard import _raw_screencap, get_effective_controller_info, is_win32_bg_controller_info, run_guarded_click
+from maa_resonance.logic.numeric_ocr import entry_score, normalize_ratio, trusted_entry
+from maa_resonance.logic.trade_parser import in_exchange_cargo_row, verified_exchange_entries
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "agent" / "profile_prestige_action.py"
@@ -24,19 +29,34 @@ def _load_sell_actions(state: dict) -> dict:
         "_ocr_entries_from_detail",
         "_ocr_texts",
         "_manual_two_city_screencap",
+        "_manual_two_city_raw_screencap",
         "_manual_two_city_ocr_detail_from_image",
         "_manual_two_city_ocr_detail",
         "_manual_two_city_ocr_entries",
         "_manual_two_city_entry_matches",
         "_manual_two_city_texts_contain",
+        "_manual_two_city_trade_side",
+        "_manual_two_city_sell_inventory",
+        "_manual_two_city_cargo_capacity",
         "_manual_two_city_click",
     }
-    constants = {"SELL_CART_SELECTED_ROI", "MANUAL_TWO_CITY_TASK_ENTRY"}
+    constants = {"SELL_CART_SELECTED_ROI", "MANUAL_TWO_CITY_TASK_ENTRY", "BUY_PAGE_READY_TEXTS"}
     namespace = {
         "CustomAction": object,
+        "re": re,
+        "normalize_ratio": normalize_ratio,
+        "trusted_entry": trusted_entry,
+        "entry_score": entry_score,
+        "in_exchange_cargo_row": in_exchange_cargo_row,
+        "verified_exchange_entries": verified_exchange_entries,
         "clean_text": lambda text: str(text or "").strip(),
         "time": SimpleNamespace(sleep=Mock()),
         "_manual_two_city_state": lambda: state,
+        "_raw_screencap": _raw_screencap,
+        "get_effective_controller_info": get_effective_controller_info,
+        "is_win32_bg_controller_info": is_win32_bg_controller_info,
+        "run_guarded_click": run_guarded_click,
+        "_MANUAL_TWO_CITY_STATE": state,
         "_manual_two_city_active_leg": lambda: state["legs"][state["active_leg_index"]],
         "_append_user_log": Mock(),
         "_json_payload": Mock(),
@@ -122,7 +142,7 @@ class SellPageUI:
         else:
             self.effects.append("select_all")
             self.selected = self.total
-        return SimpleNamespace(wait=lambda: None)
+        return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=True))
 
 
 class TradeSellSelectionRegressionTest(unittest.TestCase):
