@@ -12,11 +12,19 @@ env:
 on:
   push:
     tags:
-      - "v*"
+      - "v*-alpha.*"
+      - "v*-beta.*"
+      - "v*-rc.*"
+      - "v*-dev.*"
+      - "v*-ci.*"
     branches:
       - "**"
     paths:
       - ".github/workflows/install.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/mirrorchyan_release*.yml"
+      - "README.md"
+      - "LICENSE"
       - "package*.json"
       - "requirements.txt"
       - "tools/requirements.txt"
@@ -31,6 +39,10 @@ on:
       - "**"
     paths:
       - ".github/workflows/install.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/mirrorchyan_release*.yml"
+      - "README.md"
+      - "LICENSE"
       - "package*.json"
       - "requirements.txt"
       - "tools/requirements.txt"
@@ -41,10 +53,15 @@ on:
       - "resources/**"
       - "**.py"
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: "从 main 生成正式候选 ZIP（只构建，不发布）"
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
+  actions: read
 
 jobs:
   meta:
@@ -53,42 +70,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: set_tag
-        run: |
-          # 检查标签格式
-          is_release=${{ startsWith(github.ref, 'refs/tags/v') }}
-          tag=$(git describe --tags --match "v*" ${{ github.ref }} || true)
-          if [[ $tag != v* ]]; then
-            tag=$(curl -sX GET "https://api.github.com/repos/${{ github.repository }}/releases/latest" --header 'authorization: Bearer ${{ secrets.GITHUB_TOKEN }}' | awk '/tag_name/{print $4}' FS='["]')
-            if [[ $tag != v* ]]; then
-              tag="v0.0.0"
-            fi
-            tag=$(date "+$tag-%y%m%d-$(git rev-parse --short HEAD)")
-          fi
-
-          if [[ "$is_release" != "true" ]]; then
-            prefix=${tag%-*-*}
-            suffix=${tag#$prefix-}
-            tag="$prefix-ci.$suffix"
-          fi
-
-          # 检查是否为预发布版本
-          is_prerelease=false
-          if [[ $tag =~ .*alpha.* || $tag =~ .*beta.* || $tag =~ .*rc.* || $tag =~ .*dev.* || $tag =~ .*-ci.* ]]; then
-            is_prerelease=true
-            echo "This is a pre-release version"
-          fi
-
-          echo tag=$tag | tee -a $GITHUB_OUTPUT
-          echo is_release=$is_release | tee -a $GITHUB_OUTPUT
-          echo is_prerelease=$is_prerelease | tee -a $GITHUB_OUTPUT
+          persist-credentials: false
+      - id: plan
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: python3 -B tools/release.py metadata
     outputs:
-      tag: ${{ steps.set_tag.outputs.tag }}
-      is_release: ${{ steps.set_tag.outputs.is_release }}
-      is_prerelease: ${{ steps.set_tag.outputs.is_prerelease }}
+      mode: ${{ steps.plan.outputs.mode }}
+      tag: ${{ steps.plan.outputs.tag }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+
+  release_checks:
+    needs: meta
+    if: needs.meta.outputs.mode != 'ci'
+    uses: ./.github/workflows/check.yml
 
   install:
-    needs: meta
+    needs: [meta, release_checks]
+    if: >-
+      !cancelled() && needs.meta.result == 'success' &&
+      (needs.meta.outputs.mode == 'ci' || needs.release_checks.result == 'success')
+    outputs:
+      artifact_id: ${{ steps.bundle.outputs.artifact-id }}
+      sha256: ${{ steps.bundle.outputs.artifact-digest }}
     strategy:
       matrix:
         include:
@@ -102,6 +106,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -144,9 +149,28 @@ jobs:
         env:
           MAA_RESONANCE_MXU_VERSION: ${{ env.MXU_VERSION }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.meta.outputs.tag }}
         run: |
           python -m pip install -r tools/requirements.txt
-          python tools/install.py ${{ needs.meta.outputs.tag }} ${{ matrix.os }} ${{ matrix.arch }} --with-mxu
+          python tools/install.py "$VERSION" ${{ matrix.os }} ${{ matrix.arch }} --with-mxu
+
+      # The archive produced here is the final ZIP, including for promotion.
+      - uses: actions/upload-artifact@v4
+        id: bundle
+        with:
+          name: ${{ needs.meta.outputs.artifact }}
+          path: install
+          if-no-files-found: error
+
+      - name: Verify the uploaded ZIP and extract it for the Windows tests
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: install
+          ARTIFACT_ID: ${{ steps.bundle.outputs.artifact-id }}
+          DIGEST: ${{ steps.bundle.outputs.artifact-digest }}
+          VERSION: ${{ needs.meta.outputs.tag }}
+        run: python -B tools/release.py readback
 
       - name: Verify packaged image cache and agent lifetime
         run: .\install\python\python.exe -B tests\verify_windows_runtime.py
@@ -179,66 +203,62 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MaaResonance-${{ matrix.os }}-${{ matrix.arch }}
-          path: "install"
+      - name: Record the candidate for device acceptance
+        if: needs.meta.outputs.mode == 'candidate'
+        shell: bash
+        env:
+          URL: ${{ steps.bundle.outputs.artifact-url }}
+          SHA256: ${{ steps.candidate.outputs.sha256 }}
+          FILENAME: ${{ needs.meta.outputs.artifact }}.zip
+          VERSION: ${{ needs.meta.outputs.tag }}
+        run: |
+          {
+            echo "## 正式候选 $VERSION"
+            echo "[$FILENAME]($URL)"
+            echo
+            echo "- main 提交 $GITHUB_SHA"
+            echo "- 候选运行编号 $GITHUB_RUN_ID"
+            echo "- ZIP SHA-256 $SHA256"
+            echo
+            echo "双端验收请使用此 ZIP。完成验收并获准发布后，在 main 运行 release。"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-  changelog:
-    name: Generate changelog
-    needs: meta
+  preview:
+    needs: [meta, install]
+    if: needs.meta.outputs.mode == 'preview'
+    permissions:
+      contents: write
+      actions: read
     runs-on: ubuntu-latest
     outputs:
-      release_body: ${{ steps.release_notes.outputs.release_body }}
+      sha256: ${{ steps.zip.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
-      - name: Generate release notes
-        id: release_notes
-        shell: bash
-        run: |
-          version=$(jq -er .version assets/interface.json)
-          {
-            echo "release_body<<EOF"
-            cat "docs/zh_cn/changelog/$version.md"
-            echo ""
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-  release_checks:
-    if: ${{ needs.meta.outputs.is_release == 'true' }}
-    needs: meta
-    permissions:
-      contents: read
-    uses: ./.github/workflows/check.yml
-
-  release:
-    if: ${{ needs.meta.outputs.is_release == 'true' }}
-    needs: [meta, install, changelog, release_checks]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
         with:
-          path: assets
-
-      - run: |
-          cd assets
-          for f in *; do
-            (cd $f && zip -r ../$f-${{ needs.meta.outputs.tag }}.zip .)
-          done
-          
+          persist-credentials: false
+      - id: zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: preview
+          VERSION: ${{ needs.meta.outputs.tag }}
+          ARTIFACT_ID: ${{ needs.install.outputs.artifact_id }}
+          DIGEST: ${{ needs.install.outputs.sha256 }}
+        run: python3 -B tools/release.py readback
       - uses: softprops/action-gh-release@v2
         with:
-          files: assets/*
           tag_name: ${{ needs.meta.outputs.tag }}
-          body: ${{ needs.changelog.outputs.release_body }}
-          draft: false
-          prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
+          body_path: docs/zh_cn/changelog/${{ needs.meta.outputs.tag }}.md
+          files: ${{ steps.zip.outputs.path }}
+          fail_on_unmatched_files: true
+          prerelease: true
+          make_latest: false
 
-      - name: Trigger MirrorChyanUploading
-        if: ${{ github.repository_owner == 'DaiMao204' }}
-        shell: bash
-        run: |
-          gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release.yml -f tag=${{ needs.meta.outputs.tag }}
-          gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release_note.yml -f tag=${{ needs.meta.outputs.tag }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  mirror_preview:
+    needs: [meta, preview]
+    if: github.repository == 'DaiMao204/MaaResonance' && needs.meta.outputs.mode == 'preview'
+    uses: ./.github/workflows/mirrorchyan_release.yml
+    with:
+      tag: ${{ needs.meta.outputs.tag }}
+      sha256: ${{ needs.preview.outputs.sha256 }}
+    secrets:
+      MirrorChyanUploadToken: ${{ secrets.MirrorChyanUploadToken }}

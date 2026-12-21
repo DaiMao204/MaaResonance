@@ -14,7 +14,12 @@ BUILD = ("agent", "maa_resonance", "assets/resource", "assets/interface.json",
          "resources", "tools", "LICENSE", "README.md", "requirements.txt")
 CHECKS = ("tests", "maatools.config.mts", "package.json", "package-lock.json", "pnpm-lock.yaml",
           "AGENTS.md", "docs/zh_cn/develop/device_regression.md",
-          ".github/workflows/check.yml", ".github/workflows/install.yml")
+          ".github/workflows/check.yml", ".github/workflows/install.yml",
+          ".github/workflows/release.yml", ".github/workflows/mirrorchyan_release.yml",
+          ".github/workflows/mirrorchyan_release_note.yml", "docs/zh_cn/changelog",
+          "deps/tools/custom.action.schema.json", "deps/tools/custom.recognition.schema.json",
+          "deps/tools/interface.schema.json", "deps/tools/interface_config.schema.json",
+          "deps/tools/interface_import.schema.json", "deps/tools/pipeline.schema.json")
 OCR = "assets/resource/base/model/ocr"
 
 

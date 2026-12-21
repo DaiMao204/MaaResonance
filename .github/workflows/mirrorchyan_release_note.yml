@@ -4,22 +4,30 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        default: ''
-        required: false
+        required: true
+        type: string
   release:
     types: [edited]
 
+permissions:
+  contents: read
+
 jobs:
   mirrorchyan:
-    if: ${{ github.repository_owner == 'DaiMao204' }}
+    if: github.repository == 'DaiMao204/MaaResonance' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
     runs-on: macos-latest
 
     steps:
+      - name: Validate the selected release
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|dev|ci)\.[0-9]+)?$ ]]'
       - id: uploading
         uses: MirrorChyan/release-note-action@v1
         with:
           mirrorchyan_rid: MaaResonance
-          version_name: ${{ inputs.tag }}
+          channel: ${{ (contains((github.event.release.tag_name || inputs.tag), '-beta.') || contains((github.event.release.tag_name || inputs.tag), '-rc.')) && 'beta' || contains((github.event.release.tag_name || inputs.tag), '-') && 'alpha' || 'stable' }}
+          version_name: ${{ github.event.release.tag_name || inputs.tag }}
 
           owner: DaiMao204
           repo: MaaResonance
