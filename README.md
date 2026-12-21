@@ -1,39 +1,27 @@
 <!-- markdownlint-disable MD033 MD041 -->
 
-<p align="center">
-  <img alt="MaaResonance 项目图标" src="./assets/branding/project-icon.png" width="256" height="256" />
-</p>
-
 <div align="center">
+
+<a href="https://github.com/DaiMao204/MaaResonance/releases/latest"><img alt="MaaResonance 项目图标" src="./assets/branding/project-icon.png" width="192" height="192" /></a>
 
 # MaaResonance
 
-基于 MaaFramework 全新架构的 雷索纳斯 小助手。图像识别 + 模拟控制，解放双手！  
-由 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 强力驱动！  
-<a href="https://github.com/DaiMao204/MaaResonance" target="_blank" style="font-weight: bold;">🔗 本项目 GitHub 仓库</a><br>
-🌟喜欢本项目就在仓库右上角点个星星吧🌟
+基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 的《雷索纳斯》小助手，支持双城跑商、日常、采购、悬赏和经营。
+
+[![最新正式版](https://img.shields.io/github/v/release/DaiMao204/MaaResonance?label=稳定版&color=267451)](https://github.com/DaiMao204/MaaResonance/releases/latest)
+![运行环境](https://img.shields.io/badge/Windows-x64-2967a1)
+[![下载次数](https://img.shields.io/github/downloads/DaiMao204/MaaResonance/total?label=下载)](https://github.com/DaiMao204/MaaResonance/releases)
+[![许可证](https://img.shields.io/github/license/DaiMao204/MaaResonance)](./LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/DaiMao204/MaaResonance?style=social)](https://github.com/DaiMao204/MaaResonance)
+
+**[下载最新正式版](https://github.com/DaiMao204/MaaResonance/releases/latest)** · [Mirror 酱高速下载](https://mirrorchyan.com/zh/projects?rid=MaaResonance) · [v2.1.0 更新日志](https://github.com/DaiMao204/MaaResonance/releases/tag/v2.1.0) · [问题反馈](https://github.com/DaiMao204/MaaResonance/issues)
 
 </div>
 
-<p align="center">
-  <img alt="Python" src="https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Android%20Emulator-blueviolet">
-  <img alt="license" src="https://img.shields.io/github/license/DaiMao204/MaaResonance">
-  <br>
-  <img alt="commit" src="https://img.shields.io/github/commit-activity/m/DaiMao204/MaaResonance">
-  <img alt="stars" src="https://img.shields.io/github/stars/DaiMao204/MaaResonance?style=social">
-  <img alt="downloads" src="https://img.shields.io/github/downloads/DaiMao204/MaaResonance/total?style=social">
-</p>
+> [!IMPORTANT]
+> **从 v1.5.5 升级的玩家请先核对预设。**「一键自动日常」默认采购并刷活动到澄明度不足。只想收菜、签到和领奖，请选「日常收菜与领奖」。载入跑商预设默认跑到疲劳耗尽。只想跑一次往返，请把「跑商执行方式」设为只跑 1 轮。
 
-<div align="center">
-
-[简体中文](./README.md)
-
-[已有 Mirror酱 CDK？前往 Mirror酱高速下载](https://mirrorchyan.com/zh/projects?rid=MaaResonance)
-
-</div>
-
-## ⚠️免责声明与风险提示
+## ⚠️ 免责声明与风险提示
 
 > [!Note]
 >
@@ -51,38 +39,68 @@
 >
 > **您应充分了解并自愿承担使用本工具可能带来的所有风险。**
 
-## 使用须知
+## 快速开始
 
-- 运行 `MaaResonance.exe` 后选择控制器。游戏画面使用 16:9，推荐 `1920x1080` 或 `1280x720`。
-- **安卓模拟器**使用 ADB 连接，推荐 MuMu。可使用启动游戏、手动双城跑商和自动双城跑商。
-- 自动选线和手动双城的利润估算、采购顺序使用国服行情。接口不可用时使用上次成功获取的报价，任务日志会标明行情来源和时间。首次运行需联网取得行情。
-- **国服 PC 客户端（试用）**支持前台和两种后台控制。选择 PC 控制器和官服资源，载入「PC 启动游戏」预设，勾选「打开 PC 游戏（连接前）」和「启动游戏」，再点实例顶部的「开始运行」。游戏已打开时会复用现有窗口。游戏未打开时会从个人和公共桌面、开始菜单查找 `雷索纳斯.lnk`。找不到时，在「打开 PC 游戏（连接前）」中填写快捷方式的完整路径，例如 `C:\Users\Public\Desktop\雷索纳斯.lnk`。
-- **游戏已打开并停在更新或标题页时**，同样运行完整的「PC 启动游戏」预设。连接后，「启动游戏」会确认游戏内的资源包下载并等待安装、校验和加载。看到「点击任意位置进入游戏」时会点击进入，遇到可识别的启动公告或登录奖励时会关闭弹窗。若提示必须安装新版客户端，或需要账号登录、验证码、实名认证，任务会停止。请按游戏提示手动处理后再次运行。
-- 进入主界面后，三种 PC 控制模式均可运行手动、自动双城跑商。选择「PC 客户端（前台）」时需保持窗口可见，运行期间鼠标由助手控制。
-- 如需后台挂机（不占主画面），可按习惯选用 **「PC 客户端（后台-移窗不抢鼠标）」**（不移动物理鼠标，点击/滑动时在后台平移游戏窗口对齐光标）或 **「PC 客户端（后台-移光标）」**（游戏窗口保持原位不动，点击/滑动瞬间短暂借用并复位鼠标）。后台模式下游戏窗口可被其他窗口遮挡，但**不可最小化**；若遇到兼容性问题可随时切回默认的「PC 客户端（前台）」。
-- 模拟器和 PC 共用「手动跑商」和「自动跑商」预设，两个预设默认跑到疲劳耗尽。单独添加的跑商任务默认跑 1 轮。升级时沿用已保存的「跑商执行方式」，旧配置未保存该项时只跑 1 轮。手动跑商使用指定的两座城市，自动跑商根据行情选线。
-- 两个跑商预设默认使用「智能读取」核对当前账号资料。PC 端的完整资料扫描仍待实机验证。PC 跑商遇到需要重启游戏才能恢复的情况时会停止，并提示手动处理。
-- 自动跑商可以指定两座优先城市并同时排除多座城市。进货书上限按每轮往返合计，填 0 即禁用进货书。
-- Agent 启动时及运行期间每 5 分钟清理一次 `debug/on_error` 中的框架错误截图，保留最近 3 天内最多 300 张，合计最多 500 MiB。需要长期保留的截图请提前导出。
-- 推进主线时，先在游戏中追踪主线任务，回到车站大厅或城内，再选择「主线自动推进（实验性）」预设。模拟器和三种 PC 控制模式共用此预设，PC 需先打开游戏并登录，保持 16:9 窗口且不要最小化。默认关闭体力药和桦石恢复。
+1. 在 [GitHub 正式版页面](https://github.com/DaiMao204/MaaResonance/releases/latest) 下载 `MaaResonance-win-x86_64-*.zip`，或通过 [Mirror 酱](https://mirrorchyan.com/zh/projects?rid=MaaResonance) 下载。模拟器和国服 PC 客户端共用这一个 Windows x64 包。
+2. 完整解压后运行 `MaaResonance.exe`。游戏画面使用 16:9，推荐 `1920×1080` 或 `1280×720`。
+3. 选择控制器和官服资源，按下表连接游戏。载入预设后先核对勾选的任务、次数和资源用量，再点实例顶部的「开始运行」。
 
-## 功能列表
+| 控制器 | 如何使用 |
+| --- | --- |
+| 安卓模拟器 | 启动模拟器，使用 ADB 连接，推荐 MuMu。可以从模拟器桌面运行「启动游戏」。 |
+| PC 客户端（前台） | 保持游戏窗口可见，运行时由助手控制鼠标。 |
+| PC 客户端（后台-移窗不抢鼠标） | 点击或滑动时移动游戏窗口对齐光标，不移动物理鼠标。 |
+| PC 客户端（后台-移光标） | 游戏窗口保持原位，操作时短暂借用鼠标，完成后复位。 |
 
-- 启动游戏（安卓模拟器、国服 PC 客户端）
-- 手动双城跑商（支持可选的行车自动拾取）
-- 自动双城跑商（支持可选的行车自动拾取）
-- 「一键自动日常」可勾选任务并调整顺序，包括收菜、商店采购、众志攻坚、活动刷关、每日取景和领奖。只想收菜、签到和领奖时，可选「日常收菜与领奖」。
-- 「整顿中心经营」和「蜃息岛经营」均为实验性任务，在一键日常中默认关闭。整顿中心默认只读扫描，蜃息岛默认执行日常收取和好友互动，投资与扩建需单独开启。
-- 「跳过剧情」「自动编队」「自动作战（实验性）」都可以单独运行。遇到关卡禁用自动战斗时，助手可改用快斩模式出牌。
-- 主线自动推进（实验性）支持模拟器和国服 PC 客户端，可在城内、大厅与大地图追踪任务，自动跳过剧情、编队并推进战斗。禁用原生自动战斗的关卡使用快斩随机甩牌，战败后自动停止。
+**国服 PC 客户端仍在试用。** 后台模式允许其他窗口遮挡游戏，但不能最小化。遇到兼容性问题可切回前台模式。
+
+<details>
+<summary>PC 首次启动、游戏更新与登录</summary>
+
+- 载入「PC 启动游戏」预设，保留「打开 PC 游戏（连接前）」和「启动游戏」两项。游戏已启动时会复用现有窗口。
+- 助手会在个人桌面、公共桌面和开始菜单查找 `雷索纳斯.lnk`。如果找不到，在「打开 PC 游戏（连接前）」里填写完整路径，例如 `C:\Users\Public\Desktop\雷索纳斯.lnk`。
+- 已停在更新页或标题页时，也运行完整预设。助手会确认游戏内资源包下载，等待安装、校验和加载，进入游戏并处理可识别的公告与登录奖励。
+- 如果需要安装新版客户端、登录账号、输入验证码或实名认证，任务会停止。手动处理后再运行。
+
+</details>
+
+## 11 个基础预设
+
+| 预设 | 用途和默认行为 |
+| --- | --- |
+| 一键自动日常 | 可调整任务顺序。默认开启商店采购和限时活动刷关，会使用铁盟币、蓝带紫章、里程点数和澄明度。铁安局、自动跑商、整顿中心和蜃息岛默认关闭。 |
+| 日常收菜与领奖 | 收邮件、领取委托奖励和重派、签到、好友助力、营收榜点赞及领奖。 |
+| 铁安局每日悬赏 | 可选城市、强敌或星级及等级上限。战后默认尝试逮捕一次，想保留逮捕令请关闭战后逮捕。 |
+| 铁安局远程驱逐 | 从列车大厅进入作战终端，逐城挑战驱逐进度未满的关卡，跳过未解锁的城市。 |
+| 铁安局本地刷声望 | 先打开目标城市的铁安局。默认刷到城市声望 1 级，方便后续远程驱逐。 |
+| 自动跑商 | 根据行情选线，可指定两座优先城市、排除多座城市。每轮往返最多使用 6 本进货书。 |
+| 手动跑商 | 指定两座城市往返，去程和回程默认各使用 2 本进货书。 |
+| PC 启动游戏 | 打开或连接现有游戏窗口，处理更新并进入大厅。 |
+| 主线自动推进（实验性） | 先在游戏内追踪主线并回到大厅或城内。默认跳过剧情、分支选第一项，沿用当前阵容，战败后停止。默认关闭体力药和桦石恢复。 |
+| 整顿中心经营（实验性） | 默认只扫描和规划。交单、排产、升级扩仓和兑换可另行开启。 |
+| 蜃息岛经营（实验性） | 默认收取营收和奖励、清理垃圾、帮好友清扫和点赞。投资和扩建需单独开启。 |
+
+**单独运行任务**时，还可以选择商店采购、众志攻坚、限时活动刷关、每日取景、跳过剧情、自动编队或自动作战（实验性）。禁用游戏内自动战斗的关卡可使用快斩模式出牌。
+
+### 跑商前核对
+
+- **轮数**　模拟器和 PC 共用两个跑商预设。升级时沿用已保存的「跑商执行方式」。旧配置没有该项，或单独添加跑商任务时，默认只跑 1 轮。
+- **资源**　不用进货书时，把自动跑商的全程上限或手动跑商的去、回程数量都设为 0。两个预设默认开启撞击钻头、加速弹丸、喝酒和吃便当，默认关闭疲劳药和桦石。多实例同名任务可能只扣除本次补给额度，再次运行前请核对剩余额度。
+- **行情**　首次运行需联网获取国服行情。接口暂时不可用时，使用上次成功获取的报价，日志会显示来源和时间。两种跑商模式均可开启行车自动拾取。
+- **账号**　两个预设默认使用「智能读取」核对资料。PC 端完整资料扫描仍待实机验证。
+
+### 断线和异常处理
+
+全局断线自动重连默认关闭。开启后，短时间内多次重连未恢复时，模拟器会尝试重启游戏，PC 端会提示并停止任务。**交易途中断线或成交结果不明时，请先核对所在城市、持货和上一笔订单，再启动跑商。**
+
+Agent 启动时及运行期间每 5 分钟清理一次 `debug/on_error` 中的错误截图。仅保留最近 3 天内最多 300 张，合计不超过 500 MiB，需要长期留存的截图请提前备份。
 
 ## 开发相关
 
-- [开发与验收约定](./AGENTS.md)（修改代码、资源或测试前阅读）
-- [双端识别与任务回归](./docs/zh_cn/develop/device_regression.md)
-- [开发文档](./docs/zh_cn/develop/how_to_develop.md)
-
-更多文档请前往 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 主仓库查看。
+- [开发与验收约定](https://github.com/DaiMao204/MaaResonance/blob/main/AGENTS.md)
+- [双端识别与任务回归](https://github.com/DaiMao204/MaaResonance/blob/main/docs/zh_cn/develop/device_regression.md)
+- [开发文档](https://github.com/DaiMao204/MaaResonance/blob/main/docs/zh_cn/develop/how_to_develop.md)
+- [MaaFramework](https://github.com/MaaXYZ/MaaFramework)
 
 ## 开源许可证
 
@@ -116,7 +134,7 @@
 
 ### 开发者
 
-感谢以下开发者对本项目作出的贡献:
+感谢以下开发者对本项目作出的贡献。
 
 [![Contributors](https://contrib.rocks/image?repo=DaiMao204/MaaResonance&max=1000)](https://github.com/DaiMao204/MaaResonance/graphs/contributors)
 
@@ -124,4 +142,4 @@
 
 - MaaResonance 问题反馈：[Issues](https://github.com/DaiMao204/MaaResonance/issues)
 - MaaFramework 开发交流 QQ 群：595990173
-- 首版测试反馈：请附带 MXU 日志、截图、任务配置与出错界面截图。
+- 反馈问题时，请写明版本、控制器、任务名、出错时间与复现步骤，附上已遮挡账号等个人信息的 MXU 日志、任务配置和截图。
