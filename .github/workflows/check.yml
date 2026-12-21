@@ -7,6 +7,10 @@ on:
     paths:
       - ".github/workflows/check.yml"
       - ".github/workflows/install.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/mirrorchyan_release*.yml"
+      - "README.md"
+      - "LICENSE"
       - "maatools.config.mts"
       - "package*.json"
       - "requirements.txt"
@@ -22,6 +26,10 @@ on:
     paths:
       - ".github/workflows/check.yml"
       - ".github/workflows/install.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/mirrorchyan_release*.yml"
+      - "README.md"
+      - "LICENSE"
       - "maatools.config.mts"
       - "package*.json"
       - "requirements.txt"

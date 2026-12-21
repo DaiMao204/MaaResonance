@@ -1,35 +1,63 @@
 name: mirrorchyan_release
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        default: ''
-        required: false
-#   release:
-#     types: [released]
+        required: true
+        type: string
+      sha256:
+        required: true
+        type: string
+    secrets:
+      MirrorChyanUploadToken:
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   mirrorchyan:
-    if: ${{ github.repository_owner == 'DaiMao204' }}
+    if: github.repository == 'DaiMao204/MaaResonance'
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [win]
-        arch: [x86_64]
     steps:
+      - name: Verify the exact public asset before mirroring
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|dev|ci)\.[0-9]+)?$ ]]
+          [[ "$SHA256" =~ ^[a-f0-9]{64}$ ]]
+          if [[ "$TAG" == *-* ]]; then
+            [[ "$GITHUB_REF" == "refs/tags/$TAG" ]]
+          else
+            [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          fi
+          file="MaaResonance-win-x86_64-$TAG.zip"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file"
+          echo "$SHA256  $file" | shasum -a 256 -c -
+
       - uses: MirrorChyan/uploading-action@v1
         with:
-          filetype: latest-release
-          filename: ${{ format('MaaResonance-{0}-{1}-*', matrix.os, matrix.arch) }}
+          filetype: local
+          filename: MaaResonance-win-x86_64-${{ inputs.tag }}.zip
+          version_name: ${{ inputs.tag }}
           mirrorchyan_rid: MaaResonance
-          tag: ${{ inputs.tag }}
+          channel: ${{ (contains(inputs.tag, '-beta.') || contains(inputs.tag, '-rc.')) && 'beta' || contains(inputs.tag, '-') && 'alpha' || 'stable' }}
+          os: win
+          arch: x86_64
+          github_token: ${{ github.token }}
+          upload_token: ${{ secrets.MirrorChyanUploadToken }}
 
-          os: ${{ matrix.os }}
-          arch: ${{ matrix.arch }}
-
+      - uses: MirrorChyan/release-note-action@v1
+        with:
+          mirrorchyan_rid: MaaResonance
+          channel: ${{ (contains(inputs.tag, '-beta.') || contains(inputs.tag, '-rc.')) && 'beta' || contains(inputs.tag, '-') && 'alpha' || 'stable' }}
+          version_name: ${{ inputs.tag }}
           owner: DaiMao204
           repo: MaaResonance
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          github_token: ${{ github.token }}
           upload_token: ${{ secrets.MirrorChyanUploadToken }}

@@ -65,20 +65,47 @@
     git push origin HEAD -u
     ```
 
-5. 发布您的版本
+## 发布正式版
 
-    本项目附带 GitHub Actions 工作流的[配置文件](/.github/workflows/install.yml)，CI 检测到 tag 会自动进行打包和发布。当前配置会将 [MXU](https://github.com/MistEO/MXU) 与项目资源一同打包。
+日常改动从短分支提交 PR。通过检查与审查后合入 `main`，按 [AGENTS.md](../../../AGENTS.md) 和[双端回归规范](device_regression.md)收尾。以下两个工作流都在 GitHub 仓库的 Actions 页面从 `main` 手动运行。
 
-    > [!NOTE]
-    > 第一次操作前，需要**先**修改 GitHub 仓库设置 `Settings` - `Actions` - `General` - `Read and write permissions` - `Save`
+### 1. 生成候选 ZIP
 
-    ```bash
-    # 给最近的 commit 打上 v1.0.0 标签并推送
-    git tag v1.0.0
-    git push origin v1.0.0
-    ```
+- 在候选提交中将 `assets/interface.json` 的 `version` 写成最终版本号，例如 `v2.2.0`。准备 `docs/zh_cn/changelog/v2.2.0.md`，首行写 `## v2.2.0 正式版`。从上一个正式版整理变化，先给用户看。不要先创建正式标签。
+- 确认需要发布的改动都在 `main`，冻结候选输入并完成历史回放。打开 [install](../../../.github/workflows/install.yml)，点 Run workflow，选择 `main`，勾选 `candidate`。工作流先做资源和回归检查，再构建含 MXU 的 Windows 包。
+- 等整个运行成功，从摘要下载 `MaaResonance-win-x86_64-v2.2.0.zip`。Actions 的工件 ZIP 本身就是交付文件，里面直接包含 `MaaResonance.exe`。下载后在 PowerShell 执行以下命令，核对摘要中的 64 位 SHA-256。
 
-    执行上述命令后，CI 会自动进行打包和发布，你可以在项目仓库的 `Actions` 页面中看到工作流的执行情况。如果一切顺利，运行结束后你可以在项目仓库的 `Releases` 页面中看到新发布的版本。更多有关 GitHub Actions 的内容请参考 [GitHub Actions 文档](https://docs.github.com/zh/actions)
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MaaResonance-win-x86_64-v2.2.0.zip
+```
+
+记录提交、运行编号、工件 ID、版本、文件名及哈希。保留原始 ZIP，按双端规范分别解压、回放和实测，保存同一哈希的验收记录。普通分支或 PR 构建仅供 CI，不能转正。
+
+### 2. 预检和发布
+
+在 [release](../../../.github/workflows/release.yml) 中选择 `main`，填写以下参数。
+
+| 输入 | 值 |
+| --- | --- |
+| `version` | 候选的完整正式版号，包含开头的 `v` |
+| `run_id` | 候选 install 运行链接中 `/actions/runs/` 后的数字，不填任务编号或工件 ID |
+| `sha256` | 实际验收 ZIP 的完整 SHA-256 |
+| `accepted` | 默认不勾选，仅核验。确认同包验收通过并已获得发布授权时才勾选 |
+
+预检会核对来源、候选提交与 `main` 的关系、版本和日志、工件身份、包内版本、ZIP 完整性及哈希。若 `main` 在验收期间有其他提交，仍使用候选提交中的日志和包。若要把新改动一起发布，重新走候选流程。
+
+确认发布时，标签绑定候选提交。工作流上传已核对的原 ZIP，检查草稿附件哈希后才公开。Mirror 酱下载该版本的确切附件，复核同一 SHA-256 后分发。确认 GitHub 版本、公开附件、日志和 Mirror 酱稳定通道一致。
+
+### 中断处理
+
+- 取不到原工件或哈希不符时停止。需要重建时另行生成候选并重新验收。
+- 创建标签或草稿后中断，先核对候选提交、标签、草稿 ID 和附件摘要，再处理未完成的步骤。禁止强推、移动标签或把其他 ZIP 覆盖上去。
+- GitHub 已发布但镜像失败时，只重跑当前发布运行中失败的镜像任务。只改日志时编辑 GitHub Release 正文并通过 PR 同步日志文件，无需更换附件。
+- 不得通过重跑旧标签工作流发布正式版。历史运行仍使用当时的工作流定义。
+
+### 测试版
+
+测试版继续由推送 `v2.2.0-beta.1` 等预发布标签触发。标签、界面版本和日志须一致。支持 `alpha.N`、`beta.N`、`rc.N`、`dev.N` 和 `ci.N`。Mirror 酱将 beta、rc 放入 beta 通道，其他预发布放入 alpha 通道。普通 `main` 推送和正式标签推送都不会自动发布正式版。
 
 ## 常见问题
 

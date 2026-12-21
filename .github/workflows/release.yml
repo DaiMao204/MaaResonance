@@ -1,0 +1,67 @@
+name: release
+run-name: "${{ inputs.accepted && '发布' || '预检' }} ${{ inputs.version }} · 候选 ${{ inputs.run_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "候选正式版本号，如 v2.2.0"
+        required: true
+        type: string
+      run_id:
+        description: "已验收的 install 候选运行编号"
+        required: true
+        type: string
+      sha256:
+        description: "本地验收 ZIP 的完整 SHA-256（64 位）"
+        required: true
+        type: string
+      accepted:
+        description: "确认此 SHA-256 的双端及全部规定验收通过，已获授权公开发布（不勾选只预检）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: stable-release
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha256: ${{ steps.release.outputs.sha256 }}
+    steps:
+      - name: Require main
+        env:
+          REF: ${{ github.ref }}
+        run: test "$REF" = refs/heads/main
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ inputs.run_id }}
+          VERSION: ${{ inputs.version }}
+          DIGEST: ${{ inputs.sha256 }}
+          ACCEPTED: ${{ inputs.accepted }}
+        run: python3 -B tools/release.py promote
+
+  mirror:
+    needs: promote
+    if: inputs.accepted && github.ref == 'refs/heads/main' && github.repository == 'DaiMao204/MaaResonance'
+    uses: ./.github/workflows/mirrorchyan_release.yml
+    with:
+      tag: ${{ needs.promote.outputs.tag }}
+      sha256: ${{ needs.promote.outputs.sha256 }}
+    secrets:
+      MirrorChyanUploadToken: ${{ secrets.MirrorChyanUploadToken }}
