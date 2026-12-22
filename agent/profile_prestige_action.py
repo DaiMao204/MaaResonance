@@ -34,7 +34,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from agent.utils.action_helpers import ocr_roi
 from agent.utils.input_guard import (
-    _raw_screencap, check_pc_game_frame, get_effective_controller_info, is_win32_bg_controller_info,
+    _is_stopping, _raw_screencap, check_pc_game_frame, get_effective_controller_info, is_win32_bg_controller_info,
     run_guarded_click, sleep_with_stop, wait_mouse_button_released,
 )
 from maa_resonance.logic.profile_parser import classify_city_unlock_probe
@@ -96,10 +96,11 @@ from maa_resonance.logic.planner import load_default_tired_data
 from maa_resonance.logic.planner import load_station_world_coords
 from maa_resonance.logic.planner import normalize_city_name
 from maa_resonance.logic.planner import product_buy_lot_trusted
+from maa_resonance.logic.trade_parser import checkout_amount, checkout_overlay, checkout_total_is_suffix
 from maa_resonance.logic.trade_parser import in_exchange_cargo_row, verified_exchange_entries
 from maa_resonance.logic.trade_parser import initial_stock_depleted, match_trade_good, stock_overlays, trade_good_labels
 from maa_resonance.logic.trade_parser import parse_trade_tax_rate
-from maa_resonance.logic.trade_parser import trade_good_row_locked
+from maa_resonance.logic.trade_parser import trade_good_position_stable, trade_good_row_locked
 from maa_resonance.logic.trade_parser import trade_good_row_texts
 from maa_resonance.logic.trade_parser import trade_list_page_signature
 from maa_resonance.logic.trade_parser import trade_list_text_signature
@@ -632,6 +633,7 @@ class PcLaunchGameRecoverAction(CustomAction):
         attempts = dict.fromkeys(prompts, 0)
         high_water = {}
         waiting_for_update = False
+        download_started = False
         received_frame = False
         activity_returns = 0
         awaiting_lobby_confirmation = False
@@ -662,6 +664,7 @@ class PcLaunchGameRecoverAction(CustomAction):
                                      level="error", event="pc_launch_game_manual_update")
                     return False
                 if screen.kind == "progress":
+                    download_started |= screen.past_download_prompt
                     previous = high_water.get(screen.stage)
                     if previous is None or any(now > old for now, old in zip(screen.progress, previous)):
                         deadline = time.monotonic() + 300.0
@@ -676,7 +679,8 @@ class PcLaunchGameRecoverAction(CustomAction):
                 # The prompt can linger over a loading transition. Exhausting the
                 # input budget only stops further clicks, not observation. Never
                 # extend the existing deadline for an exhausted prompt.
-                elif screen.point is not None and attempts[screen.kind] < 3:
+                elif (screen.point is not None and attempts[screen.kind] < 3
+                      and not (screen.kind == "download" and download_started)):
                     attempts[screen.kind] += 1
                     if not run_guarded_click(context, "PcLaunchGamePromptClick", *screen.point):
                         return False
@@ -684,6 +688,7 @@ class PcLaunchGameRecoverAction(CustomAction):
                         _append_user_log(LAUNCH_GAME_TASK_ENTRY, prompts[screen.kind],
                                          event=f"pc_launch_game_clicked_{screen.kind}")
                     if screen.kind == "download":
+                        download_started = True
                         deadline = time.monotonic() + 300.0
                         waiting_for_update = True
                     else:
@@ -11130,11 +11135,18 @@ def _manual_two_city_cancel_haggle_book_popup(
     return not still_open, list(dict.fromkeys(cancel_texts[:20] + verify_texts[:20]))
 
 
-def _manual_two_city_click(context: Context, target: tuple[int, int], delay: float = 0.35) -> None:
+def _manual_two_city_require_input(context: Context) -> None:
+    if _is_stopping(context):
+        raise RuntimeError("任务正在停止，不再发送交易输入")
     if _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
         raise RuntimeError("交易状态待核实，已停止点击")
+
+
+def _manual_two_city_click(context: Context, target: tuple[int, int], delay: float = 0.35) -> None:
     x, y = int(target[0]), int(target[1])
-    if is_win32_bg_controller_info(get_effective_controller_info(context)):
+    background = is_win32_bg_controller_info(get_effective_controller_info(context))
+    _manual_two_city_require_input(context)
+    if background:
         # Win32 may acknowledge a down/up pair before the game polls input.
         # Keep the pointer and press stable, and never replay a failed guard.
         if not callable(getattr(context, "run_action", None)):
@@ -11518,11 +11530,18 @@ def _verified_texts(entries: list[dict[str, Any]]) -> list[str]:
     return [entry["text"] for entry in entries]
 
 
+def _manual_two_city_raw_exchange_frame(
+    context: Context, name: str, *, snapshots: list[Any] | None = None,
+) -> tuple[bool, list[dict[str, Any]], list[str]]:
+    """Keep weak digits and signs for checkout vetoes. Verify controls and wallet separately."""
+    return _manual_two_city_ocr_entries(context, name, r".+", include_score=True, snapshots=snapshots)
+
+
 def _manual_two_city_exchange_frame(
     context: Context, name: str, *, snapshots: list[Any] | None = None,
 ) -> tuple[bool, list[dict[str, Any]], list[str]]:
     """Retain scores and veto partial cargo before using a frame for financial decisions."""
-    hit, entries, texts = _manual_two_city_ocr_entries(context, name, r".+", include_score=True, snapshots=snapshots)
+    hit, entries, texts = _manual_two_city_raw_exchange_frame(context, name, snapshots=snapshots)
     return hit, verified_exchange_entries(entries), texts
 
 
@@ -17183,6 +17202,36 @@ def _manual_two_city_unstable_titles(entries: list[dict[str, Any]], pending: set
     return False
 
 
+def _manual_two_city_settled_buy_row(
+    context: Context, page_index: int, catalogue: list[str], good: str, previous: dict[str, Any],
+) -> tuple[Any, dict[str, Any]]:
+    """Resolve a scrolled title before the only tap. Keep the native OCR frame for independent audit."""
+    deadline = time.monotonic() + 4.0
+    for attempt in range(1, 5):
+        _manual_two_city_require_input(context)
+        node = f"ManualTwoCityBusinessSelectBuyGoodsPageStable{page_index:03d}_{attempt:03d}"
+        detail = _manual_two_city_ocr_detail(context, node, r".+", roi=PRODUCT_SCAN_LIST_ROI)
+        _manual_two_city_require_input(context)
+        if time.monotonic() >= deadline or not getattr(detail, "hit", False):
+            break
+        rows = _ocr_entries_from_detail(detail, include_score=True)
+        if _manual_two_city_book_overlay(rows) or checkout_overlay([item["text"] for item in rows]):
+            raise ValueError("货架被弹窗遮挡")
+        current = trade_good_labels(rows, catalogue).get(good)
+        if not current:
+            raise ValueError("商品名称缺失或冲突")
+        y = current["center_y"]
+        if trade_good_row_locked(rows, y, trade_good_row_texts(rows, y)):
+            raise ValueError("商品行出现解锁条件")
+        # Other rows can already be in the cart and show 可补充.
+        if any(27 <= label["center_y"] - y <= 76 for label in stock_overlays(rows)):
+            raise ValueError("目标行出现售罄或补货标记")
+        if trade_good_position_stable(previous, current):
+            return SimpleNamespace(node_name=node, reco_detail=detail), current
+        previous = current
+    raise ValueError("未能在限定时间和次数内确认货架位置稳定")
+
+
 @AgentServer.custom_action("manual_two_city_business_select_buy_goods")
 class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
@@ -17406,6 +17455,19 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                 ):
                     deferred_goods.add(good)
                     continue
+                # Both forward paging and a priority rescan at the top follow
+                # a swipe. Never reuse its initial title box for an input.
+                click_frame = argv
+                if not new_selection:
+                    try:
+                        click_frame, entry = _manual_two_city_settled_buy_row(
+                            context, page_index, catalogue, good, entry,
+                        )
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        return _manual_two_city_stop_checkout(
+                            state, f"买入页第 {page_index} 页 {good} 定位失败：{exc}，停止选货，未提交买入。",
+                        )
+                    x, y = int(entry["center_x"]), int(entry["center_y"])
                 remaining_capacity = _manual_two_city_cargo_remaining_capacity(cargo_load)
                 expected_load = planned_loads.get(good)
                 pre_click_capacity_limited = (
@@ -17417,7 +17479,7 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                 )
                 before_used = cargo_load["used"]
                 before_capacity = cargo_load["capacity"]
-                evidence = (state, leg, argv, page_index, entry, good, before_used, before_capacity)
+                evidence = (state, leg, click_frame, page_index, entry, good, before_used, before_capacity)
                 try:
                     _manual_two_city_click(context, (x, y), 0.35)
                 except (RuntimeError, OSError) as exc:
@@ -17857,6 +17919,22 @@ def _manual_two_city_apply_offer_prices(
         **leg, "goods": eligible, "purchase_candidates": candidates, "excluded_prices": excluded,
         "goods_detail": [item for item in leg.get("goods_detail") or [] if item["name"] in eligible],
     }
+
+
+def _manual_two_city_page_cost(state: dict[str, Any], cart: dict[str, Any]) -> int | None:
+    """Keep this visit's observed buy prices independent of the destination quote."""
+    prices = state.get("buy_page_prices") or {}
+    loads = cart["goods"]
+    discount = state.get("buy_page_final_bargain")
+    tax = state.get("buy_page_tax_rate")
+    if tax is None and cart.get("tax_rate_bp") is not None:
+        tax = cart["tax_rate_bp"] / 10000
+    if (not state.get("buy_page_price_city") or state["buy_page_price_city"] != state.get("current_city")
+            or discount is None or tax is None or not loads or any(not prices.get(name) for name in loads)):
+        return None
+    # The game rounds each negotiated unit price before applying tax to the cart.
+    subtotal = sum(js_round(prices[name] * (1 - discount / 100)) * count for name, count in loads.items())
+    return js_round(subtotal * (1 + tax))
 
 
 def _manual_two_city_price_selected_loads(
@@ -18695,6 +18773,17 @@ def _manual_two_city_sell_button_label(
     return None
 
 
+def _manual_two_city_check_sell_screen(entries: list[dict[str, Any]], texts: list[str]) -> None:
+    if checkout_overlay(texts) or _manual_two_city_book_overlay(entries):
+        raise ValueError("卖出页存在弹窗，不能确认交易按钮")
+    location = [e["text"] for e in entries if 150 <= e["center_x"] <= 335 and 585 <= e["center_y"] <= 635]
+    expected = normalize_city_name(_manual_two_city_state().get("current_city") or "")
+    if location and expected and _manual_two_city_detect_current_city(
+        location, _manual_two_city_legs(), when_absent=expected,
+    ) != expected:
+        raise ValueError(f"卖出页地点与当前城市 {expected} 不符，保留货物")
+
+
 def _manual_two_city_trade_preview(
     context: Context, side: str, *, full_frame: bool = False,
     frame: tuple[bool, list[dict[str, Any]], list[str]] | None = None,
@@ -18702,13 +18791,13 @@ def _manual_two_city_trade_preview(
 ) -> dict[str, Any]:
     buying = side == "buy"
     snapshots = []
-    _, entries, texts = frame or _manual_two_city_ocr_entries(
+    _, observed, texts = frame or _manual_two_city_ocr_entries(
         context, f"ManualTwoCityCheckout{side.title()}" + ("Full" if full_frame else ""), r".+",
         roi=None if full_frame else [850, 78, 420, 625], include_score=True, snapshots=snapshots,
     )
-    observed = entries
     entries = verified_exchange_entries(observed)
     image = snapshots[0] if snapshots else None
+    source = snapshot if snapshot is not None else image
     controls = {"买入", "全部买入"} if buying else {"卖出", "出售", "确认卖出", "确认出售"}
     targets = [
         (int(item["center_x"]), int(item["center_y"])) for item in entries
@@ -18728,13 +18817,21 @@ def _manual_two_city_trade_preview(
                 and clean_text(item["text"]) == "兴买入"
             ]
     if not targets and not buying:
-        label = _manual_two_city_sell_button_label(
-            context, snapshot if snapshot is not None else image, observed, texts,
-        )
+        label = _manual_two_city_sell_button_label(context, source, observed, texts)
         if label:
             targets = [label]
-    if len(targets) != 1 or _manual_two_city_texts_contain(texts, ["结算报告", "是否确认", "重新交易"]):
+    if len(targets) != 1 or (buying and checkout_overlay(texts)):
         raise ValueError("当前页面无法唯一确认交易按钮")
+    if not buying:
+        _manual_two_city_check_sell_screen(entries, texts)
+        # The price crop omits the station and the left button of a modal.
+        # Read that part of this exact screenshot, never a different cart.
+        if not full_frame and frame is None and image is not None:
+            _, left, labels = _manual_two_city_ocr_entries_from_image(
+                context, "ManualTwoCityCheckoutSellLocation", r".+", image,
+                roi=[140, 300, 710, 350], include_score=True,
+            )
+            _manual_two_city_check_sell_screen(verified_exchange_entries(left), labels)
     # The right hand cart remains in place during haggling. Read all values
     # from one fresh frame so a retry cannot mix quantities from old quotes.
     row = sorted((e for e in entries if in_exchange_cargo_row(e)),
@@ -18823,17 +18920,27 @@ def _manual_two_city_trade_preview(
                 load = {"initial": 0, "delta": cargo["used"], "capacity": cargo["capacity"]}
     cart_controls = {clean_text(e["text"]) for e in entries
                      if 1100 <= e["center_x"] < 1260 and 80 <= e["center_y"] < 145}
+    top = 532 if buying else 565
+    total, needs_check = checkout_amount(observed, top, image=source)
+    if needs_check:
+        if source is None:
+            raise ValueError("缺少同帧图像，无法复核交易总价")
+        hit, local, _ = _manual_two_city_ocr_entries_from_image(
+            context, "ManualTwoCityCheckoutTotalRow", r".+", source,
+            roi=[1135, top - 2, 136, 35], include_score=True,
+        )
+        if not hit or checkout_amount(local, top, image=source, row_recheck=True) != (total, False):
+            raise ValueError("同帧复核交易总价不一致")
     preview = {
         "side": side, "target": targets[0], "load": load,
-        "total": _manual_two_city_trade_amount(entries, 1150, 532 if buying else 565, 115, 31),
-        "profit": None if buying else _manual_two_city_trade_amount(entries, 1150, 532, 115, 31),
+        "total": total,
+        "profit": None if buying else checkout_amount(observed, 532, profit=True)[0],
         "tax_rate_bp": unique_value(tax_rate_units(e["text"]) for e in entries
                                     if 1150 <= e["center_x"] < 1265 and 496 <= e["center_y"] < 529),
         "selected": "全部取消" in cart_controls and not cart_controls.intersection({"全部买入", *SELL_ALL_TEXTS}),
     }
     if not buying and full_frame and preview["selected"] and load and (preview["profit"] or 0) > 0:
         previous = _manual_two_city_state().get("trade_preview") or {}
-        source = snapshot if snapshot is not None else image
         # A full-screen pass can read a leading digit next to the coin
         # (896218 -> 1896218). Check the original checkout region on this
         # exact frame. Never strip digits or carry profit across repricing.
@@ -18896,6 +19003,7 @@ def _manual_two_city_reprice_cart(state: dict[str, Any], previous: dict[str, Any
 def _manual_two_city_refresh_sell_cart(
     context: Context, previous: dict[str, Any], *,
     selected_frame: tuple[bool, list[dict[str, Any]], list[str]] | None = None,
+    selected_snapshot: Any = None,
 ) -> None:
     """Rebuild a rejected sell cart without leaving the page or losing the negotiated raise.
 
@@ -18910,11 +19018,16 @@ def _manual_two_city_refresh_sell_cart(
         for attempt in range(3):
             if clear and attempt == 0 and selected_frame is not None:
                 frame = selected_frame
+                snapshot = selected_snapshot
             else:
-                frame = _manual_two_city_exchange_frame(context, f"ManualTwoCityRefreshSell{label}{attempt}")
-            hit, entries, texts = frame
-            if _manual_two_city_texts_contain(texts, ["结算报告", "是否确认"]):
-                raise ValueError("重选时已出现结算或确认框")
+                snapshots = []
+                frame = _manual_two_city_raw_exchange_frame(
+                    context, f"ManualTwoCityRefreshSell{label}{attempt}", snapshots=snapshots,
+                )
+                snapshot = snapshots[0] if snapshots else None
+            hit, observed, texts = frame
+            entries = verified_exchange_entries(observed)
+            _manual_two_city_check_sell_screen(entries, texts)
             wallet = _manual_two_city_sell_wallet(entries)
             if previous.get("wallet_before") is not None:
                 if wallet is None:
@@ -18932,7 +19045,7 @@ def _manual_two_city_refresh_sell_cart(
                 continue
             if clear:
                 try:
-                    cart = _manual_two_city_trade_preview(context, "sell", full_frame=True, frame=frame)
+                    cart = _manual_two_city_trade_preview(context, "sell", full_frame=True, frame=frame, snapshot=snapshot)
                 except ValueError:
                     continue
                 if not cart.get("selected") or cart.get("load") != load:
@@ -18972,6 +19085,8 @@ def _manual_two_city_validate_retry(
             or not current.get("load") or current["load"] != previous.get("load")
             or (current.get("total") or 0) <= 0 or (previous.get("total") or 0) <= 0):
         raise ValueError("无法确认同一笔交易的原价、新价及选中数量")
+    if checkout_total_is_suffix(current["total"], previous["total"]):
+        raise ValueError("新报价仅为原购物车总价的尾数，无法确认首位金额")
     if current["side"] == "buy" and projection is not None:
         if projection["total"] != current["load"]["delta"]:
             raise ValueError("逐项重算数量与购物车不一致")
@@ -19036,6 +19151,19 @@ def _confirmed_market_rejection(argv: Any) -> bool:
     )
 
 
+def _manual_two_city_dispatch_checkout(
+    context: Context, state: dict[str, Any], preview: dict[str, Any],
+) -> None:
+    # A positive pre-tax profit may exceed the net proceeds only if the
+    # recorded tax makes up the difference. Never submit an implied negative cost.
+    if preview["side"] == "sell" and (preview.get("profit") or 0) > preview["total"]:
+        _manual_two_city_estimate_sale_margin(preview, preview["total"])
+    _manual_two_city_require_input(context)
+    state["trade_preview"] = preview
+    _manual_two_city_click(context, preview["target"], 0)
+    preview["dispatched"] = True
+
+
 @AgentServer.custom_action("manual_two_city_business_submit_trade")
 class ManualTwoCityBusinessSubmitTradeAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
@@ -19075,13 +19203,9 @@ class ManualTwoCityBusinessSubmitTradeAction(CustomAction):
             # Keep the offer and button recognition immediately before the tap.
             wallet_before = _manual_two_city_read_sell_wallet(context) if side == "sell" else None
             if side == "buy" and retry and previous.get("wallet_before") is not None:
-                # The same top-bar wallet is present on both tabs. A change
-                # confirmed on two fresh frames contradicts a rejected order.
-                # A missing quote is still not evidence of a loss.
-                observed = _manual_two_city_read_sell_wallet(context)
-                if (observed is not None and observed != previous["wallet_before"]
-                        and _manual_two_city_read_sell_wallet(context) == observed):
-                    raise ValueError("原买单提交后钱包余额已变化，不重复付款")
+                # A later stale or missing wallet cannot disprove an observed debit.
+                if _manual_two_city_read_sell_wallet(context) != previous["wallet_before"]:
+                    raise ValueError("无法确认原买单提交后钱包余额未变，不重复付款")
             if side == "sell" and retry and previous.get("wallet_before") is not None:
                 if wallet_before is None:
                     wallet_before = _manual_two_city_read_sell_wallet(context)
@@ -19156,7 +19280,11 @@ class ManualTwoCityBusinessSubmitTradeAction(CustomAction):
                         raise ValueError("无法逐项确认已选货物")
                     if not load or load["delta"] != sum(current["goods"].values()) or (current.get("total") or 0) <= 0:
                         raise ValueError("无法确认已选数量和含税实付金额")
+                    if checkout_total_is_suffix(current["total"], _manual_two_city_page_cost(state, current)):
+                        raise ValueError("含税实付仅为本次进货页逐项成本的尾数，无法核实完整买价")
                     if projection is not None:
+                        if checkout_total_is_suffix(current["total"], projection["cost"]):
+                            raise ValueError("含税实付仅为逐项重算成本的尾数，无法核实完整买价")
                         receipts = projection["cost"] + projection["profit"]
                         net = receipts - current["total"]
                         if net <= 0:
@@ -19197,9 +19325,7 @@ class ManualTwoCityBusinessSubmitTradeAction(CustomAction):
             if side == "sell":
                 state.pop("sale_recovered_without_report", None)
                 current["wallet_before"] = wallet_before
-            state["trade_preview"] = current
-            _manual_two_city_click(context, current["target"], 0)
-            current["dispatched"] = True
+            _manual_two_city_dispatch_checkout(context, state, current)
             if side == "sell" and state.get("pre_buy_cleanup"):
                 state["pre_buy_cleanup_preview"] = current
             return True
@@ -19231,8 +19357,12 @@ class ManualTwoCityBusinessRecheckBuyAction(CustomAction):
             for attempt in range(2):
                 if attempt:
                     time.sleep(0.6)
-                frame = _manual_two_city_exchange_frame(context, f"ManualTwoCityRecheckBuy{attempt}")
-                hit, entries, texts = frame
+                snapshots = []
+                frame = _manual_two_city_raw_exchange_frame(
+                    context, f"ManualTwoCityRecheckBuy{attempt}", snapshots=snapshots,
+                )
+                hit, observed, texts = frame
+                entries = verified_exchange_entries(observed)
                 if not hit:
                     raise ValueError("无法重新读取交易页")
                 labels = _verified_texts(entries)
@@ -19258,7 +19388,9 @@ class ManualTwoCityBusinessRecheckBuyAction(CustomAction):
                         or not any("+" in normalize_number(e["text"]) for e in entries
                                    if 376 <= e["center_y"] < 420 and 1100 < e["center_x"] < 1260)):
                     raise ValueError("无法核实原购物车载量")
-                current = _manual_two_city_trade_preview(context, "buy", full_frame=True, frame=frame)
+                current = _manual_two_city_trade_preview(
+                    context, "buy", full_frame=True, frame=frame, snapshot=snapshots[0] if snapshots else None,
+                )
                 _manual_two_city_validate_retry(old, current, projection)
                 if (current["total"] != old["total"] or current["tax_rate_bp"] is None
                         or current["tax_rate_bp"] != old.get("tax_rate_bp")):
@@ -19276,10 +19408,8 @@ class ManualTwoCityBusinessRecheckBuyAction(CustomAction):
                 raise ValueError("无法确认原单商品或最新收益")
             retry = {**old, **current, "retried": True, "retry_reason": "not_applied", "dispatched": False,
                      "market_time": projection["market_time"]}
-            state["trade_preview"] = retry
+            _manual_two_city_dispatch_checkout(context, state, retry)
             state["buy_selection_rechecked_plan"] = projection
-            _manual_two_city_click(context, retry["target"], 0)
-            retry["dispatched"] = True
             _append_user_log(
                 _manual_two_city_current_task_entry(state),
                 f"买入未生效，两次核对原城市、钱包、选中 {load['delta']} 件及总价 {retry['total']:,} 未变，"
@@ -19930,14 +20060,18 @@ class ManualTwoCityBusinessRecheckSaleAction(CustomAction):
                 if attempt:
                     time.sleep(0.6)
                 snapshots = []
-                frame = _manual_two_city_exchange_frame(context, f"ManualTwoCityRecheckSale{attempt}", snapshots=snapshots)
-                hit, entries, texts = frame
+                frame = _manual_two_city_raw_exchange_frame(
+                    context, f"ManualTwoCityRecheckSale{attempt}", snapshots=snapshots,
+                )
+                hit, observed, texts = frame
+                entries = verified_exchange_entries(observed)
                 if not hit:
                     return False
                 verified = _verified_texts(entries)
                 if _manual_two_city_texts_contain(verified, ["卖出结算报告", "出售结算报告"]):
                     return True  # Normal SellReportReady closes and records it.
-                if before is None or _manual_two_city_texts_contain(texts, ["是否确认", "重新交易", "结算报告"]):
+                _manual_two_city_check_sell_screen(entries, texts)
+                if before is None:
                     return False
                 wallet = _manual_two_city_sell_wallet(entries)
                 if wallet is None:
@@ -19977,10 +20111,12 @@ class ManualTwoCityBusinessRecheckSaleAction(CustomAction):
                 _manual_two_city_validate_sale_load(state, current["load"])
             # The receipt timeout and two independent full frames agree that
             # the original selection is untouched and no money was received.
-            _manual_two_city_refresh_sell_cart(context, old, selected_frame=frame)
+            _manual_two_city_refresh_sell_cart(
+                context, old, selected_frame=frame, selected_snapshot=snapshots[0] if snapshots else None,
+            )
             snapshots = []
-            fresh = _manual_two_city_exchange_frame(context, "ManualTwoCityRecheckSaleFinal", snapshots=snapshots)
-            if not fresh[0] or _manual_two_city_sell_wallet(fresh[1]) != before:
+            fresh = _manual_two_city_raw_exchange_frame(context, "ManualTwoCityRecheckSaleFinal", snapshots=snapshots)
+            if not fresh[0] or _manual_two_city_sell_wallet(verified_exchange_entries(fresh[1])) != before:
                 return False
             current = _manual_two_city_trade_preview(
                 context, "sell", full_frame=True, frame=fresh, snapshot=snapshots[0] if snapshots else None,
@@ -19991,9 +20127,7 @@ class ManualTwoCityBusinessRecheckSaleAction(CustomAction):
                 return False
             quote = f"刷新后报价 {current['total']:,}，利润 {current['profit']:,}"
             current.update(retried=True, retry_reason="not_applied", wallet_before=before)
-            state["trade_preview"] = current
-            _manual_two_city_click(context, current["target"], 0)
-            current["dispatched"] = True
+            _manual_two_city_dispatch_checkout(context, state, current)
             if state.get("pre_buy_cleanup"):
                 state["pre_buy_cleanup_preview"] = current
             _append_user_log(

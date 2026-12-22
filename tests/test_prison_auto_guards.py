@@ -605,12 +605,17 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
         ):
             item = "冲锋衣" if operation == "delete" else "牛仔布"
             qty = "120" if operation == "delete" else "180"
-            body = [{"text": item, "box": [470,172,95,28]}, {"text": qty, "box": [735,248,60,30]}]
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            frame[95:135, 1100:1180] = (255, 140, 70)
+            body = [{"text": item, "box": [470,172,95,28]}, {"text": item, "box": [735,268,90,24]},
+                    {"text": qty, "box": [938,272,58,32]}]
             done = False
 
             def read(_context, _frame, node, _roi, *, include_score=False, filtered_only=False):
                 if receipt == "already_dispatching" and "CurrentSlots" in node:
                     return [{"text": "订单调度中", "box": [1100, 103, 130, 24]}]
+                if "Slots" in node and (not done or receipt in ("stock_deducted", "stock_missing", "unchanged")):
+                    return [{"text": item, "box": [1100, 103, 110, 20]}]
                 if done:
                     if "Slots" in node and receipt in ("current_slot", "other_slot"):
                         top = 103 if receipt == "current_slot" else 250
@@ -646,16 +651,17 @@ class PrisonSafeAutoExecutionUnitTests(unittest.TestCase):
             state = action._ExecState(30_000_000, 7500, 0, 15_000_000)
             with (
                 self.subTest(operation=operation, button=button, receipt=receipt),
-                patch.object(action, "_enter_daily_orders_screen", return_value=(object(), True, False, False)),
+                patch.object(action, "_enter_daily_orders_screen", return_value=(frame, True, False, False)),
                 patch.object(action, "_unlocked_order_slot_points", return_value=[(0, (1165,115))]),
                 patch.object(action, "_back_to_prison_overview", return_value=True),
                 patch.object(action, "is_stopping", return_value=False),
                 patch.object(action, "sleep_with_stop", return_value=True),
-                patch.object(action, "safe_screencap", return_value=object()),
+                patch.object(action, "safe_screencap", return_value=frame),
                 patch.object(action, "ocr_roi", side_effect=read),
                 patch.object(action, "tap_point", side_effect=tap),
             ):
-                action._exec_deliver_orders(None, state, snapshot, "rush_leveling", "T")
+                scanned = action.PrisonOrder(item_name=item, quantity=int(qty), slot_number=1, stock_source="screen")
+                action._exec_deliver_orders(None, state, snapshot, "rush_leveling", "T", [scanned])
                 self.assertEqual(done, button and receipt not in ("already_dispatching", "unknown_before"))
                 self.assertEqual(bool(state.executed), expected)
 
@@ -2162,6 +2168,8 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
             ord_state = ppa._ExecState(32_000_000, 2_600, 15_130, 30_000_000)
             ord_taps: list[tuple[str, tuple[int, int]]] = []
             deleted_flag = {"done": False}
+            order_frame = frame.copy()
+            order_frame[95:135, 1100:1180] = (255, 140, 70)
 
             def fake_ord_ocr(_ctx, _img, name, _roi, *, include_score=False, filtered_only=False):
                 if "Top" in name:
@@ -2174,9 +2182,12 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
                     return [{"text": "需求物资", "box": [550, 200, 90, 24]}]
                 if "ExecOrdSlots" in name:
                     return [{"text": "整顿中心Lv10解锁", "box": [1100, 330, 120, 20]}]
+                if "ExecOrdCurrentSlots" in name:
+                    return [{"text": "冲锋衣", "box": [1100, 103, 116, 20]}]
                 if "ExecOrdBody" in name:
                     if not deleted_flag["done"]:
-                        return [{"text": "冲锋衣", "box": [550, 180, 80, 24]}, {"text": "120", "box": [780, 250, 50, 24]}]
+                        return [{"text": "冲锋衣", "box": [550, 180, 80, 24]}, {"text": "冲锋衣", "box": [736, 269, 84, 21]},
+                                {"text": "120", "box": [940, 272, 54, 32]}]
                     return []
                 if "ExecOrdBtn" in name:
                     return [{"text": "0", "box": [630, 620, 35, 22]}, {"text": "物资不足", "box": [850, 610, 90, 26]}]
@@ -2194,12 +2205,13 @@ class PrisonLiveLogRegressionTests(unittest.TestCase):
 
             with (
                 mock.patch.object(ppa, "is_stopping", return_value=False),
-                mock.patch.object(ppa, "safe_screencap", return_value=frame),
+                mock.patch.object(ppa, "safe_screencap", return_value=order_frame),
                 mock.patch.object(ppa, "sleep_with_stop", return_value=True),
                 mock.patch.object(ppa, "ocr_roi", side_effect=fake_ord_ocr),
                 mock.patch.object(ppa, "tap_point", side_effect=fake_ord_tap),
             ):
-                ppa._exec_deliver_orders(_FakeCtx(), ord_state, snap, "rush_leveling", "DelOrd_")
+                scanned = ppa.PrisonOrder(item_name="冲锋衣", quantity=120, slot_number=1, stock_source="screen")
+                ppa._exec_deliver_orders(_FakeCtx(), ord_state, snap, "rush_leveling", "DelOrd_", [scanned])
 
             self.assertEqual(len(ord_state.executed), 1)
             self.assertEqual(ord_state.executed[0].action_type, "order_delete_free")

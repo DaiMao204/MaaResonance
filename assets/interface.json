@@ -9,7 +9,7 @@
     "license": "AGPL-3.0-only",
     "welcome": "遇到异常时，请附上 MXU 日志、任务配置和出错界面截图，并遮挡账号等个人信息。",
     "github": "https://github.com/DaiMao204/MaaResonance",
-    "version": "v2.1.0",
+    "version": "v2.1.1",
     "mirrorchyan_rid": "MaaResonance",
     "mirrorchyan_multiplatform": true,
     "controller": [

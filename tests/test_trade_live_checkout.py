@@ -221,8 +221,11 @@ class TradeCheckoutTests(unittest.TestCase):
                 click.assert_called_once()
 
     def test_buy_market_retry_checks_for_a_confirmed_debit_even_if_feed_is_down(self):
-        for values, allowed in [([917000, 917000], False), ([917000, 1000000], True),
-                                ([None], True), ([1000000], True)]:
+        # The first observation is exactly one purchase below the old balance.
+        # A later stale or missing read cannot prove this payment was rejected.
+        for values, allowed in [([917000, 917000], False), ([917000, 1000000], False),
+                                ([917000, None], False), ([917000, 917001], False),
+                                ([None], False), ([1000000], True)]:
             with self.subTest(values=values), patch.object(trade, "_manual_two_city_read_sell_wallet", side_effect=values), \
                     patch.object(trade, "quote_trade_cart", side_effect=TimeoutError()), \
                     patch.object(trade, "_manual_two_city_click") as tap:

@@ -4,7 +4,10 @@ import re
 from typing import Any
 
 from .profile_parser import clean_text
-from .numeric_ocr import normalize_number, parse_fraction, parse_integer, parse_percentage, trusted_entry, unique_value
+from .numeric_glyphs import matches_total_coin
+from .numeric_ocr import (
+    entry_score, normalize_number, parse_amount, parse_fraction, parse_integer, parse_percentage, trusted_entry, unique_value,
+)
 
 
 PRODUCT_LOCKED_TEXTS = (
@@ -64,6 +67,81 @@ def in_exchange_cargo_row(entry: dict[str, Any]) -> bool:
     x = entry.get("center_x", entry.get("x", 0))
     y = entry.get("center_y", entry.get("y", 0))
     return 1070 <= x < 1280 and 376 <= y < 420
+
+
+def checkout_amount(
+    entries: list[dict[str, Any]], top: int, *, profit: bool = False,
+    image: Any = None, row_recheck: bool = False,
+) -> tuple[int | None, bool]:
+    """Return the amount and whether a same-frame row check is required.
+
+    Inspect raw boxes before score filtering. A missing profit can trigger a
+    cost-based estimate on repricing, so ambiguous profit must fail explicitly.
+    """
+    numbers, signs = [], []
+    for item in entries:
+        if not (1135 <= item["center_x"] < 1271 and top <= item["center_y"] < top + 31):
+            continue
+        text = normalize_number(item["text"])
+        if re.search(r"\d", text):
+            numbers.append(item)
+        elif re.search(r"[-+‐‑‒–—﹣]", text):
+            signs.append(item)
+    if not numbers and not signs:
+        return None, False
+    # The same coin can read as a weak digit on both passes. Require
+    # independent pixel evidence on every ambiguous pass, even the reread.
+    if len(numbers) == 2 and not signs and not profit and image is not None:
+        mark, amount = sorted(numbers, key=lambda item: item["center_x"])
+        score = entry_score(mark, require_score=True)
+        digits = normalize_number(amount["text"])
+        value = parse_amount(digits)
+        if (score is not None and score < .35 and re.fullmatch(r"[0-9]", normalize_number(mark["text"]))
+                and (entry_score(amount, require_score=True) or 0) >= .9 and 1150 <= amount["center_x"] < 1265
+                and value is not None and value > 0 and str(value) == digits
+                and matches_total_coin(image, top, mark, amount, digits)):
+            return value, not row_recheck
+    if len(numbers) != 1 or len(signs) > 1:
+        raise ValueError("交易金额或正负号拆分、缺失或冲突")
+    number = numbers[0]
+    if not trusted_entry(number, min_score=.7):
+        if not profit and not signs:
+            return None, False
+        raise ValueError("交易金额识别置信度不足")
+    value = parse_amount(number["text"])
+    if value is None or not 1150 <= number["center_x"] < 1265:
+        raise ValueError("无法确认完整的交易金额")
+    if not signs:
+        return value, False
+    sign = signs[0]
+    if normalize_number(sign["text"]) not in {"-", "–", "—", "﹣"}:
+        raise ValueError("交易金额正负号不明确")
+    if trusted_entry(sign, min_score=.7):
+        return -abs(value), False
+    # The coin left of an unsigned total can produce a tiny, isolated
+    # dash. Only a second OCR pass over the entire row may rule it out.
+    height = number.get("h", 0)
+    if (not profit and value > 0 and entry_score(sign) is not None
+            and 0 < sign.get("w", 0) <= height / 2 and 0 < sign.get("h", 0) <= height / 2
+            and number["x"] - sign["x"] - sign["w"] >= .4 * height):
+        return value, True
+    raise ValueError("交易金额存在未能核实的负号")
+
+
+def checkout_overlay(texts: list[str]) -> bool:
+    """The cart may remain readable under a dialog. 全部取消 is a cart control."""
+    for text in texts:
+        label = clean_text(text)
+        if (label in {"取消", "确认", "确定", "支付"}
+                or any(marker in label for marker in ("结算报告", "是否确认", "重新交易"))
+                or re.search(r"(行情|价格).*(变动|变化)", label)):
+            return True
+    return False
+
+
+def checkout_total_is_suffix(total: int, reference: int | None) -> bool:
+    """An intact final box can still omit the leading digits of the same cart's cost."""
+    return bool(reference and 0 < total < reference and str(reference).endswith(str(total)))
 
 
 def verified_exchange_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -159,6 +237,11 @@ def trade_good_labels(entries: list[dict[str, Any]], catalogue: list[str]) -> di
         ):
             ambiguous.add(good)
     return {good: row for good, row in labels.items() if good not in ambiguous}
+
+
+def trade_good_position_stable(previous: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Compare two already identified titles. Allow OCR jitter, not the 8px tail of a swipe."""
+    return all(abs(previous[axis] - current[axis]) <= 4 for axis in ("center_x", "center_y"))
 
 
 def trade_good_row_entries(entries: list[dict[str, Any]], center_y: float) -> list[dict[str, Any]]:

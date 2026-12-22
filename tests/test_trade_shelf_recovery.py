@@ -3,7 +3,7 @@ import json
 import unittest
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.test_trade_goods_identity import replay
 from tests.test_trade_runtime_fix import trade
@@ -25,7 +25,7 @@ class ShelfRecoveryTest(unittest.TestCase):
         self.enterContext(patch.object(trade, "_manual_two_city_product_locked_after_click", return_value=(False, [])))
         self.clear = self.enterContext(patch.object(trade, "_manual_two_city_clear_top_all_buy_selection",
                                                    return_value=(True, [])))
-        self.reread = self.enterContext(patch.object(trade, "_manual_two_city_ocr_detail", return_value=None))
+        self.reread = Mock(return_value=None)
         self.swipe = self.enterContext(patch.object(trade, "_manual_two_city_swipe"))
         self.enterContext(patch.object(trade, "_manual_two_city_click", side_effect=self.tap))
         self.enterContext(patch.object(trade, "_manual_two_city_probe_buy_page_cargo_load_with_retry",
@@ -50,15 +50,26 @@ class ShelfRecoveryTest(unittest.TestCase):
         self.taps.append(point)
         self.cargo["used"] = min(self.cargo["capacity"], self.cargo["used"] + list(self.lots.values())[len(self.taps)-1])
 
-    def scan(self, index, rows):
-        return self.select.run(None, replay(SHELF[rows] if isinstance(rows, str) else rows, index))
+    def scan(self, index, rows, settled=None):
+        initial = SHELF[rows] if isinstance(rows, str) else rows
+
+        def read(ctx, node, *args, **kwargs):
+            if not node.startswith("ManualTwoCityBusinessSelectBuyGoodsPageStable"):
+                return self.reread(ctx, node, *args, **kwargs)
+            # Unless a later frame is specified, the shelf stays still.
+            detail = replay(SHELF[settled] if settled else initial, index).reco_detail
+            detail.reco_id = 988
+            return detail
+
+        with patch.object(trade, "_manual_two_city_ocr_detail", side_effect=read):
+            return self.select.run(None, replay(initial, index))
 
     def test_pc_drift_while_higher_margin_goods_wait_and_cart_is_not_full(self):
         self.configure()
         self.reread.return_value = replay(SHELF["pc7723"]).reco_detail
         self.reread.return_value.reco_id = 987
         for index, key in enumerate(("pc6829", "pc7404", "pc7754", "pc7922"), 1):
-            self.assertFalse(self.scan(index, key))
+            self.assertFalse(self.scan(index, key, settled="pc7723" if index == 2 else None))
         self.assertTrue(self.resume.run(None, None))
         self.assertFalse(self.scan(1, "pc8137"))
         self.assertTrue(self.scan(2, "pc7723"))
@@ -70,7 +81,7 @@ class ShelfRecoveryTest(unittest.TestCase):
         self.reread.assert_called_once()
         rows = [c.kwargs["data"] for c in self.log.call_args_list if c.kwargs.get("event") == "manual_two_city_buy_good_click"]
         self.assertEqual([r["good"] for r in rows], list(BRIDGE))
-        self.assertEqual(rows[2]["reco_id"], 987)
+        self.assertEqual(rows[2]["reco_id"], 988)
         self.assertTrue(trade.ManualTwoCityBusinessConfirmBuySelectionAction().run(None, None))
 
     def test_missing_whole_row_is_not_resolved_by_clicks_on_the_first_return_page(self):

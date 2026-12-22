@@ -2,6 +2,12 @@ import sys
 import os
 from pathlib import Path
 
+# Maa imports NumPy transitively. On Windows the default OpenBLAS worker
+# pool can commit hundreds of MiB before the first frame. Keep an explicit
+# caller setting and leave the host process and OCR provider untouched.
+if __name__ == "__main__" and sys.platform == "win32":
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 from maa.agent.agent_server import AgentServer
 from maa.tasker import Tasker
 
@@ -28,6 +34,7 @@ import event_stage_farm_action
 import event_story_daily_action
 import guarded_click_action
 from agent import island_plan_action
+from agent import launch_update_action
 import mainline_quest_action
 import network_guard_action
 from agent import prison_plan_action

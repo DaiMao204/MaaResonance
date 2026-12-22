@@ -555,7 +555,8 @@ class ExchangeRecoveryTest(unittest.TestCase):
         def scan(index, *rows):
             argv = page(*rows)
             argv.custom_action_param = {"page_index": index}
-            return trade.ManualTwoCityBusinessSelectBuyGoodsAction().run(None, argv)
+            with patch.object(trade, "_manual_two_city_ocr_detail", return_value=page(*rows).reco_detail):
+                return trade.ManualTwoCityBusinessSelectBuyGoodsAction().run(None, argv)
 
         self.assertFalse(scan(1, box("碳纤维索", 790, 170), box("130%", 755, 200),
                               box("2731", 810, 230), box("陨铁矿", 790, 360)))
