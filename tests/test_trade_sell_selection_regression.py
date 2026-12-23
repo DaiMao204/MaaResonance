@@ -8,7 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from agent.utils.input_guard import _raw_screencap, get_effective_controller_info, is_win32_bg_controller_info, run_guarded_click
+from agent.utils.input_guard import (
+    _is_stopping, _raw_screencap, get_effective_controller_info, is_win32_bg_controller_info, run_guarded_click,
+)
 from maa_resonance.logic.numeric_ocr import entry_score, normalize_ratio, trusted_entry
 from maa_resonance.logic.trade_parser import in_exchange_cargo_row, verified_exchange_entries
 
@@ -38,6 +40,7 @@ def _load_sell_actions(state: dict) -> dict:
         "_manual_two_city_trade_side",
         "_manual_two_city_sell_inventory",
         "_manual_two_city_cargo_capacity",
+        "_manual_two_city_require_input",
         "_manual_two_city_click",
     }
     constants = {"SELL_CART_SELECTED_ROI", "MANUAL_TWO_CITY_TASK_ENTRY", "BUY_PAGE_READY_TEXTS"}
@@ -52,6 +55,7 @@ def _load_sell_actions(state: dict) -> dict:
         "clean_text": lambda text: str(text or "").strip(),
         "time": SimpleNamespace(sleep=Mock()),
         "_manual_two_city_state": lambda: state,
+        "_is_stopping": _is_stopping,
         "_raw_screencap": _raw_screencap,
         "get_effective_controller_info": get_effective_controller_info,
         "is_win32_bg_controller_info": is_win32_bg_controller_info,

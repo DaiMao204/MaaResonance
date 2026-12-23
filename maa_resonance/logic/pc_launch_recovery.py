@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from maa_resonance.logic.activity_hub import is_activity_hub_entries
+from maa_resonance.logic.numeric_ocr import trusted_entry
 from maa_resonance.logic.wake_up import (
     WAKEUP_POPUP_SAFE_POINT, has_promotion, is_loading_screen, is_login_auth_blocker,
     is_title_start_screen, promotion_dismiss_point,
@@ -18,6 +19,10 @@ class LaunchScreen:
     point: tuple[int, int] | None = None
     stage: str = ""
     progress: tuple[float, int, float] = (-1.0, -1, -1.0)  # percent, completed files, downloaded bytes
+
+    @property
+    def past_download_prompt(self) -> bool:
+        return self.kind == "progress" and self.stage not in ("check", "version", "prepare")
 
 
 _GLYPHS = str.maketrans("資載確認進遊戲碼號帳戶錄實驗證機掃擊點經螢觸區關閉獲勵簽維檔檢準裝緩強製開離訊獎處",
@@ -34,9 +39,14 @@ _REWARD = re.compile(r"月卡(?:每日|奖励)|每日签到|签到奖励|生日(
 _STAGES = {
     "正在检测更新": "check", "获取版本信息": "version", "准备下载更新": "prepare",
     "下载资源": "download", "正在下载": "download", "下载进度": "download", "安装资源": "install",
-    "资源解压": "install", "校验文件完整性": "verify", "文件完整性校验": "verify",
+    "正在安装资源": "install", "正在解压资源": "unpack", "资源解压": "unpack",
+    "校验文件完整性": "verify", "文件完整性校验": "verify",
     "加载配置": "configure", "初始化": "initialize",
 }
+_LOADING_TIP = re.compile(
+    r"形态共振|列车暂时|列车可能短暂|请勿在车厢|禁止在车厢|形态污染|正在为列车|"
+    r"正在环境中|波克士正在清灰|正在合理化波克士|食物摄入热量是否达标"
+)
 _PERCENT = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)%")
 _FILES = re.compile(r"(?<![\d.])(\d+)\s*/\s*(\d+)(?![\d.])")
 _SIZES = re.compile(r"(\d+(?:\.\d+)?)\s*([KMGT]?B)\s*/\s*(\d+(?:\.\d+)?)\s*([KMGT]?B)", re.I)
@@ -45,7 +55,7 @@ _SIZES = re.compile(r"(\d+(?:\.\d+)?)\s*([KMGT]?B)\s*/\s*(\d+(?:\.\d+)?)\s*([KMG
 def _update_progress(texts: list[str]) -> LaunchScreen | None:
     # The client can show just "(percent) files/total (bytes/total) speed/s",
     # with separate OCR boxes for each field and no "downloading" label.
-    line = " ".join(texts)
+    line = " ".join(texts).replace("／", "/")
     percent = _PERCENT.search(line)
     files = _FILES.search(line)
     sizes = _SIZES.search(line)
@@ -86,9 +96,41 @@ def classify_launch_screen(entries: list[dict[str, Any]]) -> LaunchScreen:
         return LaunchScreen("auth")
     if any(_MANUAL.search(text) for text in texts):
         return LaunchScreen("manual")
-    if any(_DOWNLOAD_PROMPT.match(text) for text in texts):
-        for text, (x, y) in items:
-            if text in ("确认", "确定") and 320 <= x < 960 and 440 <= y < 570:
+    prompts = [i for i, text in enumerate(texts) if _DOWNLOAD_PROMPT.match(text)]
+    # "下载资源包" can be the prompt itself, not a "下载资源" progress label.
+    progress = _update_progress([text for i, text in enumerate(texts) if i not in prompts])
+
+    # The animation can obscure the downloaded byte count. A lone
+    # percentage (e.g. train durability) is not evidence of an update.
+    if any(x < 235 and 630 <= y < 709 and re.match(r"Ver[:：]\d+\.\d+", t, re.I)
+           for t, (x, y) in items):
+        for t, (x, y) in items:
+            if (x >= 1110 and 570 <= y < 630 and (match := _PERCENT.fullmatch(t))
+                    and 0 < float(match[1]) <= 100):
+                # The counter resets for verification, unpacking and installation.
+                # Keep the explicit stage and use this corner only for the percent.
+                stage = progress.stage if progress else "download"
+                _, files, size = progress.progress if progress else LaunchScreen("progress").progress
+                return LaunchScreen("progress", stage=stage, progress=(float(match[1]), files, size))
+
+    loading_tip = any(120 <= x < 1152 and 605 <= y < 720 and _LOADING_TIP.search(t)
+                      for t, (x, y) in items)
+    if prompts:
+        if progress:
+            return progress
+        # A second modal can leave the download text visible underneath it.
+        # The update dialog on both clients has only one confirmation button.
+        if any(220 <= x < 1060 and 220 <= y < 620 and
+               (text == "取消" or re.search(r"支付|购买|消耗|桦石|删除|付款|移动网络|蜂窝", text))
+               for text, (x, y) in items):
+            return LaunchScreen("manual")
+        buttons = [i for i, text in enumerate(texts) if text in ("确认", "确定")]
+        if (len(prompts) == len(buttons) == 1 and not loading_tip
+                and not is_loading_screen(entries, include_progress=False)
+                and all(trusted_entry(entries[i], min_score=.8) for i in (prompts[0], buttons[0]))):
+            x, y = items[buttons[0]][1]
+            tx, ty = items[prompts[0]][1]
+            if 260 <= tx < 1020 and 260 <= ty < 480 and ty < y and 320 <= x < 960 and 440 <= y < 570:
                 return LaunchScreen("download", (x, y))
         return LaunchScreen("wait")
 
@@ -114,17 +156,20 @@ def classify_launch_screen(entries: list[dict[str, Any]]) -> LaunchScreen:
         return LaunchScreen("wait")
     # Preserve the update high-water timer. During the title fade, loading
     # evidence takes precedence over an old "enter game" label.
-    progress = _update_progress(texts)
     if progress:
         return progress
     # A lone percentage can also be the train durability meter in the lobby.
-    if is_loading_screen(entries, include_progress=is_title_start_screen(entries)):
+    if loading_tip or is_loading_screen(entries, include_progress=is_title_start_screen(entries)):
         return LaunchScreen("wait")
     if exchange:
         return LaunchScreen("exchange")
     if is_activity_hub_entries(entries):
         return LaunchScreen("activity")
-    for text, (x, y) in items:
-        if 250 <= x < 1030 and 430 <= y < 680 and "进入游戏" in text and is_title_start_screen([{"text": text}]):
+    titles = [(entry, point) for entry, (text, point) in zip(entries, items)
+              if "进入游戏" in text and is_title_start_screen([{"text": text}])]
+    if titles:
+        entry, (x, y) = titles[0]
+        if len(titles) == 1 and 460 <= x < 820 and 480 <= y < 630 and trusted_entry(entry, min_score=.8):
             return LaunchScreen("title", (x, y))
+        return LaunchScreen("wait")
     return LaunchScreen("observe")

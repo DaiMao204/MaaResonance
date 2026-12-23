@@ -474,6 +474,91 @@ def planning_zero_score(
     return 0.0
 
 
+def selected_order_slot(frame: Any) -> int | None:
+    """右侧八行须有唯一蓝底选中行。相同商品的不同订单不能靠名称区分。"""
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3
+            or frame.shape[:2] != (720, 1280) or frame.shape[2] < 3):
+        return None
+    selected = None
+    for row, (_, y) in enumerate(ORDERS_SLOT_POINTS):
+        # 取标题背景，避开最右侧的商品图标。双端样本选中行覆盖率 79%–89%，其余行低于 1%。
+        b, g, r = frame[y - 20:y + 20, 1100:1180, :3].astype(np.int16).transpose(2, 0, 1)
+        blue = np.mean((b > 180) & (b - g > 45) & (g - r > 30))
+        if blue > .20:
+            if selected is not None or blue < .60:
+                return None
+            selected = row
+    return selected
+
+
+def order_row_labels(entries: Sequence[Mapping[str, Any]], y: int) -> set[str]:
+    """只读目标槽的中文标题或调度状态，排除英文副行和相邻订单。"""
+    return {
+        text for entry in accepted_entries(entries, min_score=.8)
+        if (point := _entry_center(entry)) and 1030 <= point[0] < 1270 and abs(point[1] - y) < 32
+        and re.search(r"[\u4e00-\u9fff]", text := _clean_text(entry.get("text")))
+    }
+
+
+ORDER_DISPATCHING = "订单调度中"
+_DISPATCH_ROW = re.compile(r"(?:订单)?调度中(?:\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)?")
+
+
+def order_slot_dispatching(entries: Sequence[Mapping[str, Any]], y: int) -> bool:
+    labels = order_row_labels(entries, y)
+    return bool(labels) and all(_DISPATCH_ROW.fullmatch(text) for text in labels)
+
+
+def order_slot_titles(entries: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """整列对账必须逐行且唯一；倒计时变化不改变调度身份。"""
+    titles = []
+    for _, y in ORDERS_SLOT_POINTS:
+        labels = order_row_labels(entries, y)
+        if len(labels) != 1:
+            return ()
+        title, = labels
+        titles.append(ORDER_DISPATCHING if _DISPATCH_ROW.fullmatch(title) else title)
+    return tuple(titles)
+
+
+def confirmed_order_shift(before: tuple[str, ...], after: tuple[str, ...], index: int) -> bool:
+    """两端非末单完成后，后续订单逐行前移，尾部新增一个调度位。"""
+    if len(before) != len(ORDERS_SLOT_POINTS) or len(after) != len(before) or after[-1] != ORDER_DISPATCHING:
+        return False
+    # 只接受连续的有效订单和可选的末尾调度。目标与相邻行同名时仅凭列表不能排除错位。
+    count = before.index(ORDER_DISPATCHING) if ORDER_DISPATCHING in before else len(before)
+    if not 0 <= index < count - 1 or any(v != ORDER_DISPATCHING for v in before[count:]):
+        return False
+    removed = [i for i in range(count) if before[:i] + before[i + 1:] == after[:-1]]
+    return removed == [index]
+
+
+def order_detail_matches(body: Sequence[Mapping[str, Any]], item_name: str) -> bool:
+    """页首标题和需求行要同时指向该商品，不能将上一单标题拼到下一单数量上。"""
+    entries = accepted_entries(body, min_score=.8)
+    for left, top, right, bottom in ((450, 150, 1020, 203), (660, 240, 890, 315)):
+        labels = {
+            text for entry in entries if (point := _entry_center(entry))
+            and left <= point[0] <= right and top <= point[1] <= bottom
+            and re.search(r"[\u4e00-\u9fff]", text := _clean_text(entry.get("text")))
+        }
+        if labels != {item_name}:
+            return False
+    return True
+
+
+def order_cancel_point(entries: Sequence[Mapping[str, Any]]) -> tuple[int, int] | None:
+    """仅点删除弹窗底部左侧唯一的取消按钮，拒绝仅识别到提示句的画面。"""
+    left_buttons = [
+        (_clean_text(e.get("text")), pt) for e in accepted_entries(entries, min_score=.8)
+        if (pt := _entry_center(e)) and 220 <= pt[0] < 640 and 480 <= pt[1] < 620
+        and _clean_text(e.get("text")) in ("取消", "确认", "确定", "兑换")
+    ]
+    if len(left_buttons) == 1 and left_buttons[0][0] == "取消":
+        return left_buttons[0][1]
+    return None
+
+
 def parse_single_order_card(
     body_entries: Sequence[Mapping[str, Any]],
     btn_entries: Sequence[Mapping[str, Any]],

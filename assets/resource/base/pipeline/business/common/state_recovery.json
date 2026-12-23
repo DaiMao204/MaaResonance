@@ -14,6 +14,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
             "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHome001",
             "StateRecoveryTapBack001",
@@ -46,7 +47,7 @@
             "StateRecoveryCloseBrochurePanel",
             "StateRecoveryTapHomeFixed001"
         ],
-        "on_error": "StateRecoveryRestartGameOnce"
+        "on_error": "StateRecoveryBeforeRestart"
     },
     "StateRecoveryPostRestartStart": {
         "recognition": {
@@ -63,6 +64,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
             "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHomeAfterRestart001",
             "StateRecoveryTapBackAfterRestart001",
@@ -180,6 +182,102 @@
         "post_delay": 200,
         "next": "StateRecoveryFailed"
     },
+    "StateRecoveryWaitUpdate": {
+        "recognition": {
+            "type": "Or",
+            "param": {
+                "any_of": [
+                    "StateRecoveryDownloadProgress",
+                    "StateRecoveryDownloadCorners",
+                    "StateRecoveryTitleOverlay"
+                ]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "state_recovery_wait_update"
+            }
+        },
+        "next": "StateRecoveryObserveAfterStep001",
+        "on_error": "StateRecoveryFailed"
+    },
+    "StateRecoveryDownloadProgress": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    0,
+                    540,
+                    1280,
+                    180
+                ],
+                "expected": [
+                    "[KMGT]B\\s*[/／]\\s*[0-9.]+\\s*[KMGT]B",
+                    "正在下载|下载进度|正在检测更新|校验文件完整性|文件完整性校验|正在解压资源|资源解压|安装资源"
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        }
+    },
+    "StateRecoveryDownloadCorners": {
+        "recognition": {
+            "type": "And",
+            "param": {
+                "all_of": [
+                    "StateRecoveryDownloadVersion",
+                    "StateRecoveryDownloadPercent"
+                ]
+            }
+        }
+    },
+    "StateRecoveryDownloadVersion": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [0, 630, 235, 79],
+                "expected": ["Ver\\s*[:：]\\s*[0-9]+\\.[0-9]+"]
+            }
+        }
+    },
+    "StateRecoveryDownloadPercent": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [1110, 570, 170, 60],
+                "expected": ["^([1-9][0-9]?(\\.[0-9]+)?|100(\\.0+)?|0\\.0*[1-9][0-9]*)\\s*%$"]
+            }
+        }
+    },
+    "StateRecoveryTitleOverlay": {
+        "recognition": {
+            "type": "And",
+            "param": {
+                "all_of": [
+                    "StateRecoveryTapStartScreen",
+                    "StateRecoveryLoadingTip"
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        }
+    },
+    "StateRecoveryWatchDownload": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "state_recovery_wait_update"
+            }
+        },
+        "next": "StateRecoveryObserveAfterStep001",
+        "on_error": "StateRecoveryFailed"
+    },
     "StateRecoveryTapStartScreen": {
         "recognition": {
             "type": "OCR",
@@ -192,10 +290,14 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "state_recovery_recheck_title"
+            }
         },
         "post_delay": 2000,
-        "next": "StateRecoveryObserveAfterStep001"
+        "next": "StateRecoveryObserveAfterStep001",
+        "on_error": "StateRecoveryFailed"
     },
     "StateRecoveryCloseActivityPanel": {
         "recognition": {
@@ -248,13 +350,17 @@
         "action": {
             "type": "DoNothing"
         },
-        "next": "StateRecoveryTapResourceDownloadConfirm"
+        "next": [
+            "StateRecoveryWaitUpdate",
+            "StateRecoveryTapResourceDownloadConfirm"
+        ],
+        "on_error": "StateRecoveryFailed"
     },
     "StateRecoveryTapResourceDownloadConfirm": {
         "recognition": {
             "type": "OCR",
             "param": {
-                "expected": "确认",
+                "expected": ["确认", "确定"],
                 "roi": [
                     320,
                     440,
@@ -264,10 +370,14 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "state_recovery_recheck_download"
+            }
         },
-        "post_delay": 5000,
-        "next": "StateRecoveryObserveAfterStep001"
+        "post_delay": 1000,
+        "next": "StateRecoveryWatchDownload",
+        "on_error": "StateRecoveryFailed"
     },
     "StateRecoveryCloseAnnouncement": {
         "recognition": {
@@ -749,6 +859,7 @@
         "next": "StateRecoveryObserveAfterStep001"
     },
     "StateRecoveryCloseCityPageByOcr": {
+        "max_hit": 2,
         "recognition": {
             "type": "OCR",
             "param": {
@@ -764,16 +875,17 @@
                     80,
                     1280,
                     540
-                ]
+                ],
+                "threshold": 0.8
             }
         },
         "action": {
-            "type": "Click",
+            "type": "Custom",
             "param": {
-                "target": [
-                    83,
-                    36
-                ]
+                "custom_action": "state_recovery_safe_navigation",
+                "custom_action_param": {
+                    "kind": "back"
+                }
             }
         },
         "post_delay": 900,
@@ -935,6 +1047,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
             "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHome002",
             "StateRecoveryTapBack002",
@@ -967,7 +1080,7 @@
             "StateRecoveryCloseBrochurePanel",
             "StateRecoveryTapBackFixed002"
         ],
-        "on_error": "StateRecoveryRestartGameOnce"
+        "on_error": "StateRecoveryBeforeRestart"
     },
     "StateRecoveryObserveAfterStep002": {
         "recognition": {
@@ -983,6 +1096,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
             "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHome003",
             "StateRecoveryTapBack003",
@@ -1015,7 +1129,7 @@
             "StateRecoveryCloseBrochurePanel",
             "StateRecoveryTapHomeFixed003"
         ],
-        "on_error": "StateRecoveryRestartGameOnce"
+        "on_error": "StateRecoveryBeforeRestart"
     },
     "StateRecoveryObserveAfterStep003": {
         "recognition": {
@@ -1031,6 +1145,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
             "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHome004",
             "StateRecoveryTapBack004",
@@ -1063,7 +1178,7 @@
             "StateRecoveryCloseBrochurePanel",
             "StateRecoveryTapBackFixed004"
         ],
-        "on_error": "StateRecoveryRestartGameOnce"
+        "on_error": "StateRecoveryBeforeRestart"
     },
     "StateRecoveryObserveFinal": {
         "recognition": {
@@ -1079,6 +1194,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
             "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryCloseActivityPanel",
             "StateRecoveryTapStartScreen",
@@ -1108,7 +1224,7 @@
             "StateRecoveryCloseMissionPanel",
             "StateRecoveryCloseBrochurePanel"
         ],
-        "on_error": "StateRecoveryRestartGameOnce"
+        "on_error": "StateRecoveryBeforeRestart"
     },
     "StateRecoveryPostRestartObserveAfterStep001": {
         "recognition": {
@@ -1124,6 +1240,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
             "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHomeAfterRestart002",
             "StateRecoveryTapBackAfterRestart002",
@@ -1172,6 +1289,7 @@
             "StateRecoveryTravelRouteEvent",
             "StateRecoveryTravelInProgress",
             "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
             "[JumpBack]StateRecoveryWaitLoading",
             "StateRecoveryTapHomeAfterRestart003",
             "StateRecoveryTapBackAfterRestart003",
@@ -1682,6 +1800,28 @@
         "post_delay": 900,
         "next": "StateRecoveryFailed"
     },
+    "StateRecoveryBeforeRestart": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "next": [
+            "StateRecoveryMainMapReadyByTemplate",
+            "StateRecoveryMainMapReadyByOcr",
+            "StateRecoveryTravelRouteEvent",
+            "StateRecoveryTravelInProgress",
+            "StateRecoveryFightActive",
+            "StateRecoveryWaitUpdate",
+            "[JumpBack]StateRecoveryWaitLoading",
+            "StateRecoveryConfirmResourceDownload",
+            "StateRecoveryTapStartScreen",
+            "StateRecoveryRestartGameOnce",
+            "StateRecoveryFailed"
+        ],
+        "on_error": "StateRecoveryFailed"
+    },
     "StateRecoveryRestartGameOnce": {
         "recognition": {
             "type": "DirectHit"
@@ -1693,7 +1833,8 @@
             }
         },
         "post_delay": 2000,
-        "next": "StateRecoveryStartGameOnce"
+        "next": "StateRecoveryStartGameOnce",
+        "max_hit": 1
     },
     "StateRecoveryStartGameOnce": {
         "recognition": {
@@ -1777,10 +1918,10 @@
         "recognition": {
             "type": "OCR",
             "param": {
-                "roi": [120, 605, 1032, 80],
+                "roi": [120, 605, 1032, 115],
                 "expected": [
                     "形态共振|列车暂时|列车可能短暂|请勿在车厢|禁止在车厢|形态污染|列车的形态场",
-                    "列车调度指令传输中|正在环境中生成|正在为列车|正在加载|波克士正在清灰|正在合理化波克士|食物摄入热量是否达标"
+                    "列车调度指令传输中|正在环境中|正在为列车|正在加载|波克士正在清灰|正在合理化波克士|食物摄入热量是否达标"
                 ]
             }
         },

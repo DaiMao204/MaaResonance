@@ -4,6 +4,7 @@ import unittest
 from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
+from tests.test_trade_live_followup import box, page as shelf
 from tests.test_trade_runtime_fix import trade
 
 
@@ -70,6 +71,10 @@ class TradeBuyPriorityTest(unittest.TestCase):
             swipe = stack.enter_context(patch.object(trade, "_manual_two_city_swipe"))
             params = stack.enter_context(patch.object(trade, "_argv_param"))
             ocr = stack.enter_context(patch.object(trade, "_ocr_entries"))
+            stack.enter_context(patch.object(trade, "_manual_two_city_ocr_detail", side_effect=[
+                shelf(box("珍珠", 670, 220)).reco_detail,
+                shelf(box("大龙虾", 670, 320)).reco_detail,
+            ]))
             select = trade.ManualTwoCityBusinessSelectBuyGoodsAction()
             resume = trade.ManualTwoCityBusinessResumeBuyPriorityScanAction()
             for page, visible in enumerate([["大龙虾"], [], [], ["珍珠"]], start=1):

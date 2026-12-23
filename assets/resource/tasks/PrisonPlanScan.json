@@ -33,7 +33,7 @@
         "PrisonPlanExecMode": {
             "type": "select",
             "label": "执行模式",
-            "description": "默认只读扫描并生成规划报告。选择自动执行后，将按所选范围交单、升级、扩仓、兑换配方或排产。",
+            "description": "默认只读扫描并生成规划报告。启用自动执行后，默认会尝试免费删除低效黑月订单。要保留订单，请选择自定义范围并取消勾选「黑月低效订单免费删除」。",
             "default_case": "PlanOnly",
             "cases": [
                 {
@@ -70,12 +70,12 @@
         "PrisonPlanAutoScope": {
             "type": "select",
             "label": "自动执行范围",
-            "description": "当执行模式为「自动执行安全项」时生效；选择「自定义勾选子模块」可单独开关 14 项具体自动化动作。",
+            "description": "「全项安全托管」和「仅做」都会尝试免费删除低效订单，出现二次确认时取消。选择「自定义勾选子模块」可单独开关 14 项动作。",
             "default_case": "OrdersAndProdOnly",
             "cases": [
                 {
                     "name": "FullSafe",
-                    "label": "全项安全托管（交单 + 升级 + 扩仓 + 配方 + 预存 + 排产）",
+                    "label": "全项安全托管（交单 + 免费删单 + 升级 + 扩仓 + 配方 + 预存 + 排产）",
                     "pipeline_override": {
                         "PrisonPlanOptAutoScope": {
                             "attach": {
@@ -87,7 +87,7 @@
                 },
                 {
                     "name": "OrdersAndProdOnly",
-                    "label": "仅做：领奖 + 入住 + 财务 + 交单 + 原料与车间排产",
+                    "label": "仅做（领奖 + 入住 + 财务 + 交单 + 免费删单 + 原料与车间排产）",
                     "pipeline_override": {
                         "PrisonPlanOptAutoScope": {
                             "attach": {

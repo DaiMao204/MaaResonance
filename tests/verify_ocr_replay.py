@@ -32,6 +32,48 @@ MIB = 1024 * 1024
 CHECK = "ManualTwoCityBusinessCloseDailyCheckInForRouteMapReady"
 GO = "ManualTwoCityBusinessCloseDailyCheckInForTapGoDestination"
 LEGACY = ["每日签到奖励", "DAILY CHECK-IN CALENDAR", "今日奖励", "本月累计签到", "已领取"]
+DENSE_GAP = 25
+MULTI_GAP = 48
+
+
+def ocr_rows(detail):
+    """Only an explicit empty result is evidence that the recognizer returned no boxes."""
+    rows = detail.get("all") if isinstance(detail, dict) else None
+    if not isinstance(rows, list):
+        return None
+    if any(not isinstance(row, dict) or not isinstance(row.get("box"), list) or len(row["box"]) != 4
+           for row in rows):
+        return None
+    return [dict(box=row["box"], text=row.get("text", "")) for row in rows]
+
+
+def tile_starts(width, gap):
+    return range(10, 1270 - width, width + gap)
+
+
+def expected_stress_boxes(boxes, tile_width, gap, cut):
+    """Predict valid ROI intersections independently of the native recognizer."""
+    expected = []
+    for x, y, w, h in boxes:
+        left, top = max(x, 120), max(y, cut)
+        width = min(x + w, 1160) - left
+        height = min(y + h, cut + 640) - top
+        if height >= 6 and 4 <= width <= 32 * height:
+            expected.append([left, top, width, height])
+    if gap == DENSE_GAP and len(boxes) == 1:
+        # The old dense pattern can merge across all tiles. Only a full-span,
+        # over-wide clip qualifies as this negative case, never as a multi-row test.
+        starts = tile_starts(tile_width, gap)
+        x, y, w, h = boxes[0]
+        assert len(starts) >= 2 and x < starts[0] + tile_width and x + w > starts[-1], boxes
+        clipped_height = min(y + h, cut + 640) - max(y, cut)
+        clipped_width = min(x + w, 1160) - max(x, 120)
+        assert clipped_height >= 6 and clipped_width > 32 * clipped_height and not expected, boxes
+        return []
+    assert len(expected) >= 2, (gap, boxes, expected)
+    # Require enough valid rows to exercise the native batch budget.
+    assert len(expected) * max((w + h - 1) // h for _, _, w, h in expected) > 32, expected
+    return expected
 
 
 def sha(path):
@@ -158,6 +200,7 @@ def run(args):
     metadata = dict(device=args.device, package=str(pkg), direct_only=args.direct_only,
                     python=sys.executable, sha256=framework_hash, process_cap_mib=1850,
                     initial_commit_free_mib=guard(), framework=Library.version(),
+                    openblas_num_threads=os.environ.get("OPENBLAS_NUM_THREADS"),
                     sdk_modules={}, script_sha256=sha(Path(__file__)), png_reader=sha(ROOT/'tools/replay_travel_pickup.py'))
     for key, module in list(sys.modules.items()):
         if key.startswith(('agent.', 'maa_resonance.', 'maa.')) and getattr(module, '__file__', None):
@@ -200,10 +243,9 @@ def run(args):
     class Sink(ContextEventSink):
         def on_raw_notification(self, context, msg, d):
             if msg in ('Node.Recognition.Succeeded', 'Node.Recognition.Failed'):
-                raw = (d.get('reco_details') or {}).get('detail') or {}
-                if isinstance(raw, dict):
-                    output[d['name']] = [dict(box=row['box'], text=row.get('text', ''))
-                                         for row in raw.get('all', []) if 'box' in row]
+                rows = ocr_rows((d.get('reco_details') or {}).get('detail'))
+                if rows is not None:
+                    output[d['name']] = rows
 
     resource, ctl, tasker = Resource(), Offline(), Tasker()
     assert resource.post_bundle(pkg/'resource/base').wait().succeeded
@@ -230,8 +272,6 @@ def run(args):
         assert parsed['recognition']['param']['roi'] == [120, 40, 1040, 640]
         assert parsed['action']['param']['target'][:2] == [640, 705]
         metadata['stages'][name] = parsed
-
-    dump(out / "metadata.json", metadata)
 
     def record(**row):
         row.update(after=memory(), peak=peak(), allowed=ctl.allowed, clicks=ctl.clicks)
@@ -261,6 +301,7 @@ def run(args):
         daily = read_png(args.calendar)
         assert daily.shape == raw_map.shape and daily.dtype == np.uint8
         metadata.update(map_sha256=sha(args.map), calendar_sha256=sha(args.calendar))
+    dump(out / "metadata.json", metadata)
     ctl.frames, ctl.screen = 0, raw_map
 
     def trial(scene, image, *, stage=CHECK, cut=40, hit=False, legacy=False, shape="full", repeat=0):
@@ -296,37 +337,36 @@ def run(args):
         ids = [n.name for n in task.get().nodes] if task.succeeded else []
         boxes = [x["box"] for x in output.get(stage, [])]
         thin = [box for box in boxes if box[3] <= 3 and box[2] >= 40]
-        assert set(chain).issubset(output), (chain, output.keys())
+        assert set(chain).issubset(output), ("Missing OCR details", chain, output.keys())
         record(scene=scene, legacy=legacy, shape=shape, stage=stage, repeat=repeat, cut=cut,
                frame_sha256=hashlib.sha256(image.tobytes()).hexdigest(), duration=elapsed,
                frames=ctl.frames, expected=expected, trace=ids, thin=thin, before=before,
                commit_free=commit_free, ok=task.succeeded and ids == expected and not thin)
         return output.copy()
 
-    def stress(counter, scale):
-        # Tiling the counter makes many individually valid, very wide clips.
+    def stress(counter, scale, gap):
         x, y, w, h = counter
         tile = np.repeat(raw_map[y-3:y+h+3, x-2:x+w+2], scale, axis=1)
         image = np.full_like(raw_map, 30)
-        for i in range(10, 1270 - tile.shape[1], tile.shape[1] + 25):
+        width = tile.shape[1]
+        for i in tile_starts(width, gap):
             image[20:20+len(tile), i:i+tile.shape[1]] = tile
         boxes = [r["box"] for r in trial("pattern", image, shape="warm")["ScopeA"]]
-        assert len(boxes) >= 2, boxes
-        cut = max(1, min(y + h for x, y, w, h in boxes) - max(6, tile.shape[1] // 31 + 1))
+        assert boxes, (scale, gap)
+        cut = max(1, min(y + h for x, y, w, h in boxes) - max(6, width // 31 + 1))
+        expected = expected_stress_boxes(boxes, width, gap, cut)
         before = peak()
         rows = trial("multi", image, cut=cut)
+        # A missing detector result must not look like a rejected over-wide crop.
+        for name in ("ScopeA", "ScopeB"):
+            same_frame = [r["box"] for r in rows[name]]
+            assert same_frame == boxes, (scale, gap, name, same_frame, boxes)
         actual = [r["box"] for r in rows[CHECK]]
-        expected = []
-        for x, y, w, h in boxes:
-            left, top = max(x, 120), max(y, cut)
-            width = min(x+w, 1160) - left
-            height = min(y+h, cut+640) - top
-            if height >= 6 and 4 <= width <= 32 * height:
-                expected.append([left, top, width, height])
-        assert len(expected) >= 2 and actual == expected, (scale, actual, expected)
+        assert actual == expected, (scale, gap, actual, expected)
         delta = round(peak() - before, 2)
         assert delta <= 256, (scale, delta)
-        return dict(scale=scale, boxes=actual, before=before, peak=peak(), delta=delta)
+        return dict(scale=scale, gap=gap, tile_width=width, detected=boxes, cut=cut,
+                    expected=expected, boxes=actual, before=before, peak=peak(), delta=delta)
 
     summary = dict(device=args.device, direct_only=args.direct_only, dll_sha256=framework_hash)
     if not args.direct_only:
@@ -344,9 +384,10 @@ def run(args):
         for dy in (-1, 1, 2):
             trial("map_shift_" + str(dy), np.roll(raw_map, dy, axis=0))
         map_peak = peak()
-        assert map_peak - baseline <= 256, (baseline, map_peak)
+        assert map_peak - baseline < 256, (baseline, map_peak)
         summary.update(warm_peak=baseline, map_peak=map_peak, map_peak_delta=round(map_peak - baseline, 2),
-                       stress=[stress(counter, scale) for scale in (2, 3)])
+                       stress=[stress(counter, scale, MULTI_GAP) for scale in (2, 3)],
+                       dense=[stress(counter, scale, DENSE_GAP) for scale in (2, 3)])
         claim = np.zeros_like(daily)
         claim[568:620, 1000:1084] = daily[568:620, 1000:1084]
         for stage in [CHECK, GO]:
@@ -372,4 +413,8 @@ def run(args):
 
 
 if __name__ == "__main__":
+    # This Windows replay hosts Maa and NumPy itself, without agent/main.py.
+    # Configure this process before either import and preserve caller overrides.
+    if sys.platform == "win32":
+        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     run(parse_args())

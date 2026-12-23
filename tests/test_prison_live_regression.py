@@ -72,6 +72,14 @@ def pc_order_stock_zero():
     ))
 
 
+def selected_order_frame(frame, idx):
+    """旧库存样本仅保留数字像素，在对应槽位补上合成选中背景。"""
+    result = frame.copy()
+    y = action.ORDERS_SLOT_POINTS[idx][1]
+    result[y - 20:y + 20, 1100:1180] = (255, 140, 70)
+    return result
+
+
 TOP = [
     row("帮助", 299, 36), row("Lv60", 461, 26), row("19951/2170", 553, 30),
     row("88/216", 961, 35), row("41000/67000", 1163, 36),
@@ -104,11 +112,11 @@ class PrisonLiveRegressionTests(unittest.TestCase):
                 if "Stock" in name:
                     rows = [row("0", 844, 646)]
                 elif "Slots" in name:
-                    rows = [row("订单调度中" if deleted else "运输订单", 1165, 115)]
+                    rows = [row("订单调度中" if deleted else "冲锋衣", 1165, 115)]
                 elif "DelBtn" in name:
                     rows = [row("删除订单", 648, 628)]
                 elif "Body" in name:
-                    rows = [row("冲锋衣", 518, 186), row("120", 765, 263)]
+                    rows = [row("冲锋衣", 518, 186), row("冲锋衣", 775, 280), row("120", 965, 288)]
                 elif "Btn" in name:
                     rows = [row("0", 648, 631), row("物资不足", 915, 623)]
                 else:
@@ -129,17 +137,19 @@ class PrisonLiveRegressionTests(unittest.TestCase):
                 return True
 
             state = action._ExecState(30_000_000, 7500, 0, 15_000_000)
+            frame = selected_order_frame(np.zeros((720, 1280, 3), np.uint8), 0)
             with (
                 self.subTest(stage=stage, score=score, filtered=filtered),
-                patch.object(action, "_enter_daily_orders_screen", return_value=(object(), True, False, False)),
+                patch.object(action, "_enter_daily_orders_screen", return_value=(frame, True, False, False)),
                 patch.object(action, "_back_to_prison_overview", return_value=True),
                 patch.object(action, "is_stopping", return_value=False),
                 patch.object(action, "sleep_with_stop", return_value=True),
-                patch.object(action, "safe_screencap", return_value=object()),
+                patch.object(action, "safe_screencap", return_value=frame),
                 patch.object(action, "tap_point", side_effect=tap),
             ):
                 ctx = SimpleNamespace(run_recognition=recognize)
-                action._exec_deliver_orders(ctx, state, snapshot(), "rush_leveling", "T")
+                scanned = action.PrisonOrder(item_name="冲锋衣", quantity=120, slot_number=1, stock_source="screen")
+                action._exec_deliver_orders(ctx, state, snapshot(), "rush_leveling", "T", [scanned])
                 self.assertEqual(deleted, stage != "button")
                 self.assertEqual(bool(state.executed), stage == "ok")
                 if stage != "ok":
@@ -234,11 +244,13 @@ class PrisonLiveRegressionTests(unittest.TestCase):
             cases = samples + [("锦缎", "", (("1059", .99),) * 2)] * 5
             ctx = Mock()
 
-            def read(_, frame, node, roi, *, include_score):
+            def read(_, frame, node, roi, *, include_score, filtered_only=False):
                 self.assertTrue(include_score)
                 name, noise, probes = cases[int(node[-1])]
+                if "CurrentSlots" in node:
+                    return [row(name, *action.ORDERS_SLOT_POINTS[int(node[-1])])]
                 if "Body" in node:
-                    return [row(name, 643, 181), row("120", 967, 288)]
+                    return [row(name, 643, 181), row(name, 775, 280), row("120", 967, 288)]
                 buttons = [row("物资不足" if len(probes) == 4 else "交付订单", 968, 622)]
                 if noise:
                     buttons.append(row(noise, 844 if noise == "2" else 980, 646 if noise == "2" else 622, .21))
@@ -250,15 +262,17 @@ class PrisonLiveRegressionTests(unittest.TestCase):
                 return {"all": [row(value, 844, 646, score)]}
 
             ctx.run_recognition.side_effect = probe
+            frames = [selected_order_frame(zero, i) for i in range(8)
+                      for _ in range(2 if i + 1 in unknown else 1)]
             with (
                 self.subTest(device=device),
                 patch.object(action, "ocr_roi", side_effect=read),
                 patch.object(action, "is_stopping", return_value=False),
                 patch.object(action, "sleep_with_stop", return_value=True),
-                patch.object(action, "safe_screencap", return_value=zero),
+                patch.object(action, "safe_screencap", side_effect=frames[1:]),
                 patch.object(action, "tap_point", return_value=True),
             ):
-                cards = action._scan_daily_orders_slots(ctx, zero, "T", slot_points=list(enumerate(action.ORDERS_SLOT_POINTS)))
+                cards = action._scan_daily_orders_slots(ctx, frames[0], "T", slot_points=list(enumerate(action.ORDERS_SLOT_POINTS)))
                 orders = [action._scanned_daily_order(idx, card) for idx, _, card in cards]
                 self.assertEqual([o.slot_number for o in orders], list(range(1, 9)))
                 self.assertEqual([o.item_name for o in orders], [c[0] for c in cases])
@@ -285,18 +299,20 @@ class PrisonLiveRegressionTests(unittest.TestCase):
                     self.assertNotIn("库存None", rendered)
 
     def test_retry_does_not_erase_order_or_turn_unknown_into_zero(self):
-        body = [row("冲锋衣", 643, 181), row("120", 967, 288)]
+        frame = selected_order_frame(np.zeros((720, 1280, 3), np.uint8), 0)
+        body = [row("冲锋衣", 643, 181), row("冲锋衣", 775, 280), row("120", 967, 288)]
+        slots = [row("冲锋衣", 1165, 115)]
         for second, expected in (([], None), (body, 0)):
             with (
                 self.subTest(second=second),
                 patch.object(action, "ocr_roi", side_effect=[
-                    body, [row("物资不足", 968, 622)], second, [row("0", 844, 646), row("物资不足", 968, 622)],
+                    body, [row("物资不足", 968, 622)], slots, second, [row("0", 844, 646), row("物资不足", 968, 622)], slots,
                 ]),
                 patch.object(action, "is_stopping", return_value=False),
                 patch.object(action, "sleep_with_stop", return_value=True),
-                patch.object(action, "safe_screencap", return_value=object()),
+                patch.object(action, "safe_screencap", return_value=frame),
             ):
-                cards = action._scan_daily_orders_slots(None, object(), "T", slot_points=[(0, action.ORDERS_SLOT_POINTS[0])])
+                cards = action._scan_daily_orders_slots(None, frame, "T", slot_points=[(0, action.ORDERS_SLOT_POINTS[0])])
                 self.assertEqual(len(cards), 1)
                 self.assertEqual(cards[0][2]["stock_owned"], expected)
                 self.assertEqual(cards[0][2]["stock_known"], expected is not None)
@@ -455,9 +471,11 @@ class PrisonLiveRegressionTests(unittest.TestCase):
                 return {"all": items}
             ctx.run_recognition.side_effect = probe
             def read(_, img, node, roi, **kwargs):
+                title = after_name if after_name and "Retry" in node else name
+                if "CurrentSlots" in node:
+                    return [row(title, *action.ORDERS_SLOT_POINTS[idx])]
                 if "Body" in node:
-                    title = after_name if after_name and "Retry" in node else name
-                    fields = [row(title, 643, 181), row("120", 967, 288)]
+                    fields = [row(title, 643, 181), row(title, 775, 280), row("120", 967, 288)]
                     if idx and support:
                         fields.append(flat("0", 840, 641, 9, 10, .854118))
                     if other:
@@ -469,12 +487,14 @@ class PrisonLiveRegressionTests(unittest.TestCase):
                 if idx:
                     buttons.append(flat("C", 840, 643, 6, 8, .297404))
                 return buttons
+            first = selected_order_frame(zero, idx)
+            last = selected_order_frame(retry, idx) if retry is not None else None
             with (patch.object(action, "ocr_roi", side_effect=read),
                   patch.object(action, "is_stopping", return_value=False),
                   patch.object(action, "tap_point", return_value=True),
                   patch.object(action, "sleep_with_stop", return_value=True),
-                  patch.object(action, "safe_screencap", side_effect=([zero] if idx else []) + [retry])):
-                items = action._scan_daily_orders_slots(ctx, zero, "T", slot_points=[(idx, action.ORDERS_SLOT_POINTS[idx])])
+                  patch.object(action, "safe_screencap", side_effect=([first] if idx else []) + [last])):
+                items = action._scan_daily_orders_slots(ctx, first, "T", slot_points=[(idx, action.ORDERS_SLOT_POINTS[idx])])
                 return items[0][2]
 
         for idx, name, scores in (
@@ -508,24 +528,26 @@ class PrisonLiveRegressionTests(unittest.TestCase):
                 retry = "Retry" in node
                 if "Body" in node:
                     entry = second if retry else first
-                    items = [row("雪金锦袍", 664, 181), row(quantity if retry else "120", 967, 288)]
+                    items = [row("雪金锦袍", 664, 181), row("雪金锦袍", 775, 280), row(quantity if retry else "120", 967, 288)]
                     if entry:
                         items.append(entry)
                     if extra and retry:
                         items.append(row("10", 844, 646, .15))
+                elif "CurrentSlots" in node:
+                    items = [row("雪金锦袍", 1165, 639)]
                 elif "Btn" in node:
                     items = [row("C", 843, 647, .297404), row(button if retry else "物资不足", 969, 622)]
                 else:
                     items = [row("0", 844, 646, scores[int(node[-1])])]
-                return SimpleNamespace(all_results=items)
+                return SimpleNamespace(all_results=items, filtered_results=items)
 
             ctx.run_recognition.side_effect = recognize
             with (patch.object(action, "is_stopping", return_value=False),
                   patch.object(action, "tap_point", return_value=True),
                   patch.object(action, "sleep_with_stop", return_value=True),
-                  patch.object(action, "safe_screencap", side_effect=[zero, zero.copy()])):
+                  patch.object(action, "safe_screencap", side_effect=[selected_order_frame(zero, 7), selected_order_frame(zero, 7)])):
                 cards = action._scan_daily_orders_slots(ctx, zero, "T", slot_points=[(7, action.ORDERS_SLOT_POINTS[7])])
-            self.assertEqual(ctx.run_recognition.call_count, 12)
+            self.assertEqual(ctx.run_recognition.call_count, 14)
             card = cards[0][2]
             self.assertNotIn("_retry_zero", card)
             self.assertFalse(card["deliverable"])
@@ -596,7 +618,8 @@ class PrisonLiveRegressionTests(unittest.TestCase):
             patch.object(action, "safe_screencap", return_value=frame),
             patch.object(action, "tap_point", return_value=True) as tap,
         ):
-            action._exec_deliver_orders(None, state, snapshot(), "rush_leveling", "T")
+            scanned = action._scanned_daily_order(idx, card)
+            action._exec_deliver_orders(None, state, snapshot(), "rush_leveling", "T", [scanned])
             self.assertEqual([c.args[2] for c in tap.call_args_list], [slot])
             self.assertFalse(state.executed)
             self.assertIn(f"{card['stock_owned']}/120", state.skipped[0].detail)
@@ -1095,7 +1118,8 @@ class PrisonLiveRegressionTests(unittest.TestCase):
             patch.object(action, "safe_screencap", return_value=object()),
             patch.object(action, "tap_point", return_value=True) as tap,
         ):
-            action._exec_deliver_orders(None, state, snapshot(), "rush_leveling", "T")
+            scanned = [action._scanned_daily_order(idx, card) for idx in range(8)]
+            action._exec_deliver_orders(None, state, snapshot(), "rush_leveling", "T", scanned)
             self.assertEqual(len(state.executed), 8)
             self.assertEqual([c.args[2] for c in tap.call_args_list if "OrdSlot" in c.args[1]],
                              list(action.ORDERS_SLOT_POINTS))

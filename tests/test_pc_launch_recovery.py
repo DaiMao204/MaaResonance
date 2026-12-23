@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -109,6 +110,25 @@ class PcLaunchRecoveryTest(unittest.TestCase):
         for overlay in (frames[4], frames[5], frames[6]):
             self.assertEqual(self.replay([overlay, lobby, lobby])[:2], (True, []))
 
+    def test_real_update_completion_and_partially_read_loading_tip(self):
+        # PC 1.7.2, 1920x1080 -> 1280x720, 2026-12-21 17:17:08.
+        # Frame 6 offers entry after the download. Frame 9 overlays a cat
+        # animation on the title. Native OCR missed 生 and 毛 in the tip.
+        path = Path(__file__).parent / "fixtures/launch/pc_update.json"
+        samples = json.loads(path.read_text("utf8"))
+        frames = []
+        for index in ("1", "1", "5", "6", "7", "8", "9"):
+            rows = []
+            for item in samples[index]:
+                x, y, w, h = item["box"]
+                rows.append(dict(item, center_x=x + w / 2, center_y=y + h / 2))
+            frames.append(Frame(rows))
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        ok, clicks, _, count, _ = self.replay(frames + [lobby, lobby])
+        self.assertEqual((ok, count), (True, len(frames) + 2))
+        self.assertEqual(clicks, [(665, 505), (637, 558), (40, 360), (640, 558)])
+        self.assertEqual(self.replay([frames[-1], lobby, lobby])[:2], (True, []))
+
     def test_89_activity_left_open_only_uses_visible_home_not_draw_buttons(self):
         page = Frame([label("限时活动", 158, 96), label("经营活动", 186, 682),
                       label("常规活动", 187, 576), label("剧情活动", 186, 628),
@@ -174,7 +194,8 @@ class PcLaunchRecoveryTest(unittest.TestCase):
         self.assertEqual(clicks, [])
 
     def test_update_advances_over_initial_timeout_then_enters_lobby(self):
-        dialog = Frame([label("需要下載更新（共23.2MB）"), label("確認", 642, 479)])
+        # Use the PC download heading location, not label()'s title-screen default.
+        dialog = Frame([label("需要下載更新（共23.2MB）", 632, 360), label("確認", 642, 479)])
         early = Frame([label("(12.3%)333/910(5.7MB/23.2MB)0.6MB/s")])
         later = Frame([label("(14.3%)355/910(6.2MB/23.2MB)0.8MB/s")])
         verify = Frame([label("校驗文件完整性...")])
@@ -189,6 +210,45 @@ class PcLaunchRecoveryTest(unittest.TestCase):
         self.assertEqual(clicks, [(642, 479), (638, 557), (40, 360), (40, 360)])
         for item in ("download", "notice", "title", "reward"):
             self.assertIn("pc_launch_game_clicked_" + item, events)
+
+    def test_first_download_prompt_is_submitted_once_and_only_before_progress(self):
+        dialog = Frame([label("需要下载资源包", 522, 310), label("确认", 642, 479)])
+        check = Frame([label("正在检测更新", 90, 601)])
+        progress = Frame([label("正在下载", 90, 601), label("60%", 1205, 610)])
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        for sequence, points in (([check, dialog, dialog, dialog, progress, dialog], [(642, 479)]),
+                                 ([progress, dialog, dialog], []), ([progress, check, dialog], [])):
+            ok, taps, _, count, _ = self.replay(sequence + [lobby, lobby])
+            self.assertEqual((ok, taps, count), (True, points, len(sequence) + 2))
+        ok, taps, events, _, _ = self.replay([dialog])
+        self.assertEqual((ok, taps, events[-1]), (False, [(642, 479)], "pc_launch_game_update_timeout"))
+
+    def test_no_download_input_on_ambiguous_button_or_masked_title(self):
+        prompt = label("需要下载资源包", 522, 310)
+        button = label("确认", 642, 479)
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        for conflict in ([label("需要下載更新（共23.2MB）", 640, 560), button],
+                         [prompt, button, label("确认购买", 640, 396)]):
+            self.assertEqual(self.replay([Frame(conflict), lobby, lobby])[1], [])
+        pages = [[prompt, button, label("确定", 712, 472)], [dict(prompt, score=.01), button],
+                 [prompt, dict(button, score=None)], [prompt, button, label("正在下载")],
+                 [prompt, button, label("Ver:1.7.947", 81, 670), label("13%", 1192, 610)]]
+        for text in ("波克士正在清灰", "形态共振", "正在解压资源", "正在安装资源"):
+            pages.append([label("点击屏幕进入游戏"), label(text, 640, 674)])
+        for page in pages:
+            with self.subTest(page=page):
+                self.assertEqual(self.replay([Frame(page)] * 3 + [lobby, lobby])[:2], (True, []))
+
+    def test_verification_and_install_keep_independent_progress_with_version_visible(self):
+        def update(stage, percent):
+            return Frame([label("Ver:1.7.947", 80, 667), label(stage, 135, 612), label(f"{percent}%", 1210, 610)])
+
+        lobby = Frame(ready_node="StateRecoveryMainMapReadyByOcr")
+        sequence = [update("正在下载", 99.9)]
+        for label_text in ("校验文件完整性", "资源解压", "安装资源"):
+            sequence.extend(update(label_text, i * .5) for i in range(1, 170))
+        ok, taps, _, count, _ = self.replay(sequence + [lobby, lobby])
+        self.assertEqual((ok, taps, count), (True, [], len(sequence) + 2))
 
     def test_stalled_percent_files_and_bytes_never_extend_wait_for_speed_or_animated_dots(self):
         frames = [Frame([label(f"(10%)20/120(5MB/50MB){speed}KB/s")]) for speed in range(1, 201)]

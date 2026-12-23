@@ -5,7 +5,7 @@ from typing import Any, List, Literal, Optional, Sequence
 
 from pydantic import BaseModel, Field
 
-from maa_resonance.logic.planning.account_snapshot import AccountSnapshot
+from maa_resonance.logic.planning.account_snapshot import AccountSnapshot, PrisonOrder
 from maa_resonance.logic.planning.catalogs import load_prison_strategy_catalog
 from maa_resonance.logic.planning.prison_planner import (
     LOW_PRIORITY_INCIDENT_ROOM_IDS,
@@ -87,6 +87,11 @@ class PrisonRunReceipt(BaseModel):
     huashi_after: int | None = None
     interrupted_reason: str = ""
     executed: List[PrisonActionOutcome] = Field(default_factory=list)
+    # 只记录已核实调度或精确扣货的日单。商品名不能单独标识订单。
+    completed_daily_orders: list[tuple[int, str, int]] = Field(default_factory=list)
+    # 订单身份始终使用首扫槽号，仅整列前移的回执改变其后槽位。
+    shifted_daily_order_slots: list[int] = Field(default_factory=list)
+    unverified_daily_order: tuple[int, str, int] | None = None
     skipped: List[PrisonActionOutcome] = Field(default_factory=list)
     guard_aborts: List[PrisonActionOutcome] = Field(default_factory=list)
     upgraded_buildings: dict[str, int] = Field(default_factory=dict)
@@ -101,6 +106,24 @@ class PrisonRunReceipt(BaseModel):
     exhausted_warehouses: list[str] = Field(default_factory=list)
     predeposit_balances: dict[str, int | None] = Field(default_factory=dict)
     semi_auto_guides: List[SemiAutoGuideItem] = Field(default_factory=list)
+
+    def remaining_orders(self, orders: Sequence[PrisonOrder]) -> list[PrisonOrder]:
+        """已确认的原单移除。提交存疑时保留身份，提交前库存不能再次授权操作。"""
+        completed = set(self.completed_daily_orders)
+        shifted = set(self.shifted_daily_order_slots).intersection(slot for slot, _, _ in completed)
+        remaining = []
+        for order in orders:
+            if order.order_type == "daily" and order.stock_source == "screen":
+                key = (order.slot_number, order.item_name, order.quantity)
+                if key in completed:
+                    continue
+                if key == self.unverified_daily_order:
+                    order = order.model_copy(update={"stock_owned": None, "stock_for_planning_only": False})
+                if shifted and order.slot_number:
+                    slot = order.slot_number - sum(n < order.slot_number for n in shifted)
+                    order = order.model_copy(update={"slot_number": slot})
+            remaining.append(order)
+        return remaining
 
     def updated_building_levels(self, before: dict[str, int]) -> dict[str, int]:
         """将升级次数计入初始等级，再与已实读的绝对等级核对，避免把同一次升级算两遍。"""
@@ -966,7 +989,18 @@ def build_semi_auto_guidance(
                     ],
                 )
             )
-        if order_del_fallbacks:
+        if run_receipt.unverified_daily_order:
+            slot, item, quantity = run_receipt.unverified_daily_order
+            guides.append(
+                SemiAutoGuideItem(
+                    priority="urgent",
+                    category="orders",
+                    title=f"复核槽位#{slot} 的{item}×{quantity}",
+                    why_manual=run_receipt.interrupted_reason,
+                    steps=["保留现场并核对弹窗、槽位调度状态和库存。核实前请勿重复提交或重跑自动任务。"],
+                )
+            )
+        elif order_del_fallbacks:
             targets = "、".join(dict.fromkeys(o.target for o in order_del_fallbacks))
             guides.append(
                 SemiAutoGuideItem(
@@ -975,11 +1009,11 @@ def build_semi_auto_guidance(
                     title=f"免费删单未完成兜底：{targets}",
                     why_manual=f"尝试删除卡仓黑月订单「{targets}」时未确认生效（{order_del_fallbacks[0].detail}）。",
                     steps=[
-                        f"点底栏『订单站』→『运输订单』→ 切换到「{targets}」并点左下垃圾桶确认删除。",
+                        f"在订单站的运输订单页核对「{targets}」的槽位、需求和库存。出现二次确认时保留订单。",
                     ],
                 )
             )
-        if failed_outcomes:
+        if failed_outcomes and not run_receipt.unverified_daily_order:
             summary = "、".join(dict.fromkeys(f"{o.target}({o.detail})" for o in failed_outcomes[:2]))
             guides.append(
                 SemiAutoGuideItem(

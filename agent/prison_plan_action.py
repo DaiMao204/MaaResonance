@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import time
 import traceback
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 import webbrowser
 
 from maa.agent.agent_server import AgentServer
@@ -24,7 +24,8 @@ from maa_resonance.logic.planning.ocr_amounts import entry_score
 from maa_resonance.logic.planning.prison_auto_guards import (
     PRISON_CHECKIN_RECEIPT_DISMISS_POINT, confirm_zero_order_stock, confirmed_prison_release_cards,
     confirmed_empty_picker, confirmed_prison_reward, confirmed_recorded_orders, confirmed_unstaffed_workshop,
-    parse_prisoner_checkin_receipt,
+    order_cancel_point, order_detail_matches, order_row_labels, parse_prisoner_checkin_receipt, selected_order_slot,
+    ORDER_DISPATCHING, confirmed_order_shift, order_slot_dispatching, order_slot_titles,
     exchange_confirmation_matches, is_warehouse_purchase_exhausted, order_stock_digit_count_matches, parse_order_stock,
     planning_zero_score, predeposit_split_pair, warehouse_coin_unit_price, warehouse_receipt_coins,
 )
@@ -784,7 +785,7 @@ def _finish_prison_scan(
                 f"入场至自动操作前铁盟币变化 {delta:+,}，具体原因未核实。执行回执的花费仅统计自动操作。"
             )
     # 所有成功入场的路径都已回厅核对过 UID，收尾不能按任务启动时的画面分流。
-    if not is_stopping(context) and not _return_prison_to_lobby(
+    if not receipt.unverified_daily_order and not is_stopping(context) and not _return_prison_to_lobby(
         context, f"{prefix}FinishLobby",
     ):
         message = "整顿中心结束后未能确认已返回大厅。"
@@ -1639,6 +1640,7 @@ def _order_action_ocr(
 
 def _read_daily_order_card(
     context: Context, frame: Any, prefix: str, tag: str, *, keep_unverified: bool = False,
+    slot_index: int | None = None,
 ) -> dict[str, Any] | None:
     if keep_unverified:
         body = ocr_roi(context, frame, f"{prefix}Body{tag}", ORDERS_BODY_ROI, include_score=True)
@@ -1649,6 +1651,16 @@ def _read_daily_order_card(
     card = parse_single_order_card(body, buttons, order_type="daily")
     if card is None:
         return None
+    if slot_index is not None:
+        # 详情区会裁掉第一槽标题。复用选中帧的右栏作为本次提交前的整列证据。
+        slots = []
+        if selected_order_slot(frame) == slot_index and order_detail_matches(body, card["item_name"]):
+            slots = _order_action_ocr(context, frame, f"{prefix}CurrentSlots{tag}", ORDERS_RIGHT_SLOTS_ROI)
+        if order_row_labels(slots, ORDERS_SLOT_POINTS[slot_index][1]) != {card["item_name"]}:
+            print(f"[PrisonPlan] 槽位#{slot_index + 1} 选中行、标题和需求未能相互核实（{tag}），不采用该帧。", flush=True)
+            return None
+        if not keep_unverified:
+            card["_slot_titles"] = order_slot_titles(slots)
     verified = _verify_daily_order_stock(
         context, frame, prefix, tag, buttons, card, planning_body=body if keep_unverified else None,
     )
@@ -1787,7 +1799,8 @@ def _scan_daily_orders_slots(
         if is_stopping(context):
             break
         cur_img = initial_img
-        if idx > 0:
+        # 返回订单页时可能仍选着上次的末槽。初始行不明时先读帧，不能据此补点。
+        if idx > 0 or selected_order_slot(initial_img) not in (0, None):
             if not tap_point(context, f"{prefix}OrdSlot{idx}", slot_pt):
                 break
             if not sleep_with_stop(context, SLOT_SWITCH_DELAY):
@@ -1795,14 +1808,16 @@ def _scan_daily_orders_slots(
             cur_img = safe_screencap(context)
             if cur_img is None:
                 break
-        parsed = _read_daily_order_card(context, cur_img, f"{prefix}OrdCard", str(idx), keep_unverified=True)
+        parsed = _read_daily_order_card(
+            context, cur_img, f"{prefix}OrdCard", str(idx), keep_unverified=True, slot_index=idx,
+        )
         if parsed is None or parsed.get("stock_known") is False:
             if not sleep_with_stop(context, 0.6):
                 break
             retry_img = safe_screencap(context)
             if retry_img is not None:
                 retry = _read_daily_order_card(
-                    context, retry_img, f"{prefix}OrdCard", f"Retry{idx}", keep_unverified=True,
+                    context, retry_img, f"{prefix}OrdCard", f"Retry{idx}", keep_unverified=True, slot_index=idx,
                 )
                 if retry is not None:
                     # 同一订单两帧各有四次局部 0 和空心字形。两帧独立框都必须是 0，
@@ -1834,6 +1849,9 @@ class _ExecState:
     huashi_baseline: int
     reserve_coins: int
     executed: list[PrisonActionOutcome] = field(default_factory=list)
+    completed_daily_orders: list[tuple[int, str, int]] = field(default_factory=list)
+    shifted_daily_order_slots: list[int] = field(default_factory=list)
+    unverified_daily_order: tuple[int, str, int] | None = None
     skipped: list[PrisonActionOutcome] = field(default_factory=list)
     guard_aborts: list[PrisonActionOutcome] = field(default_factory=list)
     upgraded_buildings: dict[str, int] = field(default_factory=dict)
@@ -1873,6 +1891,14 @@ class _ExecState:
     def unverified_spend(self, target: str) -> None:
         self.interrupted_reason = f"「{target}」确认操作后的结果未核实，已停止后续执行。"
         self.add_guard_abort("guard", "unverified_spend", target, self.interrupted_reason)
+
+    def unverified_order(self, action_type: str, card: dict[str, Any], idx: int, frame: Any, reason: str = "") -> None:
+        target = card["item_name"]
+        self.unverified_daily_order = (idx + 1 + len(self.shifted_daily_order_slots), target, card["quantity"])
+        operation = "交付" if action_type == "order_deliver" else "删除"
+        reason = reason or f"未确认{operation}成功"
+        self.interrupted_reason = f"槽位#{idx + 1}「{target}」{reason}，已停止后续执行。"
+        self.add_failed("do", action_type, target, self.interrupted_reason, frame=frame)
 
     def is_enabled(self, module_key: str) -> bool:
         return str(module_key) in self.enabled_modules
@@ -2656,15 +2682,6 @@ def _exec_ensure_finance_auto_refill(
     _ensure_on_prison_overview(context, f"{prefix}FinDone")
 
 
-def _order_slot_dispatching(entries: list[dict[str, Any]], slot_y: int) -> bool:
-    for entry in _merge_horizontal_adjacent(entries, max_gap_x=16, max_row_diff=12.0):
-        center = _entry_center(entry)
-        text = _clean_text(entry.get("text"))
-        if center and abs(center[1] - slot_y) <= 34 and ("订单调度" in text or "调度中" in text):
-            return True
-    return False
-
-
 def _order_receipt_confirmed(
     context: Context,
     frame: Any,
@@ -2674,25 +2691,113 @@ def _order_receipt_confirmed(
     card: dict[str, Any],
     *,
     delivered: bool,
-) -> bool:
+) -> bool | Literal["shifted"]:
     if frame is None:
         return False
     slots = _order_action_ocr(context, frame, f"{prefix}Slots{tag}", ORDERS_RIGHT_SLOTS_ROI)
-    if _order_slot_dispatching(slots, slot_y):
-        return True
-    after = _read_daily_order_card(context, frame, f"{prefix}After", tag)
+    slot_index = next((i for i, (_, y) in enumerate(ORDERS_SLOT_POINTS) if y == slot_y), None)
+    if slot_index is None:
+        return False
+    before = card.get("_slot_titles")
+    titles = order_slot_titles(slots) if before else ()
+    if order_slot_dispatching(slots, slot_y):
+        return not titles or before[:slot_index] + (ORDER_DISPATCHING,) + before[slot_index + 1:] == titles
+    if before and confirmed_order_shift(before, titles, slot_index):
+        return "shifted"
+    # 单独的标题变化也可能是切槽迟到。交货还可凭原单精确扣货核实。
+    if not delivered or order_row_labels(slots, slot_y) != {card["item_name"]}:
+        return False
+    after = _read_daily_order_card(context, frame, f"{prefix}After", tag, slot_index=slot_index)
     if (after is None or after.get("stock_known") is False or after.get("stock_for_planning_only")
             or after.get("stock_owned") is None):
         return False
     if not (after["deliverable"] or "物资不足" in after["button_text"]):
         return False
-    if after["item_name"] != card["item_name"] or after["quantity"] != card["quantity"]:
-        return True
     return (
-        delivered
+        after["item_name"] == card["item_name"]
+        and after["quantity"] == card["quantity"]
         and after["stock_known"]
         and after["stock_owned"] == card["stock_owned"] - card["quantity"]
     )
+
+
+def _order_popup(context: Context, frame: Any, tag: str) -> str:
+    entries = ocr_roi(context, frame, tag, SHOP_CONFIRM_MODAL_ROI)
+    text = "".join(_clean_text(e.get("text")) for e in entries)
+    if "桦石" in text:
+        return "Huashi"
+    if find_modal_confirm_button_point(entries) or any(k in text for k in ("消耗", "确认", "确定", "取消")):
+        return "Pay"
+    return ""
+
+
+def _cancel_order_delete(
+    context: Context, frame: Any, prefix: str, idx: int, popup: str, card: dict[str, Any],
+) -> bool:
+    buttons = _order_action_ocr(context, frame, f"{prefix}ExecOrdDelPopButtons{idx}", SHOP_CONFIRM_MODAL_ROI)
+    point = order_cancel_point(buttons)
+    if (not point or is_stopping(context)
+            or not tap_point(context, f"{prefix}ExecOrdDelCancel{popup}{idx}", point)
+            or not sleep_with_stop(context, .8) or is_stopping(context)):
+        return False
+    after = safe_screencap(context)
+    if after is None or _order_popup(context, after, f"{prefix}ExecOrdDelPopAfterCancel{idx}"):
+        return False
+    current = _read_daily_order_card(context, after, f"{prefix}ExecOrdKept", str(idx), slot_index=idx)
+    return bool(current and (current["item_name"], current["quantity"]) == (card["item_name"], card["quantity"]))
+
+
+def _submit_daily_order(
+    context: Context, state: _ExecState, prefix: str, idx: int, round_no: int,
+    card: dict[str, Any], point: tuple[int, int], *, delivered: bool,
+) -> None:
+    """单次提交后只允许核实回执或取消弹窗。未能完成核实就保留当前画面。"""
+    name, quantity = card["item_name"], card["quantity"]
+    action = "order_deliver" if delivered else "order_delete_free"
+    tag = f"{idx}_{round_no}"
+    operation = "Deliver" if delivered else "Delete"
+    receipt_prefix = f"{prefix}ExecOrd" if delivered else f"{prefix}ExecOrdDel"
+    after = None
+    if is_stopping(context):
+        return
+    try:
+        if not tap_point(context, f"{prefix}ExecOrd{operation}{tag}", point):
+            state.unverified_order(action, card, idx, None, "订单操作请求未获确认")
+            return
+        if not sleep_with_stop(context, POST_CONFIRM_DELAY) or is_stopping(context):
+            state.unverified_order(action, card, idx, None)
+            return
+        after = safe_screencap(context)
+        if after is None or is_stopping(context):
+            state.unverified_order(action, card, idx, after)
+            return
+        popup = _order_popup(context, after, f"{receipt_prefix}Pop{tag}")
+        if popup:
+            if delivered or not _cancel_order_delete(context, after, prefix, idx, popup, card):
+                state.unverified_order(action, card, idx, after, "订单弹窗未确认关闭")
+            elif popup == "Huashi":
+                state.add_guard_abort("guard", "order_delete_huashi", name, "删除订单弹窗出现桦石字样，已核实取消。", frame=after)
+            else:
+                state.add_skipped("do", action, name, f"删除槽位#{idx + 1} 出现二次确认弹窗，已核实取消保留。")
+            return
+        receipt = _order_receipt_confirmed(
+            context, after, receipt_prefix, tag, ORDERS_SLOT_POINTS[idx][1], card, delivered=delivered,
+        )
+        if not receipt:
+            state.unverified_order(action, card, idx, after)
+            return
+    except Exception as exc:
+        state.unverified_order(action, card, idx, after, f"订单请求或回执核实异常（{type(exc).__name__}）")
+        return
+    original_slot = idx + 1 + len(state.shifted_daily_order_slots)
+    state.completed_daily_orders.append((original_slot, name, quantity))
+    if receipt == "shifted":
+        state.shifted_daily_order_slots.append(original_slot)
+    label = "交付" if delivered else "免费删除"
+    detail = f"{label}槽位#{idx + 1}：{name}×{quantity}"
+    if receipt == "shifted":
+        detail += f"（首扫槽位#{original_slot}，已核实后续订单前移及末行新增调度）"
+    state.add_executed("do", action, name, detail)
 
 
 def _exec_deliver_orders(
@@ -2701,6 +2806,7 @@ def _exec_deliver_orders(
     snapshot: AccountSnapshot,
     phase: str,
     prefix: str,
+    scanned_orders: Sequence[PrisonOrder] = (),
 ) -> None:
     if phase != "rush_leveling":
         state.add_skipped("do", "order_deliver", "黑月订单", "毕业阶段按攻略停交黑月订单。")
@@ -2725,14 +2831,26 @@ def _exec_deliver_orders(
 
     slot_entries = _order_action_ocr(context, ord_img, f"{prefix}ExecOrdSlots", ORDERS_RIGHT_SLOTS_ROI)
     slot_points = _unlocked_order_slot_points(slot_entries)
-    acted_any = False
     if not slot_points:
         state.add_skipped("do", "order_deliver", "黑月订单", "没有识别到可核实的订单槽位。")
 
-    # 操作后的调度状态已经逐笔复核。每个槽只操作一次，以免重复处理同槽新单并挤掉末行。
-    for round_no, (idx, slot_pt) in enumerate(slot_points):
+    # 遍历首扫位置而非当前坐标。前移后同一行会承载下一张订单，不能跳过或处理新单。
+    expected = order_slot_titles(slot_entries)
+    if expected and any(
+        o.order_type == "daily" and o.stock_source == "screen" and o.slot_number
+        and (not 1 <= o.slot_number <= len(expected) or o.item_name != expected[o.slot_number - 1])
+        for o in scanned_orders
+    ):
+        state.add_skipped("do", "order_deliver", "黑月订单", "重新进站后列表与首扫不符，保留订单。")
+        if not is_stopping(context):
+            _back_to_prison_overview(context, f"{prefix}ExecOrdChanged")
+        return
+    for round_no, (source_idx, source_pt) in enumerate(slot_points):
         if is_stopping(context):
             break
+        shifts = len(state.shifted_daily_order_slots)
+        idx = source_idx - shifts
+        slot_pt = ORDERS_SLOT_POINTS[idx]
         if not tap_point(context, f"{prefix}ExecOrdSlot{idx}_{round_no}", slot_pt):
             break
         if not sleep_with_stop(context, SLOT_SWITCH_DELAY):
@@ -2741,7 +2859,7 @@ def _exec_deliver_orders(
         if cur_img is None:
             break
 
-        card = _read_daily_order_card(context, cur_img, f"{prefix}ExecOrd", f"{idx}_{round_no}")
+        card = _read_daily_order_card(context, cur_img, f"{prefix}ExecOrd", f"{idx}_{round_no}", slot_index=idx)
         if card is None:
             if not sleep_with_stop(context, 0.6):
                 break
@@ -2749,9 +2867,27 @@ def _exec_deliver_orders(
             if retry_img is None:
                 break
             cur_img = retry_img
-            card = _read_daily_order_card(context, cur_img, f"{prefix}ExecOrd", f"Retry{idx}_{round_no}")
+            card = _read_daily_order_card(
+                context, cur_img, f"{prefix}ExecOrd", f"Retry{idx}_{round_no}", slot_index=idx,
+            )
         if card is None or card.get("stock_known") is False or card.get("stock_owned") is None:
             state.add_skipped("do", "order_deliver", f"槽位#{idx + 1}", "未能核实订单详情或库存。")
+            continue
+        current = card.get("_slot_titles")
+        if current != expected:
+            if shifts or (expected and current and expected[idx:] != current[idx:]):
+                state.add_skipped("do", "order_deliver", "黑月订单", "订单列表发生变化或前移后未能复核，保留其余订单。")
+                break
+            card.pop("_slot_titles", None)
+        initial_titles = order_row_labels(slot_entries, source_pt[1])
+        if initial_titles and initial_titles != {card["item_name"]}:
+            state.add_skipped("do", "order_deliver", f"槽位#{idx + 1}", "订单与进入时的槽位标题不一致，保留订单。")
+            continue
+        # 同名订单切槽时，右侧高亮可能比左侧数量先更新。只用本轮首扫核对身份，库存仍取现场。
+        scans = [o for o in scanned_orders if o.order_type == "daily" and o.slot_number == source_idx + 1]
+        if (len(scans) != 1 or scans[0].stock_source != "screen"
+                or (scans[0].item_name, scans[0].quantity) != (card["item_name"], card["quantity"])):
+            state.add_skipped("do", "order_deliver", f"槽位#{idx + 1}", "本轮未唯一核实同槽商品和需求量，保留订单。")
             continue
         if card.get("stock_for_planning_only"):
             state.add_skipped(
@@ -2760,9 +2896,8 @@ def _exec_deliver_orders(
             )
             continue
 
-        current_slots = ocr_roi(context, cur_img, f"{prefix}ExecOrdCurrentSlots{idx}_{round_no}", ORDERS_RIGHT_SLOTS_ROI)
-        if _order_slot_dispatching(current_slots, slot_pt[1]):
-            continue
+        if is_stopping(context):
+            return
 
         decision = evaluate_black_moon_order(
             _scanned_daily_order(idx, card),
@@ -2778,29 +2913,7 @@ def _exec_deliver_orders(
                     f"槽位#{idx + 1}（{card['item_name']}×{card['quantity']}）可交但已关闭「黑月订单自动交付」。",
                 )
                 continue
-            if not tap_point(context, f"{prefix}ExecOrdDeliver{idx}_{round_no}", ORDERS_DELIVER_POINT):
-                break
-            if not sleep_with_stop(context, POST_CONFIRM_DELAY):
-                break
-            after_img = safe_screencap(context)
-            if _order_receipt_confirmed(
-                context, after_img, f"{prefix}ExecOrd", f"{idx}_{round_no}", slot_pt[1], card, delivered=True
-            ):
-                acted_any = True
-                state.add_executed(
-                    "do",
-                    "order_deliver",
-                    card["item_name"],
-                    f"交付槽位#{idx + 1}：{card['item_name']}×{card['quantity']}",
-                )
-                continue
-            state.add_skipped(
-                "do",
-                "order_deliver",
-                card["item_name"],
-                f"点击交付槽位#{idx + 1} 后状态未变化，未确认交付成功。",
-            )
-            break
+            _submit_daily_order(context, state, prefix, idx, round_no, card, ORDERS_DELIVER_POINT, delivered=True)
         elif decision.action == "delete_free":
             if not allow_delete:
                 state.add_skipped(
@@ -2819,49 +2932,9 @@ def _exec_deliver_orders(
             if del_pt is None:
                 state.add_skipped("do", "order_delete_free", card["item_name"], "未识别到删除按钮，保留订单。")
                 continue
-            if not tap_point(context, f"{prefix}ExecOrdDelete{idx}_{round_no}", del_pt):
+            _submit_daily_order(context, state, prefix, idx, round_no, card, del_pt, delivered=False)
+            if state.guard_aborts and state.guard_aborts[-1].action_type == "order_delete_huashi":
                 break
-            if not sleep_with_stop(context, POST_CONFIRM_DELAY):
-                break
-            after_del = safe_screencap(context)
-            if after_del is None:
-                break
-            pop_entries = ocr_roi(context, after_del, f"{prefix}ExecOrdDelPop{idx}_{round_no}", SHOP_CONFIRM_MODAL_ROI)
-            pop_txt = "".join(_clean_text(e.get("text")) for e in pop_entries if isinstance(e, dict))
-            if "桦石" in pop_txt:
-                tap_point(context, f"{prefix}ExecOrdDelCancelHuashi{idx}", SHOP_MODAL_CANCEL_POINT)
-                sleep_with_stop(context, 0.8)
-                state.add_guard_abort("guard", "order_delete_huashi", card["item_name"], "删除订单弹窗出现桦石字样，已取消。", frame=after_del)
-                break
-            if find_modal_confirm_button_point(pop_entries) is not None or any(kw in pop_txt for kw in ("消耗", "确认", "确定", "取消")):
-                tap_point(context, f"{prefix}ExecOrdDelCancelPay{idx}", SHOP_MODAL_CANCEL_POINT)
-                sleep_with_stop(context, 0.8)
-                state.add_skipped(
-                    "do",
-                    "order_delete_free",
-                    card["item_name"],
-                    f"删除槽位#{idx + 1} 出现二次确认弹窗，按安全规则取消保留。",
-                )
-                continue
-
-            if _order_receipt_confirmed(
-                context, after_del, f"{prefix}ExecOrdDel", f"{idx}_{round_no}", slot_pt[1], card, delivered=False
-            ):
-                acted_any = True
-                state.add_executed(
-                    "do",
-                    "order_delete_free",
-                    card["item_name"],
-                    f"免费删除黑月订单：{card['item_name']}×{card['quantity']}",
-                )
-                continue
-            state.add_skipped(
-                "do",
-                "order_delete_free",
-                card["item_name"],
-                f"点击删除槽位#{idx + 1} 后订单未变化，未确认删除成功。",
-            )
-            break
         else:
             state.add_skipped(
                 "do",
@@ -2869,8 +2942,16 @@ def _exec_deliver_orders(
                 card["item_name"],
                 f"槽位#{idx + 1}（{card['item_name']}×{card['quantity']}，库存{card['stock_owned']}）暂不交付：{decision.action}",
             )
+        if state.interrupted_reason:
+            return
+        if len(state.shifted_daily_order_slots) > shifts:
+            expected = expected[:idx] + expected[idx + 1:] + (ORDER_DISPATCHING,)
+        elif expected and state.completed_daily_orders and state.completed_daily_orders[-1][0] == source_idx + 1:
+            expected = expected[:idx] + (ORDER_DISPATCHING,) + expected[idx + 1:]
 
-    if not acted_any and not any(o.action_type in ("order_deliver", "order_delete_free") for o in state.skipped):
+    if is_stopping(context):
+        return
+    if not state.completed_daily_orders and not any(o.action_type in ("order_deliver", "order_delete_free") for o in state.skipped):
         state.add_skipped("do", "order_deliver", "黑月订单", "未识别到可直接交付或免费删单的运输订单。")
     _back_to_prison_overview(context, f"{prefix}ExecOrdDone")
 
@@ -5894,7 +5975,7 @@ def _execute_safe_auto_actions(
                     f"暂不交付：{dec.reason}",
                 )
             return
-        _exec_deliver_orders(context, state, snapshot, prison_report.phase, prefix)
+        _exec_deliver_orders(context, state, snapshot, prison_report.phase, prefix, scanned_orders)
 
     def _can_skip_shop_stage() -> bool:
         allow_recipes = state.is_enabled("shop_recipes")
@@ -6015,6 +6096,9 @@ def _execute_safe_auto_actions(
         huashi_after=None,
         interrupted_reason=interrupted_reason,
         executed=state.executed,
+        completed_daily_orders=state.completed_daily_orders,
+        shifted_daily_order_slots=state.shifted_daily_order_slots,
+        unverified_daily_order=state.unverified_daily_order,
         skipped=state.skipped,
         guard_aborts=state.guard_aborts,
         upgraded_buildings=dict(state.upgraded_buildings),
@@ -6487,11 +6571,14 @@ class PrisonPlanScanAction(CustomAction):
                 or run_receipt.observed_raw_warehouse is not None
                 or run_receipt.roster_after_checkin is not None
                 or run_receipt.deposit_auto_refill_verified is True
+                or run_receipt.completed_daily_orders or run_receipt.unverified_daily_order
             ):
                 post_wallet = snapshot.wallet.model_dump(mode="python")
                 if run_receipt.coins_after is not None and run_receipt.coins_after != run_receipt.coins_before:
                     post_wallet["coins"] = int(run_receipt.coins_after)
                 post_prison = snapshot.prison.model_dump(mode="python")
+                if run_receipt.completed_daily_orders or run_receipt.unverified_daily_order:
+                    post_prison["active_orders"] = run_receipt.remaining_orders(snapshot.prison.active_orders)
                 if run_receipt.observed_raw_warehouse is not None:
                     post_prison["raw_warehouse_used"], post_prison["raw_warehouse_cap"] = run_receipt.observed_raw_warehouse
                 if run_receipt.roster_after_checkin is not None:
@@ -6514,7 +6601,9 @@ class PrisonPlanScanAction(CustomAction):
                     expected_uid=uid,
                 )
             # 即使本次没有扣款，也要把已核实的仓库余量和模块开关带回最终报告。
-            exit_power = _read_exit_power(context, prefix, prison_report.prison_level)
+            exit_power = None if run_receipt.unverified_daily_order else _read_exit_power(
+                context, prefix, prison_report.prison_level,
+            )
             if exit_power is not None:
                 # 所有操作已经结束。仅刷新最终规划和回执，不更改本轮支付依据。
                 snapshot.prison.power_used, snapshot.prison.power_max = exit_power

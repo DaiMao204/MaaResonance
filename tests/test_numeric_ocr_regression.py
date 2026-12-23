@@ -118,11 +118,14 @@ class NumericOcrRegression(TestCase):
                         ("1027-1027/1070", False), ("1028-1027/1170", False)):
             with patch.object(trade, "_manual_two_city_screencap", return_value=img) as capture, \
                     patch.object(trade, "_manual_two_city_ocr_detail_from_image",
-                                 side_effect=[detail(fields), detail([ocr(raw, 1112, 386)])]) as reread:
+                                 side_effect=[detail(fields), detail([]), detail([ocr(raw, 1112, 386)])]) as reread:
                 self.assertEqual(bool(trade._manual_two_city_trade_preview(ctx, "sell")["load"]), ok)
                 capture.assert_called_once()
-                self.assertEqual(reread.call_count, 2)
-                self.assertIs(reread.call_args.args[3], img)
+                self.assertEqual([c.args[1] for c in reread.call_args_list], [
+                    "ManualTwoCityCheckoutSell", "ManualTwoCityCheckoutSellLocation", "ManualTwoCityCheckoutSellLoad",
+                ])
+                for call in reread.call_args_list:
+                    self.assertIs(call.args[3], img)
 
     def test_medicine_slider_against_inventory_and_predicted_fatigue(self):
         for raw, key, after, wanted in (("114", "reverse2", 776, 1), ("314", "manualcandy", 656, 3),

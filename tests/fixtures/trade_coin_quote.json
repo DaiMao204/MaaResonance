@@ -1,0 +1,27 @@
+{
+  "cart": [
+    {"text": "买入总价（含税）", "box": [868, 536, 129, 21], "score": 0.937737},
+    {"text": "预计买入", "box": [878, 89, 90, 28], "score": 0.999947},
+    {"text": "买入", "box": [1050, 631, 49, 31], "score": 0.999878},
+    {"text": "6+725/ 1096", "box": [1142, 385, 104, 20], "score": 0.961756},
+    {"text": "全部取消", "box": [1160, 87, 69, 27], "score": 0.999913},
+    {"text": "0", "box": [1168, 544, 5, 6], "score": 0.082991},
+    {"text": "233307", "box": [1183, 537, 61, 21], "score": 0.999753},
+    {"text": "5.0%", "box": [1202, 504, 47, 22], "score": 0.999071}
+  ],
+  "row": [{"text": "3", "box": [1161, 536, 16, 19], "score": 0.204891}, {"text": "233307", "box": [1183, 538, 61, 19], "score": 0.999798}],
+  "adb_total": {"text": "406157", "box": [1185, 537, 60, 21], "score": 0.999575},
+  "loads": {"象拔蚌": 54, "扇贝": 161, "陨铁矿": 101, "玄武岩": 126, "竹荚鱼": 107, "水泥": 176},
+  "leg": {
+    "buy_city": "远星大桥",
+    "sell_city": "海角城",
+    "purchase_candidates": [
+      {"name": "象拔蚌", "buy_price": 986, "sell_price": 1102, "buy_tax_rate": 0.05, "single_profit": 62},
+      {"name": "扇贝", "buy_price": 150, "sell_price": 192, "buy_tax_rate": 0.05, "single_profit": 33},
+      {"name": "陨铁矿", "buy_price": 543, "sell_price": 599, "buy_tax_rate": 0.05, "single_profit": 27},
+      {"name": "玄武岩", "buy_price": 360, "sell_price": 400, "buy_tax_rate": 0.05, "single_profit": 20},
+      {"name": "竹荚鱼", "buy_price": 328, "sell_price": 353, "buy_tax_rate": 0.05, "single_profit": 8},
+      {"name": "水泥", "buy_price": 54, "sell_price": 61, "buy_tax_rate": 0.05, "single_profit": 4}
+    ]
+  }
+}

@@ -67,6 +67,55 @@ def matches_numeric_strip(strip: np.ndarray, expected: str) -> bool:
     return False
 
 
+def matches_total_coin(
+    image: np.ndarray, row_top: int, mark: dict[str, int], amount: dict[str, int], digits: str,
+) -> bool:
+    """Check the icon and *all* glyphs of the unsigned checkout total on the same BGR frame."""
+    if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3) or image.dtype != np.uint8:
+        return False
+    if not all(isinstance(box.get(key), int) for box in (mark, amount) for key in ("x", "y", "w", "h")):
+        return False
+    if row_top not in (532, 565):
+        return False
+    origin = row_top - 2
+    row = image[origin:origin + 35, 1135:1271]
+    b, g, r = row.astype(np.int16).transpose(2, 0, 1)
+    gold = (r > 100) & (r - b > 55) & (g - b > 35) & (r - g > 5)
+    # The sale panel has a vertical gold border beyond the amount.
+    # Only exclude it from the icon and glyph masks. Check white strokes
+    # across the original full width below, including the border.
+    end = 1260 - 1135 if row_top == 565 else row.shape[1]
+    ys, xs = np.nonzero(gold[:, :end])
+    if not xs.size:
+        return False
+    left, right = xs.min(), xs.max() + 1
+    top, bottom = ys.min(), ys.max() + 1
+    # Both controllers show one rounded, roughly 20px coin. It moves with
+    # the length of the amount. A few yellow pixels are not an icon.
+    icon = gold[top:bottom, left:right]
+    h, w = icon.shape
+    if (not 16 <= h <= 23 or abs(h - w) > 2 or left == 0 or abs(top + h / 2 - 18) > 3
+            or not .75 <= icon.mean() <= .97 or not icon[3:-3, 3:-3].all()):
+        return False
+
+    x, y = mark["x"] - 1135, mark["y"] - origin
+    width, height = mark["w"], mark["h"]
+    if (not 0 < width <= w or not 0 < height <= h + 2
+            or not 0 <= x < x + width <= right or not 0 <= y < y + height <= len(row)
+            or gold[y:y + height, x:x + width].mean() < .65):
+        return False
+
+    # A white stroke on/before the coin or outside the amount box could
+    # be a sign or a missing leading digit. Check the whole suffix, not a
+    # crop derived from the OCR text, so a truncated box cannot hide one.
+    ys, xs = np.nonzero((b > 130) & (g > 130) & (r > 150))
+    x, y = amount["x"] - 1135, amount["y"] - origin
+    if (not xs.size or not right < x <= xs.min() <= xs.max() < x + amount["w"] <= end
+            or not 0 <= y <= ys.min() <= ys.max() < y + amount["h"] <= row.shape[0]):
+        return False
+    return matches_numeric_strip(row[:, right:end], digits)
+
+
 def verify_drink_counter(image: np.ndarray, observed: int) -> int | None:
     """Check the gold N/6 in the rest tooltip against its own denominator.
 
