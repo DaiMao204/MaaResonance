@@ -6,6 +6,12 @@ the recorded motion without that tap. Only the positive post-tap cargo,
 synthetic recognition IDs and explicit counterexamples are simulated.
 MuMu ADB 12:57:47 frames 657/658 and cargo are real (720p logical).
 Only the soap row is planned in that control to isolate the repeated read.
+
+PC 2026-12-23 15:36:01, Win32BackgroundCursorPos, 1280x720 logical.
+The return leg stopped before tapping 扇贝. Frames 434..438 are native
+shelf OCR. Frames 439, 440 and after were read offline from the same
+run with the same packaged DLL and ROI. No checkout was submitted.
+The repeated final frame, post-tap loads and recognition IDs are simulated.
 """
 import json
 import unittest
@@ -18,6 +24,7 @@ from tests.test_trade_runtime_fix import trade
 
 
 FRAMES = json.loads(Path(__file__).with_name("fixtures").joinpath("trade_shelf_scroll.json").read_text("utf8"))
+RETURN = json.loads(Path(__file__).with_name("fixtures").joinpath("trade_shelf_settle_pc.json").read_text("utf8"))
 LOTS = {"象拔蚌": 54, "陨铁矿": 101, "玄武岩": 126, "扇贝": 161, "竹荚鱼": 107, "水泥": 176}
 
 
@@ -47,8 +54,8 @@ class MovingShelfTest(unittest.TestCase):
         self.read = self.enterContext(patch.object(trade, "_manual_two_city_ocr_detail"))
         self.cargo = self.enterContext(patch.object(trade, "_manual_two_city_probe_buy_page_cargo_load_with_retry"))
 
-    def play(self, readings, after=731):
-        self.cargo.side_effect = [({"used": n, "capacity": 1096}, [], []) for n in (555, after)]
+    def play(self, readings, after=731, *, first=None, loads=None):
+        self.cargo.side_effect = [({"used": n, "capacity": 1096}, [], []) for n in (loads or (555, after))]
         timeline = iter(enumerate(readings, 1))
 
         def observe(*args, **kwargs):
@@ -66,10 +73,43 @@ class MovingShelfTest(unittest.TestCase):
             return detail
 
         self.read.side_effect = observe
-        result = trade.ManualTwoCityBusinessSelectBuyGoodsAction().run(self.ctx, replay(FRAMES["258"], 2))
+        result = trade.ManualTwoCityBusinessSelectBuyGoodsAction().run(self.ctx, replay(first or FRAMES["258"], 2))
         self.records = [c.kwargs["data"] for c in self.log.call_args_list
                         if c.kwargs.get("event") == "manual_two_city_buy_good_click"]
         return result
+
+    def return_leg(self, tail):
+        selected = {"象拔蚌": 54, "陨铁矿": 101, "索具": 76, "玄武岩": 126}
+        lots = {**selected, "扇贝": 161, "水泥": 176}
+        self.leg.update(goods=list(lots), goods_detail=[dict(name=k, num=v) for k, v in lots.items()])
+        self.state.update(
+            selected_buy_goods=list(selected), selected_buy_goods_actual_load=selected,
+            buy_selection_last_cargo_load={"used": 366, "capacity": 1096},
+            buy_selection_market_stock=dict(lots=lots, initial_used=9, capacity=1096,
+                                            expected_load=694, restock=0, unseen_goods=[]),
+        )
+        sequence = [RETURN[str(i)] for i in range(435, 439)]
+        return self.play(sequence + tail, first=RETURN["434"], loads=(366, 527, 703))
+
+    def test_pc_return_waits_for_sixth_read_and_uses_each_new_title(self):
+        self.assertTrue(self.return_leg([RETURN["439"], RETURN["440"], RETURN["after"], RETURN["after"]]))
+        self.assertEqual([c.args[1] for c in self.tap.call_args_list], [(812, 178), (813, 296)])
+        self.assertEqual([(r["good"], r["reco_id"], r["before_used"], r["after_used"]) for r in self.records],
+                         [("扇贝", 906, 366, 527), ("水泥", 908, 527, 703)])
+        self.assertEqual(self.read.call_count, 8)
+
+    def test_pc_return_stop_before_shelf_settles(self):
+        self.assertFalse(self.return_leg(["stop"]))
+        self.assertEqual(self.read.call_count, 5)
+        self.assert_stopped()
+        self.assertNotIn("扇贝", self.state["selected_buy_goods_actual_load"])
+
+    def test_late_stable_frame_cannot_bypass_four_second_deadline(self):
+        with patch.object(trade, "time") as clock:
+            clock.monotonic.side_effect = [0, .2, .5, .8, 1.1, 1.4, 4.0]
+            self.assertFalse(self.return_leg([RETURN["439"], RETURN["440"]]))
+        self.assertEqual(self.read.call_count, 6)
+        self.assert_stopped()
 
     def test_pc_cement_uses_final_frame_and_receipt(self):
         self.assertTrue(self.play(["259", "260", "261"]))
@@ -116,7 +156,7 @@ class MovingShelfTest(unittest.TestCase):
 
     def test_moving_until_budget_exhausted(self):
         self.assertFalse(self.play(["259", "260"] * 4))
-        self.assertLessEqual(self.read.call_count, 5)
+        self.assertEqual(self.read.call_count, 8)
         self.assert_stopped()
 
     def test_missing_screen(self):

@@ -17207,7 +17207,9 @@ def _manual_two_city_settled_buy_row(
 ) -> tuple[Any, dict[str, Any]]:
     """Resolve a scrolled title before the only tap. Keep the native OCR frame for independent audit."""
     deadline = time.monotonic() + 4.0
-    for attempt in range(1, 5):
+    # Fast captures can consume four reads while the list is still decelerating.
+    # Allow up to eight observations within the same deadline, without retrying a tap.
+    for attempt in range(1, 9):
         _manual_two_city_require_input(context)
         node = f"ManualTwoCityBusinessSelectBuyGoodsPageStable{page_index:03d}_{attempt:03d}"
         detail = _manual_two_city_ocr_detail(context, node, r".+", roi=PRODUCT_SCAN_LIST_ROI)
