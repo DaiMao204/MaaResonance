@@ -1,10 +1,19 @@
 """Replay redacted trade_checkout_amounts fields with synthetic faults and no live inputs."""
+import json
+import re
 import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.test_trade_checkout_amounts import SAMPLES, detail, params, trade
+from tests.test_trade_runtime_fix import ROOT
+
+
+PIPELINE = json.loads((ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json").read_text("utf8"))
+PREFIX = "ManualTwoCityBusiness"
+# PC sell rejection. Same text on buys and conflicting observations below are simulated.
+REJECTION = dict(text="交易所行情已经发生变动，请重新交易", box=[434, 346, 408, 27], score=.999449)
 
 
 BUY, SALE = SAMPLES["adb_buy"], SAMPLES["pc_sell"]
@@ -76,6 +85,85 @@ class TradeCheckoutGuardTest(unittest.TestCase):
             self.ctx, params(side=self.state["trade_phase"], retry=retry),
         )
 
+    def notice(self, *rows, popup=False):
+        name = PREFIX + self.state["trade_phase"].title() + ("ConfirmPopup" if popup else "MarketChangeNotice")
+        node = PIPELINE[name]
+        action = node["action"]["param"]
+        self.assertEqual(action["custom_action"], "manual_two_city_business_stage")
+        argv = params(**action["custom_action_param"])
+        argv.reco_detail = detail(list(rows))
+        return trade.ManualTwoCityBusinessStageAction().run(self.ctx, argv)
+
+    def test_unknown_payment_confirm_never_dispatches_or_recovers(self):
+        for side, cart in (("sell", SALE), ("buy", BUY)):
+            node = PIPELINE[PREFIX + side.title() + "ConfirmPopup"]
+            self.assertEqual(node["on_error"], "RunManualTwoCityBusinessDone")
+            self.assertEqual(node["next"], "RunManualTwoCityBusinessDone")
+            for body in ("", "是否消耗桦石消除疲劳", "退出后议价幅度将重置", "网络不佳", "确认买入 999999"):
+                self.prepare(side, [cart])
+                self.assertTrue(self.submit())
+                order = self.state["trade_preview"]
+                self.assertFalse(self.notice(dict(REJECTION, text=body), CONFIRM, popup=True))
+                self.assertIs(order, self.state["trade_preview"])
+                self.assertTrue(self.state["transaction_verification_required"])
+                self.assertEqual(self.state["terminal_status"], trade.MANUAL_TWO_CITY_TERMINAL_FAILED)
+                self.assertEqual(self.tap.call_count, 1)
+        for name in ("TapBuyButton", "InitialTransferTapBuyButton", "WaitSellReportAfterConfirm"):
+            candidates = PIPELINE[PREFIX + name]["next"]
+            self.assertTrue(candidates[0].endswith("ReportReady"))
+            self.assertTrue(candidates[-1].endswith("ConfirmPopup"))
+
+    def test_only_complete_central_rejection_of_the_dispatched_order_allows_retry(self):
+        for side, cart in (("sell", SALE), ("buy", BUY)):
+            options = PIPELINE[PREFIX + side.title() + "MarketChangeNotice"]["recognition"]["param"]
+            for title in ("市场价格变化趋势", "请重新交易", "行情发生变动", REJECTION["text"] + "记录"):
+                self.assertFalse(any(re.search(pattern, title) for pattern in options["expected"]))
+            for rows in ([dict(REJECTION, score=.5)], [dict(REJECTION, box=[1, 10, 420, 26])],
+                         [dict(REJECTION, text="价格变化")], [REJECTION, CONFIRM], [], [REJECTION, dict(REJECTION, box=[400, 370, 410, 28])]):
+                self.prepare(side, [cart])
+                self.assertTrue(self.submit())
+                self.assertFalse(self.notice(*rows))
+                self.assertFalse(self.submit(retry=True))
+                self.assertEqual(self.tap.call_count, 1)
+            for changes in ({"side": "sell" if side == "buy" else "buy"}, {"retried": True}, {"dispatched": False}):
+                self.prepare(side, [cart])
+                self.assertTrue(self.submit())
+                self.state["trade_preview"].update(changes)
+                self.assertFalse(self.notice(REJECTION))
+                self.assertEqual(self.tap.call_count, 1)
+
+    def test_no_replay_on_missing_baseline_unverified_notice_or_stale_quote(self):
+        for auto in (True, False):
+            for case in ("missing", "no_notice", "timeout", "incomplete", "expired", "unchanged"):
+                with self.subTest(auto=auto, case=case):
+                    self.prepare("buy", [BUY, changed(BUY, "75812", "82500") if case == "timeout" else BUY], auto=auto)
+                    self.quote.side_effect = None
+                    if case == "missing":
+                        self.state["buy_page_wallet"] = None
+                    self.assertTrue(self.submit())
+                    old = self.state["trade_preview"]
+                    if case == "timeout":
+                        self.quote.side_effect = TimeoutError("offline")
+                    if case == "incomplete":
+                        self.quote.return_value = self.quote.return_value[0], []
+                    if case == "expired":
+                        self.quote.return_value[0]["refresh_time"] = 1
+                    if case != "no_notice":
+                        self.assertEqual(self.notice(REJECTION), case != "missing")
+                    self.assertEqual(self.submit(retry=True), case == "unchanged")
+                    if case == "unchanged":
+                        self.assertFalse(self.submit(retry=True))
+                        self.assertEqual(self.tap.call_count, 2)
+                    else:
+                        self.assertIs(self.state["trade_preview"], old)
+                        self.tap.assert_called_once_with(1075, 647)
+        self.prepare("sell", [SALE, full(SALE), CLEARED, full(SALE), SALE])
+        self.assertTrue(self.submit())
+        self.state["trade_preview"]["wallet_before"] = None
+        self.assertFalse(self.notice(REJECTION))
+        self.assertFalse(self.submit(retry=True))
+        self.tap.assert_called_once_with(*SELL_TARGET)
+
     def test_stop_during_last_read_prevents_submit_and_does_not_record_dispatch(self):
         for side, rows, stop in (("buy", BUY, "CheckoutBuy"), ("sell", SALE, "CheckoutSell"),
                                  ("buy", SAMPLES["pc_buy"], "CheckoutTotalRow")):
@@ -133,6 +221,7 @@ class TradeCheckoutGuardTest(unittest.TestCase):
             with self.subTest(wallet=wallet):
                 self.prepare("buy", [BUY, BUY])
                 self.assertTrue(self.submit())
+                self.assertTrue(self.notice(REJECTION))
                 original = self.state["trade_preview"]
                 with patch.object(trade, "_manual_two_city_read_sell_wallet", return_value=wallet):
                     self.assertEqual(self.submit(retry=True), wallet == 1200000)
@@ -146,6 +235,7 @@ class TradeCheckoutGuardTest(unittest.TestCase):
         for frame in (full(SALE, BUY_CITY), full(SALE) + [CONFIRM], full(SALE) + [CANCEL]):
             self.prepare("sell", [SALE, frame, CLEARED, SALE])
             self.assertTrue(self.submit())
+            self.assertTrue(self.notice(REJECTION))
             self.assertFalse(self.submit(retry=True))
             self.tap.assert_called_once_with(*SELL_TARGET)
 
@@ -179,10 +269,12 @@ class TradeCheckoutGuardTest(unittest.TestCase):
                     self.tap.assert_not_called()
             self.prepare("buy", [BUY, lost], auto=auto)
             self.assertTrue(self.submit())
+            self.assertTrue(self.notice(REJECTION))
             self.assertFalse(self.submit(retry=True))
             self.tap.assert_called_once_with(1075, 647)
             self.prepare("buy", [BUY, changed(BUY, "75812", "75422")], auto=auto)
             self.assertTrue(self.submit())
+            self.assertTrue(self.notice(REJECTION))
             self.assertTrue(self.submit(retry=True))
             self.assertEqual(self.state["trade_preview"]["total"], 75422)
             self.assertEqual(self.tap.call_count, 2)

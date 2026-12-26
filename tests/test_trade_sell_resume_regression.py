@@ -22,6 +22,7 @@ def _load_trade_actions(state: dict) -> dict:
         "_manual_two_city_active_leg",
         "_manual_two_city_legs",
         "_manual_two_city_detect_current_city",
+        "_manual_two_city_exchange_city",
         "_manual_two_city_trade_amount",
         "_manual_two_city_sell_wallet",
         "_manual_two_city_set_active_leg_by_city",

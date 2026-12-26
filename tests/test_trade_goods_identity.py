@@ -341,7 +341,9 @@ class TradeGoodsIdentityTest(unittest.TestCase):
                 self.assertIn("售罄", self.state["terminal_reason"])
             self.state.clear()
             self.state["current_city"] = CITY
-            self.entry.side_effect = [(True, entries(p["rows"]), []) for p in pages]
+            # The historical crops have no header. Supply its full-frame position separately.
+            header = ["预计买入", [878, 91, 87, 24], .99]
+            self.entry.side_effect = [(True, entries([header] + p["rows"]), ["预计买入"]) for p in pages]
             self.assertEqual(trade._manual_two_city_check_stock_before_cleanup(None, self.state, CITY), not depleted)
             if depleted:
                 self.assertIn("售罄", self.state["terminal_reason"])

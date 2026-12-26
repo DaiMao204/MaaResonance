@@ -1,6 +1,7 @@
 """Custom MaaFramework action for AutoShop (自动商店周期采购)."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import datetime
 from typing import Any, Callable
 
@@ -19,6 +20,7 @@ from agent.utils.mall_nav import (
     read_drawer_uid,
     select_mall_tab,
 )
+from maa_resonance.logic.task_log import mask_uid
 from maa_resonance.logic.auto_shop import (
     SHOP_QUANTITY_GRAY_ROI,
     SHOP_QUANTITY_PROBE_ROI,
@@ -26,6 +28,9 @@ from maa_resonance.logic.auto_shop import (
     SHOP_SHORT_QUANTITY_ROI,
     SHOP_WIDE_QUANTITY_ROI,
     DEFAULT_AUTO_SHOP_STATE_PATH,
+    AutoShopBusy,
+    AutoShopStateError,
+    auto_shop_account_lock,
     DEFAULT_CHAMBER_ITEMS,
     DEFAULT_CHAMBER_RESERVE,
     DEFAULT_FUMING_ITEMS,
@@ -1431,6 +1436,22 @@ class AutoShopRunAction(CustomAction):
     def _run_from_lobby(
         self, context: Context, argv: CustomAction.RunArg, submitted_orders: list[str]
     ) -> CustomAction.RunResult:
+        try:
+            # A network restart reopens the drawer. Release the old identity
+            # first, and never replay an order from the interrupted attempt.
+            with ExitStack() as session:
+                return self._run_shops(context, argv, submitted_orders, session)
+        except AutoShopBusy as exc:
+            print(f"[AutoShop] {exc}。", flush=True)
+        except AutoShopStateError as exc:
+            print(f"[AutoShop] {exc}，停止采购。", flush=True)
+            if submitted_orders:
+                request_task_stop(context)
+        return CustomAction.RunResult(success=False)
+
+    def _run_shops(
+        self, context: Context, argv: CustomAction.RunArg, submitted_orders: list[str], session: ExitStack,
+    ) -> CustomAction.RunResult:
         if submitted_orders:
             print(f"[AutoShop] 网络重启前已提交购买（最后一笔：{submitted_orders[-1]}），已停止，请核对交易记录。", flush=True)
             request_task_stop(context)
@@ -1520,6 +1541,9 @@ class AutoShopRunAction(CustomAction):
             print("[AutoShop] 无法核实当前账号 UID，停止采购。", flush=True)
             return_to_lobby(context, f"{prefix}UidAbort")
             return CustomAction.RunResult(success=False)
+        session.enter_context(auto_shop_account_lock(DEFAULT_AUTO_SHOP_STATE_PATH, uid))
+        if is_stopping(context):
+            return CustomAction.RunResult(success=False)
         now = datetime.now()
         state = load_auto_shop_state(DEFAULT_AUTO_SHOP_STATE_PATH)
 
@@ -1568,7 +1592,7 @@ class AutoShopRunAction(CustomAction):
             ("商会里程兑换", chamber_enabled, run_chamber, chamber_reason),
         ):
             if enabled_flag and not due_flag:
-                print(f"[AutoShop] UID={uid} {label}未到下次运行时间（{reason}），跳过。", flush=True)
+                print(f"[AutoShop] UID={mask_uid(uid)} {label}未到下次运行时间（{reason}），跳过。", flush=True)
 
         if not (run_hq or run_fuming or run_chamber):
             closed = tap_point(context, f"{prefix}CloseDrawer", DRAWER_CLOSE_POINT)
@@ -1637,7 +1661,7 @@ class AutoShopRunAction(CustomAction):
                 )
                 state_dirty = True
                 print(
-                    f"[AutoShop] UID={uid} 黑月总部商店完成（{summary}），下次运行: {format_timestamp(next_dt)}",
+                    f"[AutoShop] UID={mask_uid(uid)} 黑月总部商店完成（{summary}），下次运行: {format_timestamp(next_dt)}",
                     flush=True,
                 )
 
@@ -1666,7 +1690,7 @@ class AutoShopRunAction(CustomAction):
                 )
                 state_dirty = True
                 print(
-                    f"[AutoShop] UID={uid} 赴命商店完成（{summary}），下次运行: {format_timestamp(next_dt)}",
+                    f"[AutoShop] UID={mask_uid(uid)} 赴命商店完成（{summary}），下次运行: {format_timestamp(next_dt)}",
                     flush=True,
                 )
 
@@ -1697,7 +1721,7 @@ class AutoShopRunAction(CustomAction):
                 )
                 state_dirty = True
                 print(
-                    f"[AutoShop] UID={uid} 商会里程兑换完成（{summary}），下次运行: {format_timestamp(next_dt)}",
+                    f"[AutoShop] UID={mask_uid(uid)} 商会里程兑换完成（{summary}），下次运行: {format_timestamp(next_dt)}",
                     flush=True,
                 )
 

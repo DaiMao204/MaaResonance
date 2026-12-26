@@ -5,12 +5,15 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import hashlib
 import json
-from pathlib import Path
 import re
 from typing import Any
 
 import numpy as np
 
+from maa_resonance.logic.auto_shop_store import (
+    DEFAULT_AUTO_SHOP_STATE_PATH, AutoShopBusy, AutoShopStateError,
+    auto_shop_account_lock, load_auto_shop_state, save_auto_shop_state,
+)
 from maa_resonance.logic.consumption_ocr import entry_score, trusted_entry
 from maa_resonance.logic.numeric_ocr import normalize_ratio, parse_compact_amount, parse_fraction, read_fraction
 
@@ -29,7 +32,6 @@ DEFAULT_FUMING_PURPLE_RESERVE: int = 2000
 DEFAULT_CHAMBER_ITEMS: str = "进货采买书:周, 进货采买书:月"
 DEFAULT_CHAMBER_RESERVE: int = 1000
 
-DEFAULT_AUTO_SHOP_STATE_PATH: Path = Path("config") / "auto_shop_state.json"
 
 # ---------------------------------------------------------------------------
 # 1280x720 ROIs and fallback tap/swipe coordinates (verified on MuMu)
@@ -1830,23 +1832,3 @@ def update_shop_schedule_state(
         "next_run_at": format_timestamp(next_run),
         "summary": str(summary),
     })
-
-
-def load_auto_shop_state(path: Path = DEFAULT_AUTO_SHOP_STATE_PATH) -> dict[str, Any]:
-    """Load persisted AutoShop schedule state, returning empty structure if absent/corrupt."""
-    try:
-        if path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("accounts"), dict):
-                return data
-    except Exception:
-        pass
-    return {"version": 1, "accounts": {}}
-
-
-def save_auto_shop_state(path: Path, state: dict[str, Any]) -> None:
-    """Persist AutoShop schedule state safely to UTF-8 JSON."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".tmp")
-    tmp_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp_path.replace(path)

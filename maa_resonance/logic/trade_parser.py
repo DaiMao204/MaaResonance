@@ -10,6 +10,64 @@ from .numeric_ocr import (
 )
 
 
+def haggle_percent(texts: list[str]) -> float | None:
+    values = set()
+    for text in texts:
+        raw = normalize_number(text)
+        value = parse_percentage(raw[1:] if raw.startswith(("+", "-")) else raw)
+        if value is None:
+            if re.search(r"[%％\d]", str(text or "")):
+                return None
+            continue
+        values.add(round(value * 100, 2))
+    return unique_value(values)
+
+
+_HAGGLE_ROW = re.compile(r"(?:砍价|抬价|议价)幅度[:：]?(\d{1,3}(?:\.\d+)?[%％])")
+
+
+def labelled_haggle_percent(
+    entries: list[dict[str, Any]], texts: list[str], row: list[dict[str, Any]],
+) -> float | None:
+    """Cross-check two overlapping crops of one frame. Never infer a missing decimal or %."""
+    numeric = [t for t in texts if re.search(r"[%％\d]", t)]
+    row = sorted(row, key=lambda e: e["center_x"])
+    if len(numeric) < 2:
+        # Some PC frames clip the percent sign into a digit.
+        if any(not trusted_entry(e, min_score=.7) for e in row):
+            return None
+        match = _HAGGLE_ROW.fullmatch("".join(clean_text(e["text"]) for e in row))
+        if not match or (numeric and not re.fullmatch(re.escape(match[1][:-1]) + r"\d?", clean_text(numeric[0]))):
+            return None
+        return haggle_percent([match[1]])
+
+    if len(entries) != 2 or len(texts) != 2 or not row:
+        return None
+    left, right = sorted(entries, key=lambda e: e["center_x"])
+    label = row[-1]
+    if any(e.get("score") is None or not trusted_entry(e, min_score=.9) for e in (left, right, label)):
+        return None
+    # In PC issue #26 the arrow left of the label produces weak "A" boxes.
+    # No numbers, labels or characters inside the value may be ignored.
+    if any(e["text"] != "A" or e.get("score") is None or e["score"] >= .7
+           or e["x"] + e["w"] > label["x"] for e in row[:-1]):
+        return None
+    whole, fraction = (normalize_number(e["text"]) for e in (left, right))
+    if not re.fullmatch(r"[0-9]{1,2}", whole) or not re.fullmatch(r"\.[0-9]{1,2}%", fraction):
+        return None
+    match = _HAGGLE_ROW.fullmatch(clean_text(label["text"]))
+    if not match or normalize_number(match[1]) != whole + fraction:
+        return None
+    gap = right["x"] - left["x"] - left["w"]
+    if not (-left["w"] / 2 <= gap <= min(left["h"], right["h"])
+            and abs(left["center_y"] - right["center_y"]) <= min(left["h"], right["h"]) / 2):
+        return None
+    if any(not (label["x"] <= e["center_x"] <= label["x"] + label["w"]
+                and label["y"] <= e["center_y"] <= label["y"] + label["h"]) for e in (left, right)):
+        return None
+    return haggle_percent([match[1]])
+
+
 PRODUCT_LOCKED_TEXTS = (
     "需要解锁",
     "未解锁",

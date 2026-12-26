@@ -19,6 +19,7 @@ class AutoTradeOptionsTest(unittest.TestCase):
         priority_node = "AutoTwoCityBusinessSetPriorityCities"
         exclude_node = "AutoTwoCityBusinessSetExcludeCities"
         planner_node = "AutoTwoCityBusinessSetPlannerParams"
+        transfer_node = "ManualTwoCityBusinessSetBuyOnTransfer"
         wulinyuan_node = "ManualTwoCityBusinessSetWulinyuanEnabled"
         excluded = ["7号自由港", "修格里城"]
         for enabled, books, preference in ((False, 0, "total"), (True, 2, "jiaozi")):
@@ -38,6 +39,7 @@ class AutoTradeOptionsTest(unittest.TestCase):
                 self.assertEqual(book_option["inputs"][0]["pipeline_type"], "int")
                 raw = json.dumps(book_option["pipeline_override"]).replace('"{max_restock}"', str(books))
                 self.assertTrue(resource.override_pipeline(json.loads(raw)))
+                select("ManualTwoCityBuyOnTransfer", "Yes" if enabled else "No")
                 select("ManualTwoCityWulinyuanEnabled", "Yes" if enabled else "No")
                 select("AutoTwoCityWulinyuanPriority", preference)
 
@@ -49,12 +51,16 @@ class AutoTradeOptionsTest(unittest.TestCase):
                     patch.object(trade, "_append_user_log"),
                     patch.object(trade, "_json_payload"),
                 ):
-                    for node in (priority_node, exclude_node, planner_node, wulinyuan_node):
+                    for node in (priority_node, exclude_node, planner_node, transfer_node, wulinyuan_node):
                         params = resource.get_node_data(node)["action"]["param"]["custom_action_param"]
                         argv = SimpleNamespace(node_name=node, custom_action_param=json.dumps(params))
                         self.assertTrue(trade.ManualTwoCityBusinessConfigAction().run(resource, argv))
                     self.assertTrue(trade.AutoTwoCityBusinessCalculateAction().run(resource, SimpleNamespace()))
                     planner.assert_called_once()
+                    self.assertIs(state["buy_on_transfer"], enabled)
+                    self.assertIs(trade._manual_two_city_transfer_purchase_allowed(state, "汇流塔"), enabled)
+                    for city in excluded:
+                        self.assertFalse(trade._manual_two_city_transfer_purchase_allowed(state, city))
                     actual = planner.call_args.kwargs
                     expected = {
                         "priority_cities": ["贡露城", "黑月游乐城"],

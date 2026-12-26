@@ -93,6 +93,7 @@
                 "ManualTwoCityTargetCity",
                 "ManualTwoCityTargetParams",
                 "ManualTwoCityUseHaggleBook",
+                "ManualTwoCityBuyOnTransfer",
                 "ManualTwoCityWulinyuanEnabled",
                 "ManualTwoCityRunMode",
                 "ManualTwoCityAccountProfileReadMode",
@@ -648,6 +649,34 @@
                     }
                 }
             }
+        },
+        "ManualTwoCityBuyOnTransfer": {
+            "type": "switch",
+            "label": "异地开局采购",
+            "description": "默认关闭。开启后，从两座路线城市以外起跑时，会在当地全选商品并花费铁盟币，再前往路线端点。中转采购不逐项核算收益，排除城市始终不采购。",
+            "default_case": "No",
+            "cases": [
+                {
+                    "name": "No",
+                    "pipeline_override": {
+                        "ManualTwoCityBusinessSetBuyOnTransfer": {
+                            "custom_action_param": {
+                                "buy_on_transfer": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "Yes",
+                    "pipeline_override": {
+                        "ManualTwoCityBusinessSetBuyOnTransfer": {
+                            "custom_action_param": {
+                                "buy_on_transfer": true
+                            }
+                        }
+                    }
+                }
+            ]
         },
         "ManualTwoCityUseHaggleBook": {
             "type": "switch",
