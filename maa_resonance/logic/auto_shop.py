@@ -568,6 +568,62 @@ def parse_exchange_limit_badge(text: Any) -> tuple[str, int] | None:
     return "account", rem
 
 
+def _hq_currency_patch_candidates(
+    price_box: tuple[int, int, int, int] | None,
+    unit_cost: int | None,
+    col_idx: int,
+    name_cy: int,
+) -> list[tuple[int, int, int, int]]:
+    """Return candidate icon patches for an HQ price box.
+
+    When OCR merges the currency icon and short digits into one wide box
+    (e.g. ``'圓20'`` or ``'20'`` with ``pw=55..61``), ``px`` marks the icon's
+    left edge rather than the digits' left edge. Derive an icon-centered patch
+    anchored from the right edge of the digits alongside the standard patch.
+    """
+    if price_box is None:
+        base_x = 875 if col_idx == 0 else 1205
+        return [(base_x - 32, name_cy + 14, base_x + 22, name_cy + 52)]
+
+    px, py, pw, ph = price_box
+    primary = (px - 32, py - 4, px + 22, py + max(24, ph + 8))
+    if unit_cost is not None:
+        est_digits_w = max(14, len(str(max(0, int(unit_cost)))) * 11)
+        if pw >= est_digits_w + 20:
+            est_num_left = px + pw - est_digits_w
+            cy = py + ph // 2
+            merged = (
+                max(px - 4, est_num_left - 34),
+                cy - 15,
+                min(px + pw, est_num_left + 4),
+                cy + 15,
+            )
+            return [merged, primary]
+    return [primary]
+
+
+def _classify_hq_card_currency(
+    bgr_image: Any,
+    patch_candidates: list[tuple[int, int, int, int]],
+    *,
+    sold_out: bool,
+) -> str:
+    if not isinstance(bgr_image, np.ndarray):
+        return "huashi_or_unknown"
+    found: list[str] = []
+    for bounds in patch_candidates:
+        cur = classify_hq_currency_patch(bgr_image, *bounds, dimmed=False)
+        if sold_out and cur == "huashi_or_unknown":
+            cur = classify_hq_currency_patch(bgr_image, *bounds, dimmed=True)
+        if cur != "huashi_or_unknown":
+            found.append(cur)
+    if not found:
+        return "huashi_or_unknown"
+    if len(set(found)) > 1:
+        return "huashi_or_unknown"
+    return found[0]
+
+
 def classify_hq_currency_patch(
     bgr_image: Any,
     x1: int,
@@ -753,19 +809,8 @@ def parse_hq_shop_cards(
             if remaining is not None and remaining <= 0:
                 sold_out = True
 
-            if price_box is not None:
-                px, py, _pw, ph = price_box
-                patch_bounds = (px - 32, py - 4, px + 22, py + max(24, ph + 8))
-            else:
-                # Fallback price icon zone when OCR misses single-digit price (e.g. '2' or '4').
-                base_x = 875 if col_idx == 0 else 1205
-                patch_bounds = (base_x - 32, name_cy + 14, base_x + 22, name_cy + 52)
-
-            currency = "huashi_or_unknown"
-            if isinstance(bgr_image, np.ndarray):
-                currency = classify_hq_currency_patch(bgr_image, *patch_bounds, dimmed=False)
-                if sold_out and currency == "huashi_or_unknown":
-                    currency = classify_hq_currency_patch(bgr_image, *patch_bounds, dimmed=True)
+            patch_candidates = _hq_currency_patch_candidates(price_box, unit_cost, col_idx, name_cy)
+            currency = _classify_hq_card_currency(bgr_image, patch_candidates, sold_out=sold_out)
             if sold_out and currency == "huashi_or_unknown" and unit_cost is not None and unit_cost >= 1000:
                 currency = "gold"
 
