@@ -1,6 +1,7 @@
 """Replay the delayed lobby and terminal frames seen on PC and MuMu."""
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -121,3 +122,23 @@ class SecurityAgencyEntryTest(unittest.TestCase):
         self.assertEqual(PIPE["SecurityAgencyRemoteTabs"]["roi"], list(agency.SECURITY_REMOTE_MARKER_ROI))
         self.assertEqual(PIPE["SecurityAgencyRemoteReward"]["roi"], list(agency.SECURITY_REMOTE_REWARD_ROI))
         self.assertEqual(PIPE["SecurityAgencyLocalTitle"]["roi"], list(agency.SECURITY_TITLE_ROI))
+
+    def test_lobby_terminal_entry_excludes_quest_tracker_text(self):
+        node = PIPE["SecurityAgencyLobbyClickTerminal"]
+        rx, ry, rw, rh = node["roi"]
+        patterns = [re.compile(p) for p in node["expected"]]
+
+        def inside_roi(box):
+            x, y, w, h = box
+            return x >= rx and y >= ry and (x + w) <= (rx + rw) and (y + h) <= (ry + rh)
+
+        # Real 2026-12-23 PC log: quest tracker line at [1045, 280, 104, 13] sat above the button.
+        self.assertFalse(inside_roi([1045, 280, 104, 13]))
+        for label in ("前往作战终端", "点击前往作战终端", "任务：前往作战终端"):
+            self.assertFalse(any(p.search(label) for p in patterns), label)
+
+        # Real button boxes from 2026-12-23 PC log, plus shifted position without a city visit button.
+        for box in ([1149, 394, 86, 27], [1150, 418, 71, 17], [1149, 340, 86, 27]):
+            self.assertTrue(inside_roi(box), box)
+        for label in ("作战终端", " 作战终端 ", "C.R.B.S.E", "CRBSE"):
+            self.assertTrue(any(p.search(label) for p in patterns), label)
