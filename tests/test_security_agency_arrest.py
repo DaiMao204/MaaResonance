@@ -173,3 +173,69 @@ class ArrestActionTests(unittest.TestCase):
         self.assertEqual(data[stop]["custom_action"], "combat_task_failed")
         self.assertFalse(data[stop].get("on_error"))
         self.assertFalse(data["SecurityAgencySettleArrest"].get("on_error"))
+
+    def test_max_panel_tolerates_single_char_warrant_typo_and_reads_local_amount_roi(self):
+        # Real 2026-12-25 PC Win32 log:
+        # 1) MaxPanel0 had valid split '4' + '/4' and '158', but OCR read '逮捕令' as '速捕令'.
+        before = [
+            row("最少", 365, 366, 42, 24, score=.9999),
+            row("1/4", 621, 355, 39, 18, score=.9952),
+            row("158", 666, 295, 31, 16, score=.9994),
+            row("最多", 871, 366, 42, 24, score=.9999),
+            row("每消耗1张逮捕令将有概率捕捉1名囚犯", 515, 447, 284, 17, score=.9684),
+        ]
+        max_typo_frame = [
+            row("最少", 365, 366, 42, 24, score=.9999),
+            row("4", 621, 358, 16, 12, score=.9966),
+            row("/4", 636, 356, 26, 16, score=.9611),
+            row("158", 667, 295, 30, 16, score=.9993),
+            row("最多", 872, 367, 41, 23, score=.9998),
+            row("每消耗1张速捕令将有概率捕捉1名囚犯", 513, 443, 286, 19, score=.9723),
+        ]
+        ok, taps, _ = run_frames([before, max_typo_frame, VICTORY], "auto_max")
+        self.assertTrue(ok)
+        self.assertEqual([name for name, _ in taps], ["TapArrest", "MaxWarrant", "Confirm"])
+
+        # Counter-example: unrelated description missing '捕捉'/'囚犯' must stay rejected.
+        unrelated_frame = [
+            row("最少", 365, 366, 42, 24, score=.9999),
+            row("4/4", 621, 355, 39, 18, score=.9952),
+            row("158", 667, 295, 30, 16, score=.9993),
+            row("最多", 872, 367, 41, 23, score=.9998),
+            row("每消耗1张速捕令兑换道具", 513, 443, 286, 19, score=.9723),
+        ]
+        ok, taps, _ = run_frames([before] + [unrelated_frame] * 8, "auto_max")
+        self.assertFalse(ok)
+        self.assertEqual([name for name, _ in taps], ["TapArrest", "MaxWarrant"])
+
+        # 2) MaxPanel1..7 had degraded wide-crop numerator ('1' score=0.3896),
+        #    while same-frame local SECURITY_ARREST_AMOUNT_ROI cleanly reads '4/4'.
+        weak_wide_panel = [
+            row("最少", 365, 366, 42, 24, score=.9999),
+            row("1", 622, 360, 10, 8, score=.3896),
+            row("/4", 638, 356, 23, 15, score=.9336),
+            row("158", 667, 295, 30, 16, score=.9993),
+            row("最多", 871, 366, 42, 24, score=.9998),
+            row("每消耗1张逮捕令将有概率捕捉1名囚犯", 515, 447, 284, 17, score=.9946),
+        ]
+        recovered_frame = {
+            agency.SECURITY_ARREST_PANEL_ROI: weak_wide_panel,
+            agency.SECURITY_ARREST_AMOUNT_ROI: [row("4/4", 621, 355, 39, 18, score=.995)],
+        }
+        ok, taps, _ = run_frames([before, recovered_frame, VICTORY], "auto_max")
+        self.assertTrue(ok)
+        self.assertEqual([name for name, _ in taps], ["TapArrest", "MaxWarrant", "Confirm"])
+
+        # Counter-example: if local amount ROI still reads wrong count or weak score, never confirm.
+        for bad_local in (
+            [row("1/4", 621, 355, 39, 18, score=.995)],
+            [row("4", 622, 360, 10, 8, score=.40), row("/4", 638, 356, 23, 15, score=.93)],
+            [],
+        ):
+            bad_frame = {
+                agency.SECURITY_ARREST_PANEL_ROI: weak_wide_panel,
+                agency.SECURITY_ARREST_AMOUNT_ROI: bad_local,
+            }
+            ok, taps, _ = run_frames([before] + [bad_frame] * 8, "auto_max")
+            self.assertFalse(ok)
+            self.assertEqual([name for name, _ in taps], ["TapArrest", "MaxWarrant"])

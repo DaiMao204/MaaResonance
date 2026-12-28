@@ -381,6 +381,7 @@ SECURITY_SETTLE_VICTORY_ROI: tuple[int, int, int, int] = (40, 400, 360, 120)
 SECURITY_SETTLE_NEXT_ROI: tuple[int, int, int, int] = (1040, 500, 240, 220)
 SECURITY_ARREST_MODAL_TEXT_ROI: tuple[int, int, int, int] = (420, 420, 460, 55)
 SECURITY_ARREST_MODAL_OWNED_ROI: tuple[int, int, int, int] = (575, 200, 130, 130)
+SECURITY_ARREST_AMOUNT_ROI: tuple[int, int, int, int] = (570, 335, 140, 65)
 SECURITY_ARREST_PANEL_ROI: tuple[int, int, int, int] = (160, 140, 960, 320)
 SECURITY_ARREST_MAX_POINT: tuple[int, int] = (898, 378)
 SECURITY_ARREST_CANCEL_POINT: tuple[int, int] = (320, 535)
@@ -734,7 +735,11 @@ class ArrestPanel:
     capacity_notice: bool = False
 
 
-def parse_arrest_panel(entries: list[dict[str, Any]]) -> ArrestPanel:
+def parse_arrest_panel(
+    entries: list[dict[str, Any]],
+    *,
+    amount_entries: list[dict[str, Any]] | None = None,
+) -> ArrestPanel:
     """Identify the warrant selector and all spending evidence on one frame."""
     def inside(row: dict[str, Any], left: int, top: int, right: int, bottom: int) -> bool:
         x, y, w, h = _entry_box(row) or (0, 0, 0, 0)
@@ -748,7 +753,12 @@ def parse_arrest_panel(entries: list[dict[str, Any]]) -> ArrestPanel:
     description = "".join(t for r, t in labels if inside(r, 420, 420, 880, 475) and trusted(r))
     minimum = any(t == "最少" and inside(r, 340, 335, 428, 410) and trusted(r) for r, t in labels)
     maximum = any(t == "最多" and inside(r, 850, 335, 942, 410) and trusted(r) for r, t in labels)
-    amount = [r for r in rows if inside(r, 570, 335, 710, 400)]
+    amount_source = (
+        [r for r in _sorted_entries(amount_entries) if str(r.get("text") or "").strip()]
+        if amount_entries is not None
+        else rows
+    )
+    amount = [r for r in amount_source if inside(r, 570, 335, 710, 400)]
     quantity = read_fraction(amount, min_score=.85, max_digits=2, allow_split=True).value
     if quantity and not 1 <= quantity[0] <= quantity[1]:
         quantity = None
@@ -756,9 +766,13 @@ def parse_arrest_panel(entries: list[dict[str, Any]]) -> ArrestPanel:
     owned = None
     if len(badge) == 1 and "score" in badge[0] and trusted_entry(badge[0], min_score=.85):
         owned = parse_integer(badge[0]["text"], max_digits=5)
-    identified = "逮捕令" in description and "捕捉" in description and (minimum or maximum)
+    has_warrant_desc = (
+        "逮捕令" in description
+        or ("每消耗" in description and "捕令" in description and "囚犯" in description)
+    )
+    identified = has_warrant_desc and "捕捉" in description and (minimum or maximum)
     # A partial or weak frame may veto a click but cannot authorize spending.
-    visible = any(("逮捕令" in t or "捕捉" in t) and inside(r, 420, 420, 880, 475)
+    visible = any(("逮捕令" in t or "捕捉" in t or ("消耗" in t and "捕令" in t)) and inside(r, 420, 420, 880, 475)
                   or t in ("最少", "最多") and inside(r, 340, 335, 942, 410) for r, t in labels)
     visible = visible or quantity is not None or any(re.search(r"[/／]", str(r["text"])) for r in amount)
     text = "".join(t for r, t in labels if trusted(r))
