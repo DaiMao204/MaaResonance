@@ -108,7 +108,14 @@ def matches_total_coin(
     # A white stroke on/before the coin or outside the amount box could
     # be a sign or a missing leading digit. Check the whole suffix, not a
     # crop derived from the OCR text, so a truncated box cannot hide one.
-    ys, xs = np.nonzero((b > 130) & (g > 130) & (r > 150))
+    white = (b > 130) & (g > 130) & (r > 150)
+    # On scaled frames the bright bevel of a verified coin can also pass
+    # the white threshold. Exclude only gold-tinted pixels on its outer
+    # two pixels. Keep neutral strokes, the centre and both gaps intact.
+    rim = ((r - b >= 45) & (g - b >= 30) & (r - g > 5))[top:bottom, left:right]
+    rim[2:-2, 2:-2] = False
+    white[top:bottom, left:right] &= ~rim
+    ys, xs = np.nonzero(white)
     x, y = amount["x"] - 1135, amount["y"] - origin
     if (not xs.size or not right < x <= xs.min() <= xs.max() < x + amount["w"] <= end
             or not 0 <= y <= ys.min() <= ys.max() < y + amount["h"] <= row.shape[0]):
