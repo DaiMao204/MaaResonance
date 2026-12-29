@@ -38,6 +38,9 @@
 |城市查询|前一站详情晚到，下一帧丢失或标题错位|不写错站，不沿用旧坐标|test_city_panel_identity.py|
 |交易所|座钟名称被拆开，两侧低分，真胡桃木漏读或低分|不能把中间的短名当成商品，载量增加也不能推翻同一行的名称冲突|test_trade_goods_identity.py|
 |初始库存|提示拆框，购物车已有货或相邻行有残字|只拼接同行库存区，取消预选后按新画面判断|test_trade_sold_out_scan.py|
+|选货与付款|载量末位重复，两个识别框重叠，容量与已选数量接近|核对同帧数字像素、独立区域带分隔符的完整读数、原载量和逐项增量。任一冲突不付款|test_trade_checkout_load.py、verify_device_screens.py|
+|交易数字|余额首位低分、金额符号分离、税率与议价幅度相邻|核对完整字段，读数有冲突时不补单。结算数字跳动时只重读当前报告|test_trade_numeric_fields.py、test_trade_checkout_guards.py|
+|用书后中断|重启、换路线、切换账号、并发写入、磁盘写入失败、回执迟到|先保存再提交。已核实用书不重复消耗，未核实的扣书或付款禁止重放。核对本次回执、总价与实装后才清除记录|test_trade_book_restart.py、test_trade_restock_store.py|
 |商店|总价漏首位，调量后仍是旧报价，余额接近保留值|先核对同一商品、数量、币种与总价，冲突未解除时不付款|test_shop_hq_quote.py|
 |入住与海岛|入住前人数未刷新，回执停留。事项一览里已领取与领取文字重叠|同一回执只计一次，未核实的行为不写成成功|test_prison_checkin_receipt.py、test_island_live_regression.py|
 |导航与作战|菜单连续空白，入口移动。战前和战后出现同一张选关页|补点要重新定位，只有本场确认进入战斗并点击结算后才能使用返回页|test_manual_chamber_navigation.py、test_auto_battle_pollution_settlement.py|

@@ -3,11 +3,12 @@ import json
 import re
 import time
 import unittest
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.test_trade_checkout_amounts import SAMPLES, detail, params, trade
-from tests.test_trade_runtime_fix import ROOT
+from tests.test_trade_runtime_fix import ROOT, isolated_book_account
 
 
 PIPELINE = json.loads((ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json").read_text("utf8"))
@@ -164,6 +165,23 @@ class TradeCheckoutGuardTest(unittest.TestCase):
         self.assertFalse(self.submit(retry=True))
         self.tap.assert_called_once_with(*SELL_TARGET)
 
+    def test_verified_rejection_can_reprice_an_order_with_a_restock_once(self):
+        self.prepare("buy", [BUY, BUY], auto=True)
+        leg = self.state["result"]["summary"]["legs"][0]
+        isolated_book_account(self.enterContext(ExitStack()), self.state, leg)
+        journal = trade._manual_two_city_restock_journal(self.state, BUY_CITY)
+        stocked = journal.confirm(journal.reserve(None, 103, 2), 101)
+        self.assertTrue(trade.ManualTwoCityBusinessUseBuyBooksAction().run(self.ctx, None))
+        self.tap.assert_not_called()
+        self.assertTrue(self.submit())
+        self.assertTrue(self.notice(REJECTION))
+        self.assertTrue(self.submit(retry=True))
+        self.assertEqual(self.state["trade_preview"]["restock_id"], stocked["id"])
+        self.assertFalse(self.submit(retry=True))
+        self.assertEqual(self.tap.call_count, 2)
+        with self.assertRaises(trade.RestockError):
+            journal.check()
+
     def test_stop_during_last_read_prevents_submit_and_does_not_record_dispatch(self):
         for side, rows, stop in (("buy", BUY, "CheckoutBuy"), ("sell", SALE, "CheckoutSell"),
                                  ("buy", SAMPLES["pc_buy"], "CheckoutTotalRow")):
@@ -215,6 +233,26 @@ class TradeCheckoutGuardTest(unittest.TestCase):
         self.assertFalse(trade.ManualTwoCityBusinessRecheckBuyAction().run(self.ctx, None))
         self.tap.assert_called_once_with(1075, 647)
         self.assertIs(self.state["trade_preview"], original)
+
+    def test_weak_wallet_prefix_is_not_ignored_on_any_retry_frame(self):
+        for side, frames, action in (
+            ("buy", [BUY, full(BUY, BUY_CITY), full(BUY, BUY_CITY)], trade.ManualTwoCityBusinessRecheckBuyAction),
+            ("sell", [SALE, full(SALE), full(SALE), CLEARED, full(SALE)], trade.ManualTwoCityBusinessRecheckSaleAction),
+        ):
+            for index in range(1, len(frames)):
+                with self.subTest(side=side, index=index):
+                    changed_frames = list(frames)
+                    changed_frames[index] = [*frames[index], dict(text="2", box=[1110, 22, 17, 19], score=.27)]
+                    if side == "sell" and index == 3:
+                        # After a reversible deselection the wallet is observed
+                        # up to three times before abandoning the reselect.
+                        changed_frames[index:] = [changed_frames[index]] * 3
+                    self.prepare(side, changed_frames)
+                    self.assertTrue(self.submit())
+                    original = self.state["trade_preview"]
+                    self.assertFalse(action().run(self.ctx, None))
+                    self.assertIs(self.state["trade_preview"], original)
+                    self.assertEqual(self.tap.call_count, 1 + max(0, index - 2))
 
     def test_market_retry_requires_the_known_balance_even_with_a_fresh_quote(self):
         for wallet in (None, 1124188, 1200000):

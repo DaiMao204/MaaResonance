@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from maa_resonance.logic.numeric_ocr import normalize_number, parse_amount, unique_value
-from maa_resonance.logic.trade_parser import verified_exchange_entries
+from maa_resonance.logic.trade_parser import exchange_tax_rate, trade_amount, verified_exchange_entries
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "agent" / "profile_prestige_action.py"
@@ -73,6 +73,8 @@ def _load_trade_actions(state: dict) -> dict:
         "normalize_number": normalize_number,
         "unique_value": unique_value,
         "verified_exchange_entries": verified_exchange_entries,
+        "trade_amount": trade_amount,
+        "exchange_tax_rate": exchange_tax_rate,
         "_manual_two_city_state": lambda: state,
         "time": time,
         "traceback": traceback,
@@ -85,7 +87,6 @@ def _load_trade_actions(state: dict) -> dict:
         "_verified_city_title": lambda detail: detail,
         "_ocr_entries": lambda argv: [],
         "_ocr_entries_from_detail": lambda *args, **kw: [],
-        "parse_trade_tax_rate": lambda texts: None,
         "clean_text": lambda text: str(text).strip(),
         "normalize_city_name": lambda city: str(city).strip(),
         "load_city_names": lambda: ["岚心城", "海角城"],

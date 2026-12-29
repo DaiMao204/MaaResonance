@@ -2,7 +2,7 @@
 import json
 import time
 import unittest
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -11,7 +11,7 @@ import numpy as np
 from agent.utils import input_guard
 from tests.test_trade_live_checkout import entry, params
 from tests.test_trade_live_followup import box, page
-from tests.test_trade_runtime_fix import ROOT, trade
+from tests.test_trade_runtime_fix import ROOT, isolated_book_account, trade
 
 
 def frame(*entries):
@@ -365,6 +365,7 @@ class CrossDeviceTradeTests(unittest.TestCase):
         from tests.test_trade_book_exhaustion_regression import BookDialog
         ui = BookDialog(2)
         self.leg["restock"] = 1
+        isolated_book_account(self.enterContext(ExitStack()), self.state, self.leg)
         npc = trade._ocr_entries_from_detail(page(*self.npc_buy).reco_detail, verified=True)
 
         def read(ctx, name, expected, **kwargs):

@@ -6,21 +6,64 @@ from typing import Any
 from .profile_parser import clean_text
 from .numeric_glyphs import matches_total_coin
 from .numeric_ocr import (
-    entry_score, normalize_number, parse_amount, parse_fraction, parse_integer, parse_percentage, trusted_entry, unique_value,
+    entry_score, normalize_number, parse_amount, parse_fraction, parse_integer, parse_percentage, read_number,
+    trusted_entry, unique_value,
 )
 
 
+def _rate_field(entries: list[dict[str, Any]], *, haggle: bool) -> float | None:
+    def parse(text: str) -> float | None:
+        text = normalize_number(text)
+        if haggle and text.startswith(("+", "-")):
+            text = text[1:]
+        if not haggle:
+            text = re.sub(r"^税率[:：]?", "", text)
+        return parse_percentage(text)
+
+    numeric = [e for e in entries if re.search(r"[%\d+–—﹣-]", normalize_number(e["text"]))]
+    return read_number(numeric, parse).value
+
+
 def haggle_percent(texts: list[str]) -> float | None:
-    values = set()
-    for text in texts:
-        raw = normalize_number(text)
-        value = parse_percentage(raw[1:] if raw.startswith(("+", "-")) else raw)
-        if value is None:
-            if re.search(r"[%％\d]", str(text or "")):
-                return None
+    rate = _rate_field([{"text": t} for t in texts], haggle=True)
+    return None if rate is None else round(rate * 100, 2)
+
+
+def exchange_tax_rate(entries: list[dict[str, Any]]) -> float | None:
+    """Buy/sell preview tax field. Never borrow the haggle or a product percentage."""
+    return _rate_field([e for e in entries if 1150 <= e["center_x"] < 1265 and 496 <= e["center_y"] < 529],
+                       haggle=False)
+
+
+def trade_amount(entries: list[dict[str, Any]], *, tax_row: bool = False) -> int | None:
+    """Read one wallet, price or settlement field, including any detached sign."""
+    numbers, signs = [], []
+    for entry in entries:
+        text = normalize_number(entry["text"])
+        # Detached rate labels are reconciled against the tax, subtotals
+        # and preview separately. Never apply the tax-label exception to a wallet.
+        if tax_row and re.fullmatch(r"[0-9]税率[)）]?", text):
             continue
-        values.add(round(value * 100, 2))
-    return unique_value(values)
+        if re.fullmatch(r"[(（]?[0-9.]+%(?:税率|砍价|抬价)?[)）]?", text) and (
+            tax_row or re.search(r"税率|砍价|抬价", text)
+        ):
+            continue
+        if re.search(r"\d", text):
+            numbers.append(entry)
+        elif re.search(r"[-+‐‑‒–—﹣]", text):
+            signs.append(entry)
+    # The OCR adapter has already merged exact duplicates of the same
+    # box. Two distinct "123" boxes could be parts of "123123".
+    if len(numbers) != 1:
+        return None
+    value = read_number(numbers, parse_amount).value
+    if not signs or value is None:
+        return value
+    if (len(signs) != 1 or not trusted_entry(signs[0], min_score=.7)
+            or normalize_number(signs[0]["text"]) not in {"-", "–", "—", "﹣"}
+            or any(normalize_number(e["text"]).startswith(("+", "-")) for e in numbers)):
+        return None
+    return -value
 
 
 _HAGGLE_ROW = re.compile(r"(?:砍价|抬价|议价)幅度[:：]?(\d{1,3}(?:\.\d+)?[%％])")
@@ -162,17 +205,19 @@ def checkout_amount(
     if len(numbers) != 1 or len(signs) > 1:
         raise ValueError("交易金额或正负号拆分、缺失或冲突")
     number = numbers[0]
-    if not trusted_entry(number, min_score=.7):
+    reading = read_number(numbers, parse_amount)
+    if reading.status == "weak":
         if not profit and not signs:
             return None, False
         raise ValueError("交易金额识别置信度不足")
-    value = parse_amount(number["text"])
+    value = reading.value
     if value is None or not 1150 <= number["center_x"] < 1265:
         raise ValueError("无法确认完整的交易金额")
     if not signs:
         return value, False
     sign = signs[0]
-    if normalize_number(sign["text"]) not in {"-", "–", "—", "﹣"}:
+    if (normalize_number(sign["text"]) not in {"-", "–", "—", "﹣"}
+            or normalize_number(number["text"]).startswith(("+", "-"))):
         raise ValueError("交易金额正负号不明确")
     if trusted_entry(sign, min_score=.7):
         return -abs(value), False

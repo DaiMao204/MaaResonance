@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import types
 import unittest
 from contextlib import ExitStack
@@ -17,6 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 with offline_agent_import(), patch.object(sys, "path", [str(ROOT / "agent"), *sys.path]):
     import profile_prestige_action as trade
+
+
+def isolated_book_account(stack, state, leg):
+    """Use a verified test identity and a real journal outside the installation."""
+    directory = stack.enter_context(tempfile.TemporaryDirectory())
+    uid = "70001234"
+    stack.enter_context(patch.object(trade, "PROJECT_ROOT", Path(directory)))
+    stack.enter_context(patch.object(trade, "_PROFILE_UID", uid))
+    state.update(current_city=leg["buy_city"], uid=uid, account_identity_confirmed=True, account_identity_uid=uid)
 
 
 class TradeRuntimeFixTest(unittest.TestCase):
@@ -1140,6 +1150,7 @@ class TradeRuntimeFixTest(unittest.TestCase):
         self.assertEqual(texts, ["全部取消", "全部买入"])
 
     def _patch_runtime(self, stack: ExitStack, state: dict, ocr) -> tuple[Mock, list[tuple[int, int]]]:
+        isolated_book_account(stack, state, self.leg)
         logs = Mock()
         clicks: list[tuple[int, int]] = []
         stack.enter_context(patch.object(trade, "_manual_two_city_state", side_effect=lambda reset=False: state))

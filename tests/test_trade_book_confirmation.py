@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.test_trade_book_exhaustion_regression import BookDialog
-from tests.test_trade_runtime_fix import trade
+from tests.test_trade_runtime_fix import isolated_book_account, trade
 
 
 def picker(owned=1547, selected=1, limit=10):
@@ -72,6 +72,7 @@ class BookConfirmationTest(unittest.TestCase):
         state = {"completed_rounds": 0, "active_leg_index": 1}
         leg = {"buy_city": "阿妮塔战备工厂", "sell_city": "7号自由港", "restock": count}
         with ExitStack() as stack:
+            isolated_book_account(stack, state, leg)
             for name, value in (("state", state), ("active_leg", leg), ("existing_cargo_limited_buy", False)):
                 stack.enter_context(patch.object(trade, "_manual_two_city_" + name, return_value=value))
             for name, func in (("ocr_entries", ui.ocr), ("click", ui.click),
