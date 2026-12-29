@@ -342,6 +342,19 @@ def trade_good_labels(entries: list[dict[str, Any]], catalogue: list[str]) -> di
     return {good: row for good, row in labels.items() if good not in ambiguous}
 
 
+def trade_shelf_top_title(labels: dict[str, dict[str, Any]]) -> str | None:
+    """Return a unique title in the first-row band of a settled 720p shelf."""
+    first = [name for name, row in labels.items() if row["center_y"] <= 179]
+    if len(first) == 1 and labels[first[0]]["center_y"] >= 154:
+        return first[0]
+    return None
+
+
+def trade_good_clipped_below(center_y: float, bottom: int) -> bool:
+    """A full title may still lack the lower part of its card and lock overlay."""
+    return center_y + 60 > bottom
+
+
 def trade_good_position_stable(previous: dict[str, Any], current: dict[str, Any]) -> bool:
     """Compare two already identified titles. Allow OCR jitter, not the 8px tail of a swipe."""
     return all(abs(previous[axis] - current[axis]) <= 4 for axis in ("center_x", "center_y"))

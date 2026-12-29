@@ -107,8 +107,8 @@ from maa_resonance.logic.trade_restock import RestockError, RestockJournal
 from maa_resonance.logic.trade_parser import in_exchange_cargo_row, verified_exchange_entries
 from maa_resonance.logic.trade_parser import initial_stock_depleted, match_trade_good, stock_overlays, trade_good_labels
 from maa_resonance.logic.trade_parser import haggle_percent, labelled_haggle_percent
-from maa_resonance.logic.trade_parser import trade_good_position_stable, trade_good_row_locked
-from maa_resonance.logic.trade_parser import trade_good_row_texts
+from maa_resonance.logic.trade_parser import trade_good_clipped_below, trade_good_position_stable, trade_good_row_locked
+from maa_resonance.logic.trade_parser import trade_good_row_texts, trade_shelf_top_title
 from maa_resonance.logic.trade_parser import trade_list_page_signature
 from maa_resonance.logic.trade_parser import trade_list_text_signature
 from maa_resonance.logic.trade_parser import visible_product_unlock_status
@@ -13750,11 +13750,13 @@ def _manual_two_city_scan_loaded_stock(context: Context, state: dict[str, Any], 
     marker = (city, _manual_two_city_leg_run_marker(state))
     if not targets or state.get("product_scan_stock_checked_leg") == marker:
         return True
+    locked: set[str] = set()
     for attempt in range(2):
         seen: set[str] = set()
         pages: list[dict[str, Any]] = []
         if attempt:
-            _manual_two_city_product_scan_reset_top_if_needed(context, city)
+            _manual_two_city_product_scan_reset_top_if_needed(context, city, excluded_first=locked)
+            locked.clear()
         for page in range(PRODUCT_SCAN_MAX_PAGES):
             _manual_two_city_require_input(context)
             hit, entries, texts = _manual_two_city_raw_exchange_frame(context, f"ManualTwoCityLoadedStock{attempt}_{page}")
@@ -13765,13 +13767,16 @@ def _manual_two_city_scan_loaded_stock(context: Context, state: dict[str, Any], 
                 return _manual_two_city_stop_sold_out(state, city)
             visible = visible_product_unlock_status(entries, targets)
             current = _manual_two_city_visible_stock_cards(visible)
+            locked.update(good for good, item in visible.items() if item.get("locked"))
             pages.append({"page_index": page + 1, "records": [
                 {"good": good, "center_y": row["center_y"]} for good, row in visible.items()
             ]})
             advanced = current - seen
             seen.update(current)
             if seen.issuperset(targets) or _manual_two_city_full_shelf_seen(pages, seen):
-                _manual_two_city_product_scan_reset_top_if_needed(context, city)
+                _manual_two_city_product_scan_reset_top_if_needed(
+                    context, city, excluded_first=locked | (set(targets) - seen),
+                )
                 state["product_scan_stock_checked_leg"] = marker
                 return True
             if not current or (not advanced and page and _manual_two_city_shelf_stationary(
@@ -14833,6 +14838,22 @@ def _manual_two_city_shelf_ready(
     )
 
 
+def _manual_two_city_first_shelf_good(city_name: Any, excluded_first: set[str] | None = None) -> str | None:
+    state = _manual_two_city_state()
+    city = normalize_city_name(str(city_name or "").strip())
+    catalogue = _known_buy_goods_for_city(city)
+    # Investment-locked goods move to the end. Use only this visit's scan
+    # or the caller's independent stock check, never saved account settings.
+    if excluded_first is None:
+        excluded_first = set()
+        if state.get("product_scan_city") == city:
+            statuses = state.get("product_scan_statuses") or {}
+            excluded_first.update(name for name, status in statuses.items() if status == PRODUCT_STATUS_LOCKED)
+            if statuses and state.get("product_scan_stock_coverage_complete"):
+                excluded_first.update(set(catalogue) - statuses.keys())
+    return next((name for name in catalogue if name not in excluded_first), None)
+
+
 @AgentServer.custom_action("manual_two_city_business_swipe_shelf")
 class ManualTwoCityBusinessSwipeShelfAction(CustomAction):
     """Verify the shelf in the full-frame OCR which selected this node."""
@@ -14849,13 +14870,22 @@ class ManualTwoCityBusinessSwipeShelfAction(CustomAction):
                     or not _manual_two_city_shelf_ready(entries, _ocr_texts_from_detail(argv.reco_detail))):
                 raise RuntimeError("未确认买入页和当前城市货架")
             if operation == "top":
-                if 0 in _manual_two_city_product_scan_order_indices(city, list(labels)).values():
+                title = trade_shelf_top_title(labels)
+                if title and title == _manual_two_city_first_shelf_good(city):
                     return True
                 begin, end = PRODUCT_SCAN_RESET_TOP_BEGIN, PRODUCT_SCAN_RESET_TOP_END
             elif operation == "scan":
                 begin, end = PRODUCT_SCAN_PAGE_SCROLL_BEGIN, PRODUCT_SCAN_PAGE_SCROLL_END
             elif operation == "selection":
                 begin, end = PRODUCT_SCAN_RESET_TOP_END, PRODUCT_SCAN_RESET_TOP_BEGIN
+                # Keep a deferred edge row in view while higher-priority goods
+                # enter the frame. Never carry a tap position across a swipe.
+                pending = set(state.get("buy_selection_deferred_goods") or [])
+                for key in ("selected_buy_goods", "buy_selection_locked_goods", "buy_selection_no_delta_goods"):
+                    pending.difference_update(state.get(key) or [])
+                bottom = PRODUCT_SCAN_LIST_ROI[1] + PRODUCT_SCAN_LIST_ROI[3]
+                if any(trade_good_clipped_below(labels[name]["center_y"], bottom) for name in pending & labels.keys()):
+                    begin, end = PRODUCT_SCAN_PAGE_SCROLL_BEGIN, PRODUCT_SCAN_PAGE_SCROLL_END
             else:
                 raise RuntimeError("未知的货架操作")
             # The node owns its original post_delay.
@@ -14877,6 +14907,7 @@ def _manual_two_city_product_scan_visible_snapshot(
     return {
         "signature": trade_list_page_signature(list(labels.values())),
         "visible_goods": sorted(labels, key=lambda good: labels[good]["center_y"]),
+        "top_title": trade_shelf_top_title(labels),
     }
 
 
@@ -14885,17 +14916,18 @@ def _manual_two_city_product_scan_reset_top_if_needed(
     city_name: Any,
     *,
     max_swipes: int = PRODUCT_SCAN_RESET_TOP_MAX_SWIPES,
+    excluded_first: set[str] | None = None,
 ) -> dict[str, Any]:
     snapshots: list[dict[str, Any]] = []
+    first = _manual_two_city_first_shelf_good(city_name, excluded_first)
     for index in range(max_swipes + 1):
         current = _manual_two_city_product_scan_visible_snapshot(
             context, f"ManualTwoCityProductScanPrepareTop{index:03d}", city_name,
         )
         snapshots.append(current)
-        visible = _manual_two_city_product_scan_order_indices(city_name, current["visible_goods"])
-        if 0 in visible.values():
+        if first and current["top_title"] == first:
             return {"swipes": index, "stopped": "top_visible", "snapshots": snapshots}
-        if not visible or (index and current["signature"] == snapshots[-2]["signature"]):
+        if not current["visible_goods"] or (index and current["signature"] == snapshots[-2]["signature"]):
             break
         if index < max_swipes:
             _manual_two_city_swipe(
@@ -17603,7 +17635,7 @@ class ManualTwoCityBusinessSelectBuyGoodsAction(CustomAction):
                     continue
 
                 if not is_planned and is_restore_target:
-                    if y + 60 > PRODUCT_SCAN_LIST_ROI[1] + PRODUCT_SCAN_LIST_ROI[3]:
+                    if trade_good_clipped_below(y, PRODUCT_SCAN_LIST_ROI[1] + PRODUCT_SCAN_LIST_ROI[3]):
                         # A clipped last row can show the title but hide its lock.
                         continue
                     restore_result = _manual_two_city_update_product_status(
