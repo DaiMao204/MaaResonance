@@ -109,6 +109,73 @@ class CheckoutAmountTests(unittest.TestCase):
                 self.assertTrue(preview["dispatched"])
                 self.assertFalse(preview["retried"])
 
+    def rim_cart(self):
+        # MuMu 2026-12-30, 1280x720. The checkout, order and BGR total strip
+        # are from the blocked return purchase. The row OCR was replayed on
+        # that same frame. No account, wallet, or full screenshot is retained.
+        sample = json.loads((ROOT / "tests/fixtures/trade_coin_rim.json").read_text("utf8"))
+        self.prepare("buy")
+        self.state.update(
+            current_city=sample["leg"]["buy_city"], active_leg_index=1,
+            selected_buy_goods=list(sample["loads"]), selected_buy_goods_actual_load=sample["loads"],
+            buy_selection_initial_cargo_load={"used": 2, "capacity": 399},
+            buy_selection_verified_cargo_load={"used": 399, "capacity": 399},
+            buy_page_final_bargain=20,
+        )
+        self.state["result"]["summary"]["legs"] = [{}, sample["leg"]]
+        self.ctx.tasker.stopping = False
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        with np.load(ROOT / "tests/fixtures/trade_coin_rim.npz", allow_pickle=False) as strips:
+            frame[530:565, 1135:1271] = strips["adb"]
+        self.capture.return_value = frame
+        return frame, sample["cart"], sample["row"]
+
+    def test_gold_rim_does_not_add_a_digit_to_a_verified_full_cart(self):
+        frame, cart, local = self.rim_cart()
+        self.ctx.run_recognition.side_effect = [detail(cart), detail(local)]
+        self.assertTrue(self.submit("buy", cart), self.state.get("terminal_reason"))
+        self.capture.assert_called_once()
+        first, second = self.ctx.run_recognition.call_args_list
+        self.assertIs(first.args[1], frame)
+        self.assertIs(second.args[1], frame)
+        self.assertEqual(second.args[2][second.args[0]]["roi"], [1135, 530, 136, 35])
+        self.click.assert_called_once_with(self.ctx, (1073, 646), 0)
+        preview = self.state["trade_preview"]
+        self.assertEqual(preview["total"], 540542)
+        self.assertEqual(preview["load"], dict(initial=2, delta=397, capacity=399))
+        self.assertTrue(preview["dispatched"])
+        self.assertFalse(preview["retried"])
+
+    def test_gold_rim_never_hides_signs_digits_or_a_different_currency(self):
+        # The mutations below are synthetic. Even matching OCR is not enough.
+        for case in ("white rim", "inside", "prefix", "minus", "other currency",
+                     "missing digit", "strong mark", "disagreeing reread", "negative"):
+            with self.subTest(case=case):
+                frame, cart, local = self.rim_cart()
+                if case == "white rim":
+                    frame[539, 1167:1177] = 240
+                elif case == "inside":
+                    frame[548:550, 1167:1176] = (138, 192, 204)
+                elif case == "prefix":
+                    frame[543:555, 1152:1155] = 245
+                elif case == "minus":
+                    frame[548:550, 1182:1188] = 245
+                elif case == "other currency":
+                    frame[539:559, 1162:1182] = frame[539:559, 1162:1182, ::-1].copy()
+                elif case == "missing digit":
+                    frame[542:556, 1188:1197] = 0
+                elif case == "strong mark":
+                    next(x for x in cart if x["text"] == "2")["score"] = .96
+                elif case == "disagreeing reread":
+                    local = [dict(local[-1], text="40542")]
+                elif case == "negative":
+                    local.append(dict(text="-", score=.99, box=[1182, 545, 6, 4]))
+                self.ctx.run_recognition.side_effect = [detail(cart), detail(local)]
+                self.assertFalse(self.submit("buy", cart))
+                self.assertNotIn("trade_preview", self.state)
+                self.assertFalse(trade.ManualTwoCityBusinessRecheckBuyAction().run(self.ctx, None))
+                self.click.assert_not_called()
+
     def test_sale_coin_requires_independent_total_on_the_original_frame(self):
         # The sale panel has a gold border to the right of the amount.
         # PC 2026-12-22, 14:17:20. Retain only the 35x136 total and relevant OCR.
