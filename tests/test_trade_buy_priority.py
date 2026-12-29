@@ -86,7 +86,10 @@ class TradeBuyPriorityTest(unittest.TestCase):
                     self.assertEqual(selected, [])
             self.assertEqual(selected, ["珍珠"])
             order = trade._known_buy_goods_for_city(self.leg["buy_city"])
-            snapshots = [{"signature": [good], "visible_goods": [good]} for good in order[3::-1]]
+            snapshots = [
+                {"signature": [good], "visible_goods": [good], "top_title": good}
+                for good in order[3::-1]
+            ]
             with patch.object(trade, "_manual_two_city_product_scan_visible_snapshot", side_effect=snapshots):
                 self.assertTrue(resume.run(context, None))
             self.assertEqual(swipe.call_count, 3)

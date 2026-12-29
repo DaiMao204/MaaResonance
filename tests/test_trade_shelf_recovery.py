@@ -45,7 +45,9 @@ class ShelfRecoveryTest(unittest.TestCase):
         self.enterContext(patch.object(trade, "_manual_two_city_set_active_leg_by_visible_goods", return_value=self.leg))
         # The recorded titles omit the return trip. Play simulated observations in time order.
         indices = trade._known_buy_goods_for_city(city)[3::-1]
-        self.return_frames.side_effect = [{"signature": [name], "visible_goods": [name]} for name in indices] * 2
+        self.return_frames.side_effect = [
+            {"signature": [name], "visible_goods": [name], "top_title": name} for name in indices
+        ] * 2
         self.lots = lots
         self.taps = []
         self.cargo = {"used": 1, "capacity": capacity}
