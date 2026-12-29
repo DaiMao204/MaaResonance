@@ -96,6 +96,7 @@
                 "AutoTwoCityExcludeCities",
                 "AutoTwoCityPlannerParams",
                 "ManualTwoCityUseHaggleBook",
+                "ManualTwoCityBuyOnTransfer",
                 "ManualTwoCityWulinyuanEnabled",
                 "AutoTwoCityWulinyuanPriority",
                 "ManualTwoCityRunMode",
@@ -600,7 +601,7 @@
         "AutoTwoCityExcludeCities": {
             "type": "checkbox",
             "label": "排除城市选择",
-            "description": "选择后自动规划会避开这些城市。",
+            "description": "自动规划会避开勾选的城市。即使开启异地开局采购，也不会在这些城市中转采购。",
             "default_case": [],
             "cases": [
                 {

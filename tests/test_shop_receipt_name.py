@@ -78,6 +78,8 @@ class ShopReceiptNameTest(unittest.TestCase):
                 self.assertEqual(final["summary"], f"{RULE}(daily)x1")
                 self.assertEqual(submitted, [f"赴命商店 {RULE} × 1"])
                 self.assertNotIn(SHELF, log)
+                self.assertNotIn("123456789", log)
+                self.assertIn("1234***89", log)
                 self.assertIn(f"已保存购买回执 {RULE} × 1", log)
                 self.assertIn(f"{RULE} × 1 标价 150 蓝带紫章，货架余额显示 11.3k → 11.1k", log)
 

@@ -67,6 +67,8 @@ class CheckoutAmountTests(unittest.TestCase):
         return leg
 
     def submit(self, side, rows, retry=False):
+        if retry:
+            self.state["trade_preview"]["market_rejected"] = True
         self.ctx.run_recognition.return_value = detail(rows)
         return trade.ManualTwoCityBusinessSubmitTradeAction().run(self.ctx, params(side=side, retry=retry))
 

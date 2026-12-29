@@ -230,6 +230,7 @@ class ExchangeRecoveryTest(unittest.TestCase):
 
     def test_same_price_rejection_retries_once_only_with_unchanged_wallet(self):
         self.submit()
+        self.state["trade_preview"]["market_rejected"] = True
         action = trade.ManualTwoCityBusinessSubmitTradeAction()
         cleared = self.sale_frame(load="1009/1170", selected="全部卖出")
         with patch.object(trade, "_manual_two_city_ocr_entries",
@@ -258,6 +259,7 @@ class ExchangeRecoveryTest(unittest.TestCase):
             self.state["market_replan_failed"] = False
             self.click.reset_mock()
             self.submit()
+            self.state["trade_preview"]["market_rejected"] = True
             if new[1][4]["text"] == "200000":
                 new[1][3]["text"] = "-10000"
             cleared = self.sale_frame(load="1009/1170", selected="全部卖出")
@@ -272,6 +274,7 @@ class ExchangeRecoveryTest(unittest.TestCase):
 
     def test_market_message_and_wallet_increase_cannot_trigger_second_sale(self):
         self.submit()
+        self.state["trade_preview"]["market_rejected"] = True
         with patch.object(trade, "_manual_two_city_ocr_entries", return_value=self.sale_frame(wallet=15182148347+776773)):
             self.assertFalse(trade.ManualTwoCityBusinessSubmitTradeAction().run(object(), params(side="sell", retry=True)))
         self.click.assert_not_called()
@@ -291,6 +294,7 @@ class ExchangeRecoveryTest(unittest.TestCase):
 
     def test_explicit_rejection_missing_profit_twice_never_sells_a_post_tax_loss(self):
         self.submit()
+        self.state["trade_preview"]["market_rejected"] = True
         self.state["trade_preview"]["tax_rate_bp"] = 500
         cleared = self.sale_frame(load="1009/1170", selected="全部卖出")
         missing = self.sale_frame(total=470000)
@@ -548,7 +552,7 @@ class ExchangeRecoveryTest(unittest.TestCase):
         self.enterContext(patch.object(trade, "_manual_two_city_configured_locked_goods", return_value=[]))
         self.enterContext(patch.object(trade, "_manual_two_city_product_locked_after_click", return_value=(False, [])))
         self.enterContext(patch.object(trade, "_manual_two_city_update_product_status"))
-        self.enterContext(patch.object(trade, "_manual_two_city_swipe"))
+        self.enterContext(patch.object(trade, "_manual_two_city_product_scan_reset_top_if_needed"))
         self.enterContext(patch.object(trade, "_manual_two_city_probe_buy_page_cargo_load",
                                        side_effect=lambda *_: ({"used": self.click.call_count, "capacity": 1170}, [])))
 

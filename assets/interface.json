@@ -9,7 +9,7 @@
     "license": "AGPL-3.0-only",
     "welcome": "遇到异常时，请附上 MXU 日志、任务配置和出错界面截图，并遮挡账号等个人信息。",
     "github": "https://github.com/DaiMao204/MaaResonance",
-    "version": "v2.1.1",
+    "version": "v2.1.2",
     "mirrorchyan_rid": "MaaResonance",
     "mirrorchyan_multiplatform": true,
     "controller": [
@@ -347,6 +347,7 @@
                             "max_restock": "6"
                         },
                         "ManualTwoCityUseHaggleBook": "No",
+                        "ManualTwoCityBuyOnTransfer": "No",
                         "ManualTwoCityWulinyuanEnabled": "Yes",
                         "AutoTwoCityWulinyuanPriority": "total",
                         "ManualTwoCityRunMode": "until_fatigue_exhausted",
@@ -447,7 +448,7 @@
         {
             "name": "auto-business",
             "label": "自动跑商",
-            "description": "根据行情自动选择两座城市，往返跑商直到疲劳耗尽。支持安卓模拟器和国服 PC 客户端。",
+            "description": "根据行情自动选择两座城市，往返跑商直到疲劳耗尽。异地开局采购默认关闭，开启后会在未排除的中转城市全选商品并花费铁盟币。支持安卓模拟器和国服 PC 客户端。",
             "task": [
                 {
                     "name": "LaunchGame",
@@ -464,6 +465,7 @@
                             "max_restock": "6"
                         },
                         "ManualTwoCityUseHaggleBook": "No",
+                        "ManualTwoCityBuyOnTransfer": "No",
                         "ManualTwoCityWulinyuanEnabled": "Yes",
                         "AutoTwoCityWulinyuanPriority": "total",
                         "ManualTwoCityRunMode": "until_fatigue_exhausted",
@@ -481,7 +483,7 @@
         {
             "name": "manual-business",
             "label": "手动跑商",
-            "description": "在指定的起点和目标城市之间往返跑商，直到疲劳耗尽。支持安卓模拟器和国服 PC 客户端。",
+            "description": "在指定的起点和目标城市之间往返跑商，直到疲劳耗尽。异地开局采购默认关闭，开启后会在中转城市全选商品并花费铁盟币。支持安卓模拟器和国服 PC 客户端。",
             "task": [
                 {
                     "name": "LaunchGame",
@@ -504,6 +506,7 @@
                             "target_raise_percent": "20"
                         },
                         "ManualTwoCityUseHaggleBook": "No",
+                        "ManualTwoCityBuyOnTransfer": "No",
                         "ManualTwoCityWulinyuanEnabled": "Yes",
                         "ManualTwoCityRunMode": "until_fatigue_exhausted",
                         "ManualTwoCityAccountProfileReadMode": "smart",
@@ -541,7 +544,7 @@
         {
             "name": "prison-plan-scan",
             "label": "整顿中心经营（实验性）",
-            "description": "默认扫描整顿中心并生成规划报告。需要交单、扩仓或兑换配方时，可在任务里选择自动执行。",
+            "description": "默认只扫描和规划。开启自动执行后，「全项安全托管」和「仅做」会尝试免费删除低效黑月订单。想保留订单时，请在自定义子模块中取消勾选免费删除。",
             "task": [
                 {
                     "name": "PrisonPlanScan",

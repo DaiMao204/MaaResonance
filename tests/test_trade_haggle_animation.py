@@ -41,6 +41,7 @@ class HaggleAnimationTests(unittest.TestCase):
             if click_error:
                 tap.side_effect = RuntimeError("receipt lost")
             ok = ACTIONS[side][0]().run(None, None)
+        self.state = state
         return ok, payload.call_args.args[1], tap.call_count, cancel.call_count, state["haggle_book_budgets"][side]
 
     def test_success_overlay_stale_percent_and_hidden_button_never_tap(self):
@@ -140,6 +141,24 @@ class HaggleAnimationTests(unittest.TestCase):
                     self.assertEqual(len(seen), trade.HAGGLE_SETTLE_MAX_READS)
                     self.assertEqual((clicks, cancels, budget), (0, 0, {"used": 0, "requested": 1}))
 
+    def test_post_input_unknown_result_stops_page_recovery(self):
+        for side, (_, verb) in ACTIONS.items():
+            with self.subTest(side=side):
+                amounts = iter([("0%",)] + [("7", ".4%")] * trade.HAGGLE_SETTLE_MAX_READS)
+
+                def ocr(context, name, *args, **kwargs):
+                    if name == "ManualTwoCityReadBuyHagglePercent":
+                        return reading(*next(amounts))
+                    if "Button" in name:
+                        return reading(verb, hit=True)
+                    return reading()
+
+                ok, _, clicks, cancels, _ = self.run_action(side, ocr)
+                self.assertFalse(ok)
+                self.assertEqual((clicks, cancels), (1, 0))
+                self.assertTrue(self.state.get("market_replan_failed"))
+                self.assertEqual(self.state["terminal_status"], trade.MANUAL_TWO_CITY_TERMINAL_FAILED)
+
     def test_lost_click_receipt_never_retries_the_click(self):
         for side, (_, verb) in ACTIONS.items():
             with self.subTest(side=side):
@@ -153,6 +172,7 @@ class HaggleAnimationTests(unittest.TestCase):
                 ok, _, clicks, cancels, budget = self.run_action(side, ocr, click_error=True)
                 self.assertFalse(ok)
                 self.assertEqual((clicks, cancels, budget), (1, 0, {"used": 0}))
+                self.assertTrue(self.state.get("market_replan_failed"))
 
 
 if __name__ == "__main__":

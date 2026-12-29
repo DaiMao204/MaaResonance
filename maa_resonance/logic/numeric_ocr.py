@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Any, Generic, Iterable, Literal, Mapping, TypeVar
+from typing import Any, Callable, Generic, Iterable, Literal, Mapping, TypeVar
 
 _T = TypeVar("_T")
 _WIDTH = str.maketrans("０１２３４５６７８９，／＋－−．％", "0123456789,/+--.%")
@@ -80,6 +80,29 @@ class NumericReading(Generic[_T]):
     status: Literal["ok", "missing", "weak", "invalid", "conflict"]
     value: _T | None = None
     texts: tuple[str, ...] = ()
+
+
+def read_number(
+    entries: Iterable[Mapping[str, Any]], parse: Callable[[str], _T | None], *, min_score: float = .7,
+) -> NumericReading[_T]:
+    """Check a complete isolated amount or rate, including all rejected numeric boxes.
+
+    The caller separates icons, labels and any detached sign. A wrong prefix
+    must not disappear just because the remaining suffix has a better score.
+    """
+    rows = list(entries)
+    texts = tuple(e["text"] for e in rows)
+    if not rows:
+        return NumericReading("missing")
+    if any(not trusted_entry(e, min_score=min_score) for e in rows):
+        return NumericReading("weak", texts=texts)
+    values = {parse(text) for text in texts}
+    if len(values) != 1:
+        return NumericReading("conflict", texts=texts)
+    value = values.pop()
+    if value is None:
+        return NumericReading("invalid", texts=texts)
+    return NumericReading("ok", value, texts)
 
 
 def _field_box(entry: Mapping[str, Any]) -> tuple[int, int, int, int] | None:

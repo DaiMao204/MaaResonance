@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.test_trade_runtime_fix import trade
+from tests.test_trade_runtime_fix import isolated_book_account, trade
 
 
 class BookDialog:
@@ -82,6 +82,7 @@ class BookExhaustionRegressionTest(unittest.TestCase):
         self.state = {"completed_rounds": 1, "active_leg_index": 1}
 
     def patch_books(self, stack: ExitStack, ui: BookDialog):
+        isolated_book_account(stack, self.state, self.leg)
         stack.enter_context(patch.object(trade, "_manual_two_city_state", return_value=self.state))
         stack.enter_context(patch.object(trade, "_manual_two_city_active_leg", return_value=self.leg))
         stack.enter_context(patch.object(trade, "_manual_two_city_existing_cargo_limited_buy", return_value=False))
@@ -277,6 +278,7 @@ class BookExhaustionRegressionTest(unittest.TestCase):
             self.state["active_leg_index"] = 0
             self.state["completed_rounds"] = 2
             self.leg["buy_city"], self.leg["sell_city"] = "岚心城", "海角城"
+            self.state["current_city"] = self.leg["buy_city"]
             ui.owned = 8
             self.assertTrue(action.run(None, None))
             self.assertFalse(self.state.get("buy_selection_skip_restock_quick_buy"))
@@ -296,6 +298,10 @@ class BookExhaustionRegressionTest(unittest.TestCase):
                     bool(self.state.get("buy_selection_skip_restock_quick_buy")),
                     leg_index == 2,
                 )
+                # Each iteration models a distinct completed visit. Exercise
+                # the full receipt + cargo release separately in book_restart.
+                journal = trade._manual_two_city_restock_journal(self.state, self.leg["buy_city"])
+                journal.finish(journal.paying(self.usage()["checkpoint"], retry=False))
             self.assertEqual(ui.confirmed, [3, 3, 1])
             self.assertEqual(self.usage()["used"], 1)
             self.assertNotIn("error", self.usage())

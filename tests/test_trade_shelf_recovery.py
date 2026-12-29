@@ -27,6 +27,7 @@ class ShelfRecoveryTest(unittest.TestCase):
                                                    return_value=(True, [])))
         self.reread = Mock(return_value=None)
         self.swipe = self.enterContext(patch.object(trade, "_manual_two_city_swipe"))
+        self.return_frames = self.enterContext(patch.object(trade, "_manual_two_city_product_scan_visible_snapshot"))
         self.enterContext(patch.object(trade, "_manual_two_city_click", side_effect=self.tap))
         self.enterContext(patch.object(trade, "_manual_two_city_probe_buy_page_cargo_load_with_retry",
                                        side_effect=lambda *_a, **_kw: (dict(self.cargo), [], [])))
@@ -42,6 +43,9 @@ class ShelfRecoveryTest(unittest.TestCase):
                         purchase_candidates=[dict(name=k, base_lot=v, single_profit=2) for k, v in lots.items()])
         self.enterContext(patch.object(trade, "_manual_two_city_active_leg", return_value=self.leg))
         self.enterContext(patch.object(trade, "_manual_two_city_set_active_leg_by_visible_goods", return_value=self.leg))
+        # The recorded titles omit the return trip. Play simulated observations in time order.
+        indices = trade._known_buy_goods_for_city(city)[3::-1]
+        self.return_frames.side_effect = [{"signature": [name], "visible_goods": [name]} for name in indices] * 2
         self.lots = lots
         self.taps = []
         self.cargo = {"used": 1, "capacity": capacity}

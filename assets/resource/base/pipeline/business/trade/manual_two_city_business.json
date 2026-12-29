@@ -188,6 +188,23 @@
                 }
             }
         },
+        "next": "ManualTwoCityBusinessSetBuyOnTransfer",
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "ManualTwoCityBusinessSetBuyOnTransfer": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "manual_two_city_business_config",
+                "custom_action_param": {
+                    "buy_on_transfer": false
+                }
+            }
+        },
         "next": "ManualTwoCityBusinessSetWulinyuanEnabled",
         "pre_delay": 0,
         "post_delay": 0
@@ -1370,10 +1387,16 @@
             }
         },
         "next": [
-            "ManualTwoCityBusinessInitialTransferStrengthRecoveryNeeded",
-            "ManualTwoCityBusinessInitialTransferTapBuyAll"
+            "ManualTwoCityBusinessTransferWithoutPurchase",
+            "ManualTwoCityBusinessInitialTransferStrengthRecoveryNeeded"
         ],
         "on_error": "ManualTwoCityBusinessTradeEntryFailed"
+    },
+    "ManualTwoCityBusinessTransferWithoutPurchase": {
+        "recognition": "Custom",
+        "custom_recognition": "manual_two_city_business_transfer_without_purchase",
+        "next": "ManualTwoCityBusinessReturnHomeAfterBuy",
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessInitialTransferStrengthRecoveryNeeded": {
         "recognition": {
@@ -1392,19 +1415,13 @@
         "recognition": {
             "type": "OCR",
             "param": {
-                "expected": "全部买入",
-                "roi": [
-                    860,
-                    80,
-                    400,
-                    90
-                ]
+                "expected": "^全部买入$"
             }
         },
         "action": {
             "type": "Custom",
             "param": {
-                "custom_action": "guarded_click"
+                "custom_action": "manual_two_city_business_transfer_select_all"
             }
         },
         "post_delay": 900,
@@ -1412,7 +1429,7 @@
             "ManualTwoCityBusinessInitialTransferSelectionReady",
             "ManualTwoCityBusinessInitialTransferTapBuyAllRetry"
         ],
-        "on_error": "ManualTwoCityBusinessTradeEntryFailed"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessInitialTransferSelectionReady": {
         "recognition": {
@@ -1437,19 +1454,13 @@
         "recognition": {
             "type": "OCR",
             "param": {
-                "expected": "全部买入",
-                "roi": [
-                    860,
-                    80,
-                    400,
-                    90
-                ]
+                "expected": "^全部买入$"
             }
         },
         "action": {
             "type": "Custom",
             "param": {
-                "custom_action": "guarded_click"
+                "custom_action": "manual_two_city_business_transfer_select_all"
             }
         },
         "post_delay": 900,
@@ -1457,7 +1468,7 @@
             "ManualTwoCityBusinessInitialTransferSelectionReadyAfterRetry",
             "ManualTwoCityBusinessInitialTransferSoldOutSkip"
         ],
-        "on_error": "ManualTwoCityBusinessTradeEntryFailed"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessInitialTransferSoldOutSkip": {
         "recognition": {
@@ -1569,7 +1580,7 @@
         },
         "post_delay": 200,
         "next": "ManualTwoCityBusinessProductScanPage001",
-        "on_error": "ManualTwoCityBusinessProductScanPage001"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanResetTop001": {
         "recognition": {
@@ -1584,22 +1595,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    210
-                ],
-                "end": [
-                    690,
-                    560
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "top",
+                    "scan": true
+                }
             }
         },
         "post_delay": 450,
         "next": "ManualTwoCityBusinessProductScanResetTop002",
-        "on_error": "ManualTwoCityBusinessProductScanResetTop002"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanResetTop002": {
         "recognition": {
@@ -1614,22 +1621,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    210
-                ],
-                "end": [
-                    690,
-                    560
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "top",
+                    "scan": true
+                }
             }
         },
         "post_delay": 450,
         "next": "ManualTwoCityBusinessProductScanResetTop003",
-        "on_error": "ManualTwoCityBusinessProductScanResetTop003"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanResetTop003": {
         "recognition": {
@@ -1644,22 +1647,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    210
-                ],
-                "end": [
-                    690,
-                    560
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "top",
+                    "scan": true
+                }
             }
         },
         "post_delay": 450,
         "next": "ManualTwoCityBusinessProductScanResetTop004",
-        "on_error": "ManualTwoCityBusinessProductScanResetTop004"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanResetTop004": {
         "recognition": {
@@ -1674,22 +1673,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    210
-                ],
-                "end": [
-                    690,
-                    560
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "top",
+                    "scan": true
+                }
             }
         },
         "post_delay": 450,
         "next": "ManualTwoCityBusinessProductScanPage001",
-        "on_error": "ManualTwoCityBusinessProductScanPage001"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanPage001": {
         "recognition": {
@@ -1745,22 +1740,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    430
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "scan",
+                    "scan": true
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessProductScanPage002",
-        "on_error": "ManualTwoCityBusinessProductScanComplete"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanPage002": {
         "recognition": {
@@ -1816,22 +1807,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    430
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "scan",
+                    "scan": true
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessProductScanPage003",
-        "on_error": "ManualTwoCityBusinessProductScanComplete"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanPage003": {
         "recognition": {
@@ -1887,22 +1874,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    430
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "scan",
+                    "scan": true
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessProductScanPage004",
-        "on_error": "ManualTwoCityBusinessProductScanComplete"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanPage004": {
         "recognition": {
@@ -1958,22 +1941,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    430
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "scan",
+                    "scan": true
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessProductScanPage005",
-        "on_error": "ManualTwoCityBusinessProductScanComplete"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanPage005": {
         "recognition": {
@@ -2029,22 +2008,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    430
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "scan",
+                    "scan": true
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessProductScanPage006",
-        "on_error": "ManualTwoCityBusinessProductScanComplete"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanPage006": {
         "recognition": {
@@ -2100,22 +2075,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    430
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "scan",
+                    "scan": true
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessProductScanPage007",
-        "on_error": "ManualTwoCityBusinessProductScanComplete"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanPage007": {
         "recognition": {
@@ -2171,22 +2142,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    430
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "scan",
+                    "scan": true
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessProductScanPage008",
-        "on_error": "ManualTwoCityBusinessProductScanComplete"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessProductScanPage008": {
         "recognition": {
@@ -2979,7 +2946,10 @@
         },
         "post_delay": 600,
         "next": "ManualTwoCityBusinessTapSellConfirmButton",
-        "on_error": "ManualTwoCityBusinessRecoverToSellPage"
+        "on_error": [
+            "ManualTwoCityBusinessMarketReplanFailed",
+            "ManualTwoCityBusinessRecoverToSellPage"
+        ]
     },
     "ManualTwoCityBusinessTapSellConfirmButton": {
         "recognition": {
@@ -3036,16 +3006,17 @@
         "action": {
             "type": "Custom",
             "param": {
-                "custom_action": "guarded_click"
+                "custom_action": "manual_two_city_business_stage",
+                "custom_action_param": {
+                    "stage": "卖出确认弹窗",
+                    "detail": "无法核对弹窗用途和订单金额，保留当前页面，请手动核实本笔交易。",
+                    "unverified_popup": true
+                }
             }
         },
-        "post_delay": 850,
-        "next": [
-            "ManualTwoCityBusinessSellReportReady",
-            "ManualTwoCityBusinessSellMarketChangeNotice"
-        ],
-        "on_error": "ManualTwoCityBusinessSellReportMissingAfterConfirm",
-        "timeout": 10000
+        "post_delay": 0,
+        "next": "RunManualTwoCityBusinessDone",
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessTapSellConfirmRetry001": {
         "recognition": {
@@ -3084,12 +3055,7 @@
             "type": "OCR",
             "param": {
                 "expected": [
-                    "交易所行情已经发生变动",
-                    "请重新交易",
-                    "行情.*变动",
-                    "行情.*变化",
-                    "价格.*变动",
-                    "价格.*变化"
+                    "^交易所行情已经发生变动[，,]?请重新交易[。！!]?$"
                 ]
             }
         },
@@ -3099,7 +3065,8 @@
                 "custom_action": "manual_two_city_business_stage",
                 "custom_action_param": {
                     "stage": "卖出行情变动",
-                    "detail": "交易所提示重新交易，原卖单未成交。即使总价相同，也要重新核对载量、报价和利润。"
+                    "detail": "交易所提示重新交易，需核对原单、钱包和当前报价。",
+                    "market_rejection_side": "sell"
                 }
             }
         },
@@ -3146,8 +3113,9 @@
         "recognition": {
             "type": "OCR",
             "param": {
-                "roi": [352, 310, 576, 100],
-                "expected": ["交易所行情已经发生变动[，,]?请重新交易"]
+                "expected": [
+                    "^交易所行情已经发生变动[，,]?请重新交易[。！!]?$"
+                ]
             }
         },
         "action": {
@@ -3306,22 +3274,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    210
-                ],
-                "end": [
-                    690,
-                    560
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "top",
+                    "scan": false
+                }
             }
         },
         "post_delay": 450,
         "next": "ManualTwoCityBusinessBuySelectionResetTop002",
-        "on_error": "ManualTwoCityBusinessBuySelectionResetTop002"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessBuySelectionResetTop002": {
         "recognition": {
@@ -3336,22 +3300,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    210
-                ],
-                "end": [
-                    690,
-                    560
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "top",
+                    "scan": false
+                }
             }
         },
         "post_delay": 450,
         "next": "ManualTwoCityBusinessQuickBuySelection",
-        "on_error": "ManualTwoCityBusinessSelectBuyGoodsPage001"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessQuickBuySelection": {
         "recognition": {
@@ -3416,22 +3376,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    210
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "selection",
+                    "scan": false
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessSelectBuyGoodsPage002",
-        "on_error": "ManualTwoCityBusinessBuyGoodsMissing"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessSelectBuyGoodsPage002": {
         "recognition": {
@@ -3474,22 +3430,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    210
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "selection",
+                    "scan": false
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessSelectBuyGoodsPage003",
-        "on_error": "ManualTwoCityBusinessBuyGoodsMissing"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessSelectBuyGoodsPage003": {
         "recognition": {
@@ -3532,22 +3484,18 @@
             }
         },
         "action": {
-            "type": "Swipe",
+            "type": "Custom",
             "param": {
-                "begin": [
-                    690,
-                    560
-                ],
-                "end": [
-                    690,
-                    210
-                ],
-                "duration": 600
+                "custom_action": "manual_two_city_business_swipe_shelf",
+                "custom_action_param": {
+                    "operation": "selection",
+                    "scan": false
+                }
             }
         },
         "post_delay": 650,
         "next": "ManualTwoCityBusinessSelectBuyGoodsPage004",
-        "on_error": "ManualTwoCityBusinessBuyGoodsMissing"
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessSelectBuyGoodsPage004": {
         "recognition": {
@@ -3585,7 +3533,10 @@
             }
         },
         "next": "ManualTwoCityBusinessSelectBuyGoodsPage001",
-        "on_error": "ManualTwoCityBusinessBuyGoodsMissing"
+        "on_error": [
+            "ManualTwoCityBusinessMarketReplanFailed",
+            "ManualTwoCityBusinessBuyGoodsMissing"
+        ]
     },
     "ManualTwoCityBusinessConfirmBuySelection": {
         "recognition": {
@@ -3621,7 +3572,10 @@
         },
         "post_delay": 300,
         "next": "ManualTwoCityBusinessTapBuyButton",
-        "on_error": "ManualTwoCityBusinessTradeEntryFailed"
+        "on_error": [
+            "ManualTwoCityBusinessMarketReplanFailed",
+            "ManualTwoCityBusinessTradeEntryFailed"
+        ]
     },
     "ManualTwoCityBusinessTapBuyButton": {
         "recognition": {
@@ -3692,16 +3646,17 @@
         "action": {
             "type": "Custom",
             "param": {
-                "custom_action": "guarded_click"
+                "custom_action": "manual_two_city_business_stage",
+                "custom_action_param": {
+                    "stage": "买入确认弹窗",
+                    "detail": "无法核对弹窗用途和订单金额，保留当前页面，请手动核实本笔交易。",
+                    "unverified_popup": true
+                }
             }
         },
-        "post_delay": 1000,
-        "next": [
-            "ManualTwoCityBusinessBuyReportReady",
-            "ManualTwoCityBusinessBuyMarketChangeNotice"
-        ],
-        "on_error": "RunManualTwoCityBusinessDone",
-        "timeout": 10000
+        "post_delay": 0,
+        "next": "RunManualTwoCityBusinessDone",
+        "on_error": "RunManualTwoCityBusinessDone"
     },
     "ManualTwoCityBusinessBuyConfirmRetry001": {
         "recognition": {
@@ -3739,12 +3694,7 @@
             "type": "OCR",
             "param": {
                 "expected": [
-                    "交易所行情已经发生变动",
-                    "请重新交易",
-                    "行情.*变动",
-                    "行情.*变化",
-                    "价格.*变动",
-                    "价格.*变化"
+                    "^交易所行情已经发生变动[，,]?请重新交易[。！!]?$"
                 ]
             }
         },
@@ -3754,7 +3704,8 @@
                 "custom_action": "manual_two_city_business_stage",
                 "custom_action_param": {
                     "stage": "买入行情变动",
-                    "detail": "交易所拒绝原报价，准备核对新报价、数量和收益。"
+                    "detail": "交易所提示重新交易，需核对原单、钱包和当前报价。",
+                    "market_rejection_side": "buy"
                 }
             }
         },

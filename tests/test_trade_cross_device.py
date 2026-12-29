@@ -2,7 +2,7 @@
 import json
 import time
 import unittest
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -11,7 +11,7 @@ import numpy as np
 from agent.utils import input_guard
 from tests.test_trade_live_checkout import entry, params
 from tests.test_trade_live_followup import box, page
-from tests.test_trade_runtime_fix import ROOT, trade
+from tests.test_trade_runtime_fix import ROOT, isolated_book_account, trade
 
 
 def frame(*entries):
@@ -223,8 +223,7 @@ class TradeClickTests(unittest.TestCase):
             self.assertLessEqual(graph[name]["timeout"], 4000)
             self.assertEqual(graph[name]["on_error"], prefix + "DepartFailed")
         for name in (home, home + "Retry", route, prefix + "TapGoDestination", prefix + "TapDepartNow",
-                     prefix + "ArrivedMainMap", prefix + "InitialTransferTapBuyAll",
-                     prefix + "InitialTransferTapBuyAllRetry", prefix + "RouteMapZoomOut001"):
+                     prefix + "ArrivedMainMap", prefix + "RouteMapZoomOut001"):
             self.assertEqual(graph[name]["action"]["param"]["custom_action"], "guarded_click")
         self.assertEqual(graph[route]["recognition"]["param"]["expected"][0], "启程")
         self.assertEqual(graph[prefix + "TapGoDestination"]["action"]["param"]["custom_action_param"]["target"], [1080, 642])
@@ -366,6 +365,7 @@ class CrossDeviceTradeTests(unittest.TestCase):
         from tests.test_trade_book_exhaustion_regression import BookDialog
         ui = BookDialog(2)
         self.leg["restock"] = 1
+        isolated_book_account(self.enterContext(ExitStack()), self.state, self.leg)
         npc = trade._ocr_entries_from_detail(page(*self.npc_buy).reco_detail, verified=True)
 
         def read(ctx, name, expected, **kwargs):
@@ -523,7 +523,7 @@ class CrossDeviceTradeTests(unittest.TestCase):
 
     def transfer(self, *, left="1+942", right="211217", total="790988", row=None, glyph=True):
         self.state.update(
-            current_city="岚心城", initial_transfer_pending=True,
+            current_city="岚心城", buy_on_transfer=True, initial_transfer_pending=True,
             initial_transfer_source_city="岚心城", initial_transfer_destination_city="修格里城",
             buy_selection_initial_cargo_load={"used": 1, "capacity": 1217},
             market_replan_failed=False,
@@ -636,7 +636,7 @@ class CrossDeviceTradeTests(unittest.TestCase):
         self.assertEqual(result["used"], 1)
 
     def test_opening_cart_cannot_supply_its_own_missing_baseline(self):
-        self.state.update(current_city="岚心城", initial_transfer_pending=True,
+        self.state.update(current_city="岚心城", buy_on_transfer=True, initial_transfer_pending=True,
                           initial_transfer_source_city="岚心城", initial_transfer_destination_city="修格里城")
         for text in ("1+942/1217", "1217"):
             self.context.run_recognition.return_value = page(

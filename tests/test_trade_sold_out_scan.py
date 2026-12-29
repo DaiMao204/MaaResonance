@@ -244,8 +244,8 @@ class SoldOutScanTests(unittest.TestCase):
         self.enterContext(patch.object(trade, "_known_buy_goods_for_city", return_value=["桦石发财树", "坚果"]))
         swipe = self.enterContext(patch.object(trade, "_manual_two_city_swipe"))
         self.context.run_recognition.side_effect = [
-            page(box("桦石发财树", 790, 167), box("23", 600, 238)).reco_detail,
-            page(box("坚果", 804, 470), box("可补充", 565, 525)).reco_detail,
+            page(box("预计买入", 924, 103), box("桦石发财树", 790, 167), box("23", 600, 238)).reco_detail,
+            page(box("预计买入", 924, 103), box("坚果", 804, 470), box("可补充", 565, 525)).reco_detail,
         ]
         argv = page(box("7号自由港", 238, 612), box("预计买入", 924, 103),
                     box("全部买入", 1190, 102), box("1096/1096", 1196, 395))

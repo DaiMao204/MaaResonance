@@ -50,6 +50,15 @@ class TradeCheckoutTests(unittest.TestCase):
         }
         self.enterContext(patch.object(trade, "_MANUAL_TWO_CITY_STATE", self.state))
 
+    def rejected(self, order):
+        # Direct submit tests start after an authenticated notice. The full
+        # first-submit / notice / retry sequence is exercised in checkout_guards.
+        self.state["buy_page_wallet"] = 1000000
+        self.state["trade_preview"] = dict(
+            order, dispatched=True, market_rejected=True, wallet_before=1000000,
+            buy_leg=trade._manual_two_city_leg_run_marker(self.state),
+        )
+
     def test_free_drinks_do_not_use_the_silver_branch_material_count(self):
         boxes = [
             ("银枝", [864, 262, 34, 18]), ("0/1", [895, 234, 28, 22]),
@@ -197,7 +206,8 @@ class TradeCheckoutTests(unittest.TestCase):
             refresh.assert_called_once()
             click.assert_called_once()
 
-    def test_timestamp_alone_does_not_cancel_checkout_after_logging(self):
+    def test_market_retry_must_still_have_live_pricing_after_logging(self):
+        self.enterContext(patch.object(trade, "_manual_two_city_read_sell_wallet", return_value=1000000))
         for retry in (False, True):
             with self.subTest(retry=retry), patch.object(trade.time, "time", return_value=self.now) as clock, \
                     patch.object(trade, "quote_trade_cart") as refresh, \
@@ -216,17 +226,20 @@ class TradeCheckoutTests(unittest.TestCase):
                     clock.return_value = self.now + (10 if retry else 300)
 
                 self.logs.side_effect = cross_boundary
-                self.assertTrue(trade.ManualTwoCityBusinessSubmitTradeAction().run(None, params(side="buy", retry=retry)))
+                if retry:
+                    self.rejected(self.state["trade_preview"])
+                ok = trade.ManualTwoCityBusinessSubmitTradeAction().run(None, params(side="buy", retry=retry))
+                self.assertEqual(ok, not retry)
                 self.assertEqual(refresh.call_count, int(retry))
-                click.assert_called_once()
+                self.assertEqual(click.call_count, int(not retry))
 
     def test_buy_market_retry_checks_for_a_confirmed_debit_even_if_feed_is_down(self):
         # The first observation is exactly one purchase below the old balance.
         # A later stale or missing read cannot prove this payment was rejected.
         for values, allowed in [([917000, 917000], False), ([917000, 1000000], False),
                                 ([917000, None], False), ([917000, 917001], False),
-                                ([None], False), ([1000000], True)]:
-            with self.subTest(values=values), patch.object(trade, "_manual_two_city_read_sell_wallet", side_effect=values), \
+                                ([None], False), ([1000000], False)]:
+            with self.subTest(values=values), patch.object(trade, "_manual_two_city_read_sell_wallet", side_effect=values) as wallet, \
                     patch.object(trade, "quote_trade_cart", side_effect=TimeoutError()), \
                     patch.object(trade, "_manual_two_city_click") as tap:
                 self.reset_state()
@@ -236,11 +249,15 @@ class TradeCheckoutTests(unittest.TestCase):
                                   buy_page_wallet=1000000,
                                   trade_preview=dict(preview, wallet_before=1000000, market_time=self.now - 300,
                                                      goods=self.state["selected_buy_goods_actual_load"]))
+                self.rejected(self.state["trade_preview"])
                 with patch.object(trade, "_manual_two_city_trade_preview", return_value=preview):
                     ok = trade.ManualTwoCityBusinessSubmitTradeAction().run(None, params(side="buy", retry=True))
                 self.assertEqual((ok, tap.call_count), (allowed, int(allowed)))
+                wallet.assert_called_once()
 
     def test_market_refresh_retries_at_most_once_after_repricing_same_lots(self):
+        self.enterContext(patch.object(trade, "_manual_two_city_read_sell_wallet", return_value=1000000))
+        self.state["buy_page_wallet"] = 1000000
         action = trade.ManualTwoCityBusinessSubmitTradeAction()
         self.state["buy_selection_verified_cargo_load"] = {"used": 66, "capacity": 1170}
         entries = [entry("买入", 1070, 646), entry("全部取消", 1190, 102), entry("0+66/1170", 1173, 395)]
@@ -250,6 +267,7 @@ class TradeCheckoutTests(unittest.TestCase):
                 patch.object(trade, "_manual_two_city_click") as click:
             ocr.return_value = True, entries + [entry("83,000", 1212, 548)], []
             self.assertTrue(action.run(None, params(side="buy")))
+            self.state["trade_preview"]["market_rejected"] = True
             ocr.return_value = True, entries + [entry("84,000", 1212, 548)], []
             self.assertTrue(action.run(None, params(side="buy", retry=True)))
             self.assertFalse(action.run(None, params(side="buy", retry=True)))
@@ -529,7 +547,8 @@ class TradeCheckoutTests(unittest.TestCase):
             self.leg["purchase_candidates"].pop()
             self.assertIsNone(trade._manual_two_city_reprice_cart(self.state, previous))
 
-    def test_real_price_increase_retries_without_a_new_period_unless_loss_is_known(self):
+    def test_real_price_increase_requires_complete_current_quotes_and_profit(self):
+        self.enterContext(patch.object(trade, "_manual_two_city_read_sell_wallet", return_value=1000000))
         load = dict(initial=1, delta=998, capacity=1170)
         previous = dict(side="buy", total=515993, selected=True, load=load,
                         market_time=self.now - 300, goods={"珍珠": 31, "其他货物": 967})
@@ -539,9 +558,9 @@ class TradeCheckoutTests(unittest.TestCase):
         loss = [dict(item, single_profit=-1) for item in offers]
         market = self.state["result"]["market"]
         for quote, allowed in (
-            ((market, offers), True), ((market, offers[:1]), True),
-            ((dict(market, refresh_time=self.now - 900), loss), True),
-            (trade.TradeMarketUnavailable("no feed"), True), (TimeoutError(), True),
+            ((market, offers), True), ((market, offers[:1]), False),
+            ((dict(market, refresh_time=self.now - 900), loss), False),
+            (trade.TradeMarketUnavailable("no feed"), False), (TimeoutError(), False),
             ((market, loss), False),
         ):
             with self.subTest(quote=quote), patch.object(trade, "quote_trade_cart") as refresh, \
@@ -553,6 +572,7 @@ class TradeCheckoutTests(unittest.TestCase):
                                   selected_buy_goods_actual_load=previous["goods"], trade_preview=previous,
                                   buy_selection_initial_cargo_load=dict(used=1, capacity=1170),
                                   buy_selection_verified_cargo_load=dict(used=999, capacity=1170))
+                self.rejected(previous)
                 if isinstance(quote, Exception):
                     refresh.side_effect = quote
                 else:
@@ -566,11 +586,13 @@ class TradeCheckoutTests(unittest.TestCase):
 
     def test_retry_with_lower_sale_total_and_profit_still_sells_when_profitable(self):
         self.enterContext(patch.object(trade, "_manual_two_city_refresh_sell_cart"))
+        self.enterContext(patch.object(trade, "_manual_two_city_read_sell_wallet", return_value=1000000))
         before = dict(side="sell", total=525416, profit=203716, selected=True,
                       load=dict(initial=468, delta=463, capacity=1170))
         for profit, allowed in ((203715, True), (0, False), (-1, False)):
             self.state.update(trade_phase="sell", current_city="淘金乐园",
-                              trade_preview=before, market_replan_failed=False)
+                              market_replan_failed=False)
+            self.rejected(before)
             after = dict(before, total=525415, profit=profit, target=(1073, 647))
             with self.subTest(profit=profit), patch.object(trade, "_manual_two_city_trade_preview", return_value=after), \
                     patch.object(trade, "_manual_two_city_click") as click:
@@ -580,6 +602,7 @@ class TradeCheckoutTests(unittest.TestCase):
 
     def test_missing_sale_retry_profit_uses_reread_or_same_cart_price_difference(self):
         self.enterContext(patch.object(trade, "_manual_two_city_refresh_sell_cart"))
+        self.enterContext(patch.object(trade, "_manual_two_city_read_sell_wallet", return_value=1000000))
         before = dict(side="sell", total=525416, profit=203716, selected=True, tax_rate_bp=0,
                       load=dict(initial=468, delta=463, capacity=1170))
         for total, change, allowed in (
@@ -590,7 +613,8 @@ class TradeCheckoutTests(unittest.TestCase):
             (525416, {"total": 321400}, False),
         ):
             self.state.update(trade_phase="sell", current_city="淘金乐园",
-                              trade_preview=before, market_replan_failed=False)
+                              market_replan_failed=False)
+            self.rejected(before)
             first = dict(before, total=total, profit=None, target=(1072, 647))
             fresh = dict(first, target=(1073, 647), **change)
             with self.subTest(total=total, change=change), patch.object(
@@ -623,15 +647,16 @@ class TradeCheckoutTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trade._manual_two_city_estimate_sale_margin(dict(before, tax_rate_bp=rate), 470000)
 
-    def test_transfer_price_change_keeps_verified_whole_cart(self):
+    def test_transfer_price_change_cannot_reprice_unknown_items(self):
         before = dict(side="buy", selected=True, total=6500, load=dict(initial=0, delta=50, capacity=1170))
-        self.state.update(initial_transfer_pending=True, initial_transfer_destination_city="塔图站",
+        self.state.update(buy_on_transfer=True, initial_transfer_pending=True, initial_transfer_destination_city="塔图站",
                           current_city="曼德矿场", initial_transfer_source_city="曼德矿场", trade_preview=before)
+        self.rejected(dict(before, transfer=True))
         after = dict(before, total=6510, target=(1074, 647))
         with patch.object(trade, "_manual_two_city_trade_preview", return_value=after), \
                 patch.object(trade, "_manual_two_city_click") as click:
-            self.assertTrue(trade.ManualTwoCityBusinessSubmitTradeAction().run(None, params(side="buy", retry=True)))
-            click.assert_called_once()
+            self.assertFalse(trade.ManualTwoCityBusinessSubmitTradeAction().run(None, params(side="buy", retry=True)))
+            click.assert_not_called()
 
     def test_cart_pricing_preserves_negative_quotes_and_does_not_invent_missing_prices(self):
         from maa_resonance.logic import manual_trade, planner
@@ -718,7 +743,7 @@ class TradeCheckoutTests(unittest.TestCase):
                    "load": {"initial": 2, "delta": 50, "capacity": 1170}}
         with patch.object(trade, "_manual_two_city_trade_preview", return_value=preview), \
                 patch.object(trade, "_manual_two_city_click") as click:
-            self.state.update(initial_transfer_pending=True, initial_transfer_destination_city="塔图站",
+            self.state.update(buy_on_transfer=True, initial_transfer_pending=True, initial_transfer_destination_city="塔图站",
                               current_city="曼德矿场", initial_transfer_source_city="曼德矿场",
                               account_profile_warmup_started_at=self.now)
             # The active leg sells in 淘金乐园. Only the transfer to 塔图站 is being paid for.
@@ -740,7 +765,7 @@ class TradeCheckoutTests(unittest.TestCase):
         for initial, capacity in [(2, 1170), (0, 1016)]:
             with self.subTest(initial=initial, capacity=capacity):
                 self.reset_state()
-                self.state.update(initial_transfer_pending=True, initial_transfer_destination_city="塔图站",
+                self.state.update(buy_on_transfer=True, initial_transfer_pending=True, initial_transfer_destination_city="塔图站",
                                   current_city="曼德矿场", initial_transfer_source_city="曼德矿场")
                 self.state["result"].update(available_cities=["塔图站"])
                 preview = {"selected": True, "target": (1074, 647), "side": "buy", "total": 4500,

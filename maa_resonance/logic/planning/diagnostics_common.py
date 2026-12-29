@@ -9,6 +9,8 @@ import zlib
 
 import numpy as np
 
+from maa_resonance.logic.task_log import mask_uid
+
 VALID_DIAG_EXPORT_MODES: tuple[str, ...] = (
     "off",
     "log_only",
@@ -45,18 +47,6 @@ def _safe_bool(value: Any, default: bool) -> bool:
     if text in {"0", "false", "no", "off"}:
         return False
     return default
-
-
-def mask_uid(uid: Any) -> str:
-    """对账号 UID 做脱敏处理，仅保留头尾用于定位同时避免泄露完整 UID。"""
-    text = str(uid or "").strip()
-    if not text or text.lower() == "unknown":
-        return "unknown"
-    if len(text) >= 6:
-        return f"{text[:4]}{'*' * max(2, len(text) - 6)}{text[-2:]}"
-    if len(text) >= 2:
-        return f"{text[0]}***{text[-1]}"
-    return "***"
 
 
 def sanitize_text_for_export(

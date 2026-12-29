@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -27,9 +28,11 @@ def main() -> None:
     from maa.resource import Resource
     from maa.tasker import Tasker
     from agent.utils.action_helpers import ocr_roi
+    from agent.utils.recognition import _ocr_entries
     from maa_resonance.logic import daily_routine as daily
+    from maa_resonance.logic import trade_cart
 
-    for module in (daily, sys.modules[ocr_roi.__module__]):
+    for module in (daily, trade_cart, sys.modules[ocr_roi.__module__]):
         assert Path(module.__file__).resolve().is_relative_to(pkg)
     assert Tasker.set_log_dir(out)
     regions = {
@@ -39,6 +42,8 @@ def main() -> None:
         "other": daily.LOBBY_BOTTOM_RIGHT_ROI,
     }
     records = {}
+    cart_roi = [1070, 360, 210, 72]
+    cart_reads = {}
     image = np.zeros((720, 1280, 3), np.uint8)
 
     class Memory(CustomController):
@@ -59,6 +64,10 @@ def main() -> None:
 
     class Observe(CustomAction):
         def run(self, ctx, argv):
+            if page == "cart":
+                cart_reads[key] = ocr_roi(ctx, ctx.tasker.controller.cached_image, "ReadCart", cart_roi,
+                                          include_score=True)
+                return True
             entries = ocr_roi(ctx, ctx.tasker.controller.cached_image, "ReadScreen", regions[page], include_score=True)
             matches = {
                 "lobby": daily.is_lobby_entries(entries, min_landmarks=2),
@@ -89,6 +98,30 @@ def main() -> None:
     for key, record in records.items():
         expected = key.split("_")[1]
         assert record["matches"] == ([] if expected == "other" else [expected]), key
+
+    # Keep only the isolated cargo pixels. Replay the original wide-crop
+    # boxes and require the packaged detector to resolve the same field.
+    fields = fixtures.parent / "numeric_ocr"
+    orders = json.loads((fields / "checkout_load.json").read_text("utf8"))
+    page = "cart"
+    x, y, w, h = cart_roi
+    with np.load(fields / "checkout_load.npz", allow_pickle=False) as samples:
+        assert set(samples.files) == set(orders) == {"mumu_013359", "mumu_014307"}
+        for key, order in orders.items():
+            image.fill(0)
+            image[y:y+h, x:x+w] = samples[key]
+            raw = SimpleNamespace(reco_detail=SimpleNamespace(all_results=order["checkout"]))
+            row = sorted((e for e in _ocr_entries(raw, include_score=True)
+                          if x <= e["center_x"] < x + w and 376 <= e["center_y"] < 420), key=lambda e: e["x"])
+            candidate = trade_cart.overlapping_cart(row, image, buying=True, initial=12,
+                                                    capacity=1254, selected=12 + sum(order["loads"].values()))
+            assert candidate == (12, 1242, 1254), key
+            assert tasker.post_task("ScreenTest").wait().succeeded
+            probe = sorted(cart_reads[key], key=lambda e: e["x"])
+            print(key, [e["text"] for e in row], [e["text"] for e in probe])
+            assert trade_cart.confirm_cart_probe(probe, candidate, buying=True), key
+            assert not trade_cart.confirm_cart_probe(probe, (12, 1241, 1254), buying=True), key
+    (out / "cart.json").write_text(json.dumps(cart_reads, indent=2, ensure_ascii=False), "utf8")
 
 
 if __name__ == "__main__":
