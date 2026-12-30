@@ -588,19 +588,17 @@ def _hq_currency_patch_candidates(
         return [(base_x - 32, name_cy + 14, base_x + 22, name_cy + 52)]
 
     px, py, pw, ph = price_box
-    primary = (px - 32, py - 4, px + 22, py + max(24, ph + 8))
+
+    def icon_patch(digits_left: int) -> tuple[int, int, int, int]:
+        # Keep the same sampling area for both anchors. Shrinking the merged
+        # crop can turn a few coloured pixels on a grey icon into a ticket.
+        return digits_left - 32, py - 4, digits_left + 22, py + max(24, ph + 8)
+
+    primary = icon_patch(px)
     if unit_cost is not None:
         est_digits_w = max(14, len(str(max(0, int(unit_cost)))) * 11)
         if pw >= est_digits_w + 20:
-            est_num_left = px + pw - est_digits_w
-            cy = py + ph // 2
-            merged = (
-                max(px - 4, est_num_left - 34),
-                cy - 15,
-                min(px + pw, est_num_left + 4),
-                cy + 15,
-            )
-            return [merged, primary]
+            return [icon_patch(px + pw - est_digits_w), primary]
     return [primary]
 
 
@@ -609,21 +607,19 @@ def _classify_hq_card_currency(
     patch_candidates: list[tuple[int, int, int, int]],
     *,
     sold_out: bool,
+    unit_cost: int | None = None,
 ) -> str:
     if not isinstance(bgr_image, np.ndarray):
         return "huashi_or_unknown"
-    found: list[str] = []
+    found: set[str] = set()
     for bounds in patch_candidates:
-        cur = classify_hq_currency_patch(bgr_image, *bounds, dimmed=False)
-        if sold_out and cur == "huashi_or_unknown":
-            cur = classify_hq_currency_patch(bgr_image, *bounds, dimmed=True)
+        cur = classify_hq_currency_patch(bgr_image, *bounds, dimmed=sold_out)
         if cur != "huashi_or_unknown":
-            found.append(cur)
-    if not found:
-        return "huashi_or_unknown"
-    if len(set(found)) > 1:
-        return "huashi_or_unknown"
-    return found[0]
+            found.add(cur)
+    # The sold-out price fallback may fill a missing icon, never override conflicting icons.
+    if not found and sold_out and unit_cost is not None and unit_cost >= 1000:
+        return "gold"
+    return next(iter(found)) if len(found) == 1 else "huashi_or_unknown"
 
 
 def classify_hq_currency_patch(
@@ -812,9 +808,9 @@ def parse_hq_shop_cards(
                 sold_out = True
 
             patch_candidates = _hq_currency_patch_candidates(price_box, unit_cost, col_idx, name_cy)
-            currency = _classify_hq_card_currency(bgr_image, patch_candidates, sold_out=sold_out)
-            if sold_out and currency == "huashi_or_unknown" and unit_cost is not None and unit_cost >= 1000:
-                currency = "gold"
+            currency = _classify_hq_card_currency(
+                bgr_image, patch_candidates, sold_out=sold_out, unit_cost=unit_cost,
+            )
 
             tap_x = 780 if col_idx == 0 else 1110
             parsed_items.append(

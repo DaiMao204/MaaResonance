@@ -74,6 +74,7 @@ from maa_resonance.logic.security_agency import (
     parse_reputation_progress,
     parse_tab_progress_candidates,
     resolve_bounty_city_allowlist,
+    selected_completed_city,
     select_unfinished_remote_cities,
     select_unfinished_tab_candidates,
     should_stop_for_reputation,
@@ -154,8 +155,10 @@ def _parse_param(raw: Any) -> dict[str, Any]:
     return parse_action_param(raw)
 
 
-def _ocr_roi(context: Context, image: Any, node_name: str, roi: tuple[int, int, int, int]) -> list[dict[str, Any]]:
-    return ocr_roi(context, image, node_name, roi)
+def _ocr_roi(
+    context: Context, image: Any, node_name: str, roi: tuple[int, int, int, int], *, include_score: bool = False,
+) -> list[dict[str, Any]]:
+    return ocr_roi(context, image, node_name, roi, include_score=include_score)
 
 
 def _tap_point(context: Context, node_name: str, point: tuple[int, int]) -> bool:
@@ -296,36 +299,31 @@ class SecurityAgencyReputationReachedRecognition(CustomRecognition):
         )
 
 
-def _is_remote_city_cleared_frame(context: Context, node_name: str, image: Any) -> tuple[bool, bool]:
-    """Return ``(is_remote_hub, city_cleared)`` on one capture.
-
-    ``city_cleared`` is True only when the remote Security Agency hub is visible,
-    the right-side ``前往作战`` button and mission tabs are absent, and the left
-    city list visibly reports at least one 100% expulsion city (ruling out loading
-    transitions).
-    """
+def _remote_expulsion_status(context: Context, node_name: str, image: Any) -> tuple[bool, str | None]:
+    """Return (fight button available, cleared selected city) on one remote hub frame."""
     marker_entries = _ocr_roi(context, image, f"{node_name}RemoteMarker", SECURITY_REMOTE_MARKER_ROI)
     reward_entries = _ocr_roi(context, image, f"{node_name}RemoteReward", SECURITY_REMOTE_REWARD_ROI)
-    if not has_remote_security_hub(marker_entries, reward_entries):
-        return False, False
+    if not has_remote_security_hub(marker_entries, reward_entries) or is_bounty_tab_active(image):
+        return False, None
 
     fight_entries = _ocr_roi(context, image, f"{node_name}RemoteFightBtn", SECURITY_FIGHT_BTN_ROI)
     if find_start_combat_box(fight_entries) is not None:
-        return True, False
+        return True, None
 
     tab_entries = _ocr_roi(context, image, f"{node_name}RemoteTabs", SECURITY_TABS_ROI)
-    if select_unfinished_tab_candidates(tab_entries) or parse_tab_progress_candidates(tab_entries):
-        return True, False
+    if parse_tab_progress_candidates(tab_entries):
+        return False, None
+    progress = _ocr_roi(context, image, f"{node_name}RemoteProgress", SECURITY_PROGRESS_ROI)
+    if parse_expulsion_progress(progress) is not None:
+        return False, None
 
-    city_entries = _ocr_roi(context, image, f"{node_name}RemoteCities", SECURITY_CITY_LIST_ROI)
-    city_cards = parse_remote_city_cards(city_entries)
-    has_completed_city = any(card.get("percent") == 100 for card in city_cards)
-    return True, has_completed_city
+    cities = _ocr_roi(context, image, f"{node_name}RemoteCities", SECURITY_CITY_LIST_ROI, include_score=True)
+    return False, selected_completed_city(image, cities)
 
 
 @AgentServer.custom_recognition("security_agency_progress_complete")
 class SecurityAgencyProgressCompleteRecognition(CustomRecognition):
-    """Detect when local Security Agency top-right expulsion progress reaches 100%."""
+    """Detect a completed mission or a cleared selected city on the remote hub."""
 
     def analyze(
         self,
@@ -339,12 +337,12 @@ class SecurityAgencyProgressCompleteRecognition(CustomRecognition):
             return CustomRecognition.AnalyzeResult(box=None, detail={"ok": False})
 
         title_entries = _ocr_roi(context, image, f"{argv.node_name}Title", SECURITY_TITLE_ROI)
-        is_local = has_security_agency_title(title_entries)
-        if not is_local:
-            is_remote_hub, city_cleared = _is_remote_city_cleared_frame(context, argv.node_name, image)
-            if not is_remote_hub:
-                return CustomRecognition.AnalyzeResult(box=None, detail={"ok": False, "reason": "not_local_security_page"})
-            if city_cleared:
+        if has_security_agency_title(title_entries):
+            fight_entries = _ocr_roi(context, image, f"{argv.node_name}FightBtn", SECURITY_FIGHT_BTN_ROI)
+            can_fight = find_start_combat_box(fight_entries) is not None
+        else:
+            can_fight, cleared_city = _remote_expulsion_status(context, argv.node_name, image)
+            if cleared_city:
                 if not stop_when_all_complete:
                     return CustomRecognition.AnalyzeResult(
                         box=None,
@@ -352,11 +350,10 @@ class SecurityAgencyProgressCompleteRecognition(CustomRecognition):
                     )
                 return CustomRecognition.AnalyzeResult(
                     box=(116, 659, 76, 23),
-                    detail={"ok": True, "remote_city_cleared": True, "unfinished_count": 0},
+                    detail={"ok": True, "remote_city_cleared": True, "city": cleared_city, "unfinished_count": 0},
                 )
 
-        fight_entries = _ocr_roi(context, image, f"{argv.node_name}FightBtn", SECURITY_FIGHT_BTN_ROI)
-        if find_start_combat_box(fight_entries) is None:
+        if not can_fight:
             return CustomRecognition.AnalyzeResult(box=None, detail={"ok": False, "reason": "fight_btn_hidden"})
 
         prog_entries = _ocr_roi(context, image, f"{argv.node_name}Progress", SECURITY_PROGRESS_ROI)
@@ -399,7 +396,7 @@ class SecurityAgencyProgressCompleteRecognition(CustomRecognition):
 
 @AgentServer.custom_action("security_agency_switch_tab")
 class SecurityAgencySwitchTabAction(CustomAction):
-    """Switch to a bottom mission tab with <100% expulsion progress on the local Security Agency page."""
+    """Switch to an unfinished mission or verify that the selected city is clear."""
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         params = _parse_param(getattr(argv, "custom_action_param", None))
@@ -407,31 +404,34 @@ class SecurityAgencySwitchTabAction(CustomAction):
         tkey = _task_key(context, argv)
 
         image = safe_screencap(context)
-        if image is None:
+        if image is None or is_stopping(context):
             return False
 
         title_entries = _ocr_roi(context, image, f"{argv.node_name}Title", SECURITY_TITLE_ROI)
         if not has_security_agency_title(title_entries):
-            is_remote_hub, city_cleared = _is_remote_city_cleared_frame(context, argv.node_name, image)
-            if is_remote_hub and city_cleared and stop_when_all_complete:
-                # Re-verify across a second frame so post-combat fade-in cannot
-                # be mistaken for an empty cleared city.
-                if not sleep_with_stop(context, 0.55):
+            can_fight, city = _remote_expulsion_status(context, argv.node_name, image)
+            if not can_fight:
+                if not stop_when_all_complete or not city or not sleep_with_stop(context, 0.55):
                     return False
                 confirm_img = safe_screencap(context)
-                if confirm_img is None:
+                if confirm_img is None or is_stopping(context):
                     return False
-                confirm_hub, confirm_cleared = _is_remote_city_cleared_frame(
+                fight_visible, confirmed_city = _remote_expulsion_status(
                     context, f"{argv.node_name}Confirm", confirm_img
                 )
-                if confirm_hub and confirm_cleared:
-                    _ALL_100_VERIFIED_TASKS.add(tkey)
-                    print(
-                        "[SecurityAgency] 远程铁安局当前城市已无可出击的驱逐关卡，按配置停止刷取。",
-                        flush=True,
-                    )
-                    _record_expulsion_complete(tkey)
+                if is_stopping(context):
+                    return False
+                if fight_visible:
+                    return True  # The panel finished loading. Let the pipeline recheck it.
+                if confirmed_city != city:
+                    print("[SecurityAgency] 未能连续确认同一选中城市进度已满，停止本次检查。", flush=True)
+                    return False
+                print(f"[SecurityAgency] 远程铁安局「{city}」驱逐进度已满，按配置停止刷取。", flush=True)
+                _record_expulsion_complete(tkey)
                 return True
+            progress = _ocr_roi(context, image, f"{argv.node_name}Progress", SECURITY_PROGRESS_ROI)
+            if parse_expulsion_progress(progress) != 100:
+                return False
 
         switched = _try_switch_unfinished_tab(context, argv.node_name, image, allow_swipe=True)
         if switched is None:
@@ -1452,12 +1452,14 @@ def _arrest_panel(context: Context, prefix: str, *, after_max: ArrestPanel | Non
             title = ocr_roi(context, frame, f"{prefix}Title{idx}", SECURITY_ARREST_MODAL_TEXT_ROI, include_score=True)
             merged_rows = [*rows, *title]
             panel = parse_arrest_panel(merged_rows)
-        if panel.identified and panel.owned and not panel.unavailable and panel.quantity is None:
+        if panel.identified and panel.owned and not panel.unavailable and panel.can_recheck_quantity:
             # The small fraction text can degrade to a low-score fragment inside
             # the wider panel crop. Only the same capture may complete it.
             amount_rows = ocr_roi(context, frame, f"{prefix}Amount{idx}", SECURITY_ARREST_AMOUNT_ROI, include_score=True)
             if amount_rows:
                 panel = parse_arrest_panel(merged_rows, amount_entries=amount_rows)
+        if is_stopping(context):
+            return None
         if not panel.identified:
             if panel.unavailable and not panel.visible and after_max is None:
                 return panel

@@ -977,7 +977,9 @@ class DailyRoutineBattlePassAction(CustomAction):
         if not current_title:
             return False
         observed_title = parse_battle_pass_title(_ocr_roi(context, frame, tag, PASS_TITLE_ROI))
-        return bool(observed_title) and is_battle_pass_title_visited(observed_title, {current_title})
+        # Fuzzy sidebar matching also accepts suffixes and similar names.
+        # Ending the scan requires the same full title after OCR normalization.
+        return observed_title == current_title
 
     def _read_pass_title(self, context: Context, prefix: str, image: Any) -> tuple[Any, str]:
         """Retry uncertain OCR on fresh frames before touching any tabs or sidebar cards."""

@@ -197,11 +197,14 @@ class PassNavigationTest(unittest.TestCase):
             ("blank_title", []),
             ("low_score", [dict(text="童真之旅", box=[96, 497, 162, 48], score=.55)]),
             ("different_title", [dict(text="未知新册", box=[96, 497, 162, 48], score=.99)]),
+            ("truncated_title", [dict(text="之旅", box=[96, 497, 162, 48], score=.99)]),
+            ("similar_title", [dict(text="童话之旅", box=[96, 497, 162, 48], score=.99)]),
         ):
             with self.subTest(case=case):
                 replay = PassReplay(1)
                 ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
                 probe_frame_idx = 0
+                taps = []
 
                 def capture(_ctx):
                     nonlocal probe_frame_idx
@@ -213,7 +216,9 @@ class PassNavigationTest(unittest.TestCase):
 
                 def ocr(_, img, tag, roi):
                     if roi == daily.PASS_TITLE_ROI:
-                        if tag.endswith("LastSlotTitle"):
+                        # Only the new, unvisited name appears on the final recheck.
+                        # Other cases persist across all five simulated probe frames.
+                        if replay.last_probe and (case != "different_title" or tag.endswith("LastSlotTitle")):
                             return probe_title_rows
                         return [dict(text="童真之旅", box=[96, 497, 162, 48], score=.99)]
                     if roi == daily.PASS_SIDEBAR_ROI:
@@ -225,15 +230,18 @@ class PassNavigationTest(unittest.TestCase):
                     patch.object(daily, "_open_drawer", return_value=(object(), [])),
                     patch.object(daily, "safe_screencap", side_effect=capture),
                     patch.object(daily, "_ocr_roi", side_effect=ocr),
-                    patch.object(daily, "_tap_point", return_value=True),
+                    patch.object(daily, "_tap_point", side_effect=lambda _, tag, pt: taps.append(pt) or True),
                     patch.object(daily, "sleep_with_stop", return_value=True),
                     patch.object(daily, "_dismiss_reward_popup_if_present", return_value=True),
-                    patch.object(daily, "_return_to_lobby", return_value=True),
+                    patch.object(daily, "_return_to_lobby", return_value=True) as ret_lobby,
                 ):
                     result = daily.DailyRoutineBattlePassAction().run(
                         ctx, SimpleNamespace(node_name="DailyClaimBattlePassStep")
                     )
                 self.assertFalse(result.success)
+                self.assertEqual(probe_frame_idx, 5)
+                self.assertEqual(taps, [(155, 545), (706, 668), self.weekly_pt, self.tier_pt, (110, 318)])
+                ret_lobby.assert_not_called()
 
     def test_no_action_under_obstruction_or_unknown_content(self):
         for blocked in (None, BLANK, POPUP, HINT, pass_frame("conflict"), pass_frame("mixed"),
