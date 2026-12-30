@@ -40,6 +40,7 @@ from agent.utils.input_guard import (
 from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.numeric_glyphs import matches_numeric_strip, verify_drink_counter
+from maa_resonance.logic.shelf_lot import ShelfLot, has_stock_digits, shelf_lot
 from maa_resonance.logic.numeric_ocr import (
     entry_score, normalize_number, normalize_ratio, parse_amount, parse_cart, parse_fraction, parse_integer,
     read_fraction, selection_count, tax_rate_units, trusted_entry, unique_value,
@@ -9836,6 +9837,7 @@ def _manual_two_city_named_icon_lots(
         y = float(row.get("center_y") or 0)
         expected = _manual_two_city_positive_int(expected_buy_lots.get(good))
         if (not expected or row.get("status") != PRODUCT_STATUS_NORMAL or row.get("out_of_stock")
+                or ((row.get("row_lot_ocr") or {}).get("candidate_selection") or {}).get("truncated")
                 or not 132 <= y <= 610 or (focus_targets and good not in focus_targets)
                 or _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lots.get(good), expected)):
             continue
@@ -10110,6 +10112,11 @@ def _manual_two_city_scaled_digit_lot_ocr(
             include_score=True,
         )
         value = _manual_two_city_parse_icon_lot_entries(entries, max_width=max_width, max_height=max_height)
+        # A weak numeral vetoes a fallback. A box covering the entire padded
+        # canvas is outside the size limits of the field, even at this scale.
+        if not value and any(re.search(r"\d", e["text"]) and e["w"] <= max_width
+                             and e["h"] <= max_height for e in entries):
+            result["unresolved_digits"] = True
         variant_result = {
             "variant": variant_name,
             "texts": texts[:20],
@@ -10223,6 +10230,37 @@ def _manual_two_city_direct_digit_lot_ocr(
     return result
 
 
+def _manual_two_city_missing_stock_digit(
+    context: Context, name: str, image: Any, good: str, center_y: float, field: ShelfLot, expected: int,
+) -> int | None:
+    """Recheck the title and recognize the complete line without a text detector."""
+    if _is_stopping(context) or len(field.ends) != 1:
+        return None
+    _, entries, _ = _manual_two_city_ocr_entries_from_image(
+        context, name + "Title", r".+", image, roi=PRODUCT_SCAN_LIST_ROI, include_score=True,
+    )
+    row = visible_product_unlock_status(entries, [good]).get(good)
+    if (not row or not row["unlocked"] or abs(row["center_y"] - center_y) > 4
+            or initial_stock_depleted(entries) or has_stock_digits(entries, center_y)):
+        return None
+    # Both left margins include the entire five-digit field. These views
+    # are correlated and yield at most one vote, checked against the pixels.
+    for left in (560, 569):
+        if _is_stopping(context):
+            return None
+        roi = [left, field.bottom - 13, 615 - left, 13]
+        detail = _manual_two_city_ocr_detail_from_image(
+            context, f"{name}Line{left}", r".+", image, roi=roi, only_rec=True,
+        )
+        hits = _ocr_entries_from_detail(detail, include_score=True)
+        if (not getattr(detail, "hit", False) or len(hits) != 1
+                or not trusted_entry(hits[0], min_score=.9) or _ocr_texts_from_detail(detail) != [str(expected)]
+                or hits[0]["text"] != str(expected)):
+            return None
+    observed = int(hits[0]["text"])
+    return observed if not _is_stopping(context) and field.matches(observed) else None
+
+
 def _manual_two_city_read_product_icon_lot_by_row(
     context: Context,
     page_index: int,
@@ -10232,6 +10270,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
     *,
     image: Any = None,
     expected_lot: Any = None,
+    page_has_digits: bool = False,
 ) -> dict[str, Any]:
     roi = _manual_two_city_product_icon_lot_row_roi(center_y)
     if roi is None:
@@ -10244,6 +10283,9 @@ def _manual_two_city_read_product_icon_lot_by_row(
     page_image = image if image is not None else _manual_two_city_screencap(context)
     digit_rois = _manual_two_city_product_icon_lot_digit_rois(center_y, expected_lot)
     digit_roi = digit_rois[0] if digit_rois else None
+    expected = _manual_two_city_positive_int(expected_lot)
+    field = shelf_lot(image, digit_roi[1]) if digit_roi and 0 < expected < 10 else None
+    truncated: set[str] = set()
     digit_roi_attempts: list[dict[str, Any]] = []
     direct_digit_ocr: dict[str, Any] | None = None
     scaled_digit_ocr: dict[str, Any] | None = None
@@ -10253,6 +10295,20 @@ def _manual_two_city_read_product_icon_lot_by_row(
         "reason": "no_candidate_attempted",
         "candidates": [],
     }
+
+    def select(*, allow_single_expected: bool = False) -> dict[str, Any]:
+        # Rescaling or widening the crop can repeat the exact same suffix.
+        result = _manual_two_city_select_product_lot_candidates(
+            [c for c in lot_candidates if str(c["value"]) not in truncated] if truncated else lot_candidates,
+            expected_lot, allow_single_expected=allow_single_expected,
+        )
+        if truncated and field:
+            result["truncated"] = sorted(truncated)
+            selected = result.get("selected")
+            if selected and (selected["independent_votes"] < 2
+                             or not field.covers_suffixes(selected["value"], truncated)):
+                result.update(buy_lot=None, selected=None, reason="incomplete_icon_lot")
+        return result
 
     def selected_digit_result(selection: dict[str, Any], selected_roi: list[int] | None) -> dict[str, Any]:
         value = _manual_two_city_positive_int(selection.get("buy_lot"))
@@ -10284,6 +10340,15 @@ def _manual_two_city_read_product_icon_lot_by_row(
                 direct_value = int(direct_digit_ocr.get("buy_lot") or 0)
             except (TypeError, ValueError):
                 direct_value = 0
+            if field and _manual_two_city_product_scan_buy_lot_plausible(direct_value, expected):
+                truncated.update(field.clipped_suffixes(direct_value, direct_digit_ocr.get("entries") or []))
+            if str(direct_value) in truncated:
+                # "8" and "08" from the same 108 are both suffixes. Leave
+                # the complete amount to the existing independent crops.
+                direct_digit_ocr["reason"] = "missing_prefix"
+                direct_digit_ocr["truncated_value"] = direct_value
+                direct_digit_ocr["buy_lot"] = None
+                direct_value = 0
             direct_expected_trusted = _manual_two_city_product_scan_buy_lot_trusted(direct_value, expected_lot)
             direct_trusted = _manual_two_city_product_scan_observed_buy_lot_acceptable(direct_value)
             direct_plausible = _manual_two_city_product_scan_buy_lot_plausible(direct_value, expected_lot)
@@ -10299,10 +10364,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
                         "source": f"direct:{attempt_index}",
                     }
                 )
-            candidate_selection = _manual_two_city_select_product_lot_candidates(
-                lot_candidates,
-                expected_lot,
-            )
+            candidate_selection = select()
             if _manual_two_city_positive_int(candidate_selection.get("buy_lot")) > 0:
                 return selected_digit_result(candidate_selection, digit_roi_item)
 
@@ -10351,18 +10413,11 @@ def _manual_two_city_read_product_icon_lot_by_row(
                         "source": f"scaled:{attempt_index}:selected",
                     }
                 )
-            candidate_selection = _manual_two_city_select_product_lot_candidates(
-                lot_candidates,
-                expected_lot,
-            )
+            candidate_selection = select()
             if _manual_two_city_positive_int(candidate_selection.get("buy_lot")) > 0:
                 return selected_digit_result(candidate_selection, digit_roi_item)
 
-        candidate_selection = _manual_two_city_select_product_lot_candidates(
-            lot_candidates,
-            expected_lot,
-            allow_single_expected=True,
-        )
+        candidate_selection = select(allow_single_expected=True)
         if _manual_two_city_positive_int(candidate_selection.get("buy_lot")) > 0:
             return selected_digit_result(candidate_selection, digit_roi)
 
@@ -10385,11 +10440,17 @@ def _manual_two_city_read_product_icon_lot_by_row(
     raw_value = _manual_two_city_positive_int(value)
     if _manual_two_city_product_scan_observed_buy_lot_acceptable(raw_value):
         lot_candidates.append({"value": raw_value, "source": "row_ocr"})
-    candidate_selection = _manual_two_city_select_product_lot_candidates(
-        lot_candidates,
-        expected_lot,
-        allow_single_expected=True,
-    )
+    if (field and not page_has_digits and not lot_candidates and not any(re.search(r"\d", s) for s in texts)
+            and not any((a.get("scaled_digit_ocr") or {}).get("unresolved_digits")
+                        or any(re.search(r"\d", s) for s in a["direct_digit_ocr"].get("texts", []))
+                        for a in digit_roi_attempts)):
+        raw_value = _manual_two_city_missing_stock_digit(
+            context, f"ManualTwoCityStock{page_index:03d}_{row_index:02d}", image, good, float(center_y),
+            field, expected,
+        )
+        if raw_value:
+            lot_candidates.append({"value": raw_value, "source": "icon_line"})
+    candidate_selection = select(allow_single_expected=True)
     selected_value = _manual_two_city_positive_int(candidate_selection.get("buy_lot"))
     return {
         "good": good,
@@ -15380,6 +15441,11 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     item.get("center_y"),
                     image=row_lot_image,
                     expected_lot=expected_buy_lot_int,
+                    page_has_digits=bool(existing_buy_lot) or (
+                        0 < expected_buy_lot_int < 10 and has_stock_digits(
+                            entries + icon_lot_entries, float(item["center_y"]),
+                        )
+                    ),
                 )
                 row_lot_debug.append(debug)
                 try:
