@@ -150,5 +150,5 @@ Agent 启动时及运行期间每 5 分钟清理一次 `debug/on_error` 中的�
 ## 加入我们
 
 - MaaResonance 问题反馈：[Issues](https://github.com/DaiMao204/MaaResonance/issues)
-- MaaFramework 开发交流 QQ 群：595990173
+- 交流 QQ 群：1002681865
 - 反馈问题时，请写明版本、控制器、任务名、出错时间与复现步骤，附上已遮挡账号等个人信息的 MXU 日志、任务配置和截图。
