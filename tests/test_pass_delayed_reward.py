@@ -144,6 +144,105 @@ class PassNavigationTest(unittest.TestCase):
         self.assertIn((110, 234), taps)
         self.assertFalse(result.success)
 
+    def test_empty_slot_probe_finishes_when_animated_title_roi_keeps_same_pass(self):
+        # Real 2026-12-23 PC log: 3 passes claimed (无尽童话 -> 自箱庭来 -> 童真之旅),
+        # then probing empty slot (110, 394) stays on 童真之旅 while animated title ROI
+        # still differs by >= 8.0 across frames.
+        titles = ("无尽童话", "自箱庭来", "童真之旅")
+        replay = PassReplay(3)
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        taps = []
+        probe_frame_idx = 0
+
+        def capture(_ctx):
+            nonlocal probe_frame_idx
+            img = replay.capture(_ctx)
+            if replay.last_probe:
+                probe_frame_idx += 1
+                img[488:553, 70:280] = (probe_frame_idx * 37) % 250
+            return img
+
+        def ocr(_, img, tag, roi):
+            if roi == daily.PASS_TITLE_ROI:
+                return [dict(text=titles[replay.slot], box=[96, 497, 162, 48], score=.99)]
+            if roi == daily.PASS_SIDEBAR_ROI:
+                if replay.slot == 0:
+                    return [
+                        dict(text="自箱庭来", box=[29, 244, 58, 14], score=.99),
+                        dict(text="童真之旅", box=[28, 316, 62, 18], score=.99),
+                    ]
+                if replay.slot == 1:
+                    return [dict(text="童真之放", box=[30, 316, 54, 18], score=.95)]
+                return []
+            return replay.rows.get(roi, [])
+
+        with (
+            redirect_stdout(StringIO()) as log,
+            patch.object(daily, "_open_drawer", return_value=(object(), [])),
+            patch.object(daily, "safe_screencap", side_effect=capture),
+            patch.object(daily, "_ocr_roi", side_effect=ocr),
+            patch.object(daily, "_tap_point", side_effect=lambda _, tag, pt: taps.append(pt) or True),
+            patch.object(daily, "sleep_with_stop", return_value=True),
+            patch.object(daily, "_dismiss_reward_popup_if_present", return_value=True),
+            patch.object(daily, "_return_to_lobby", return_value=True) as ret_lobby,
+        ):
+            result = daily.DailyRoutineBattlePassAction().run(ctx, SimpleNamespace(node_name="DailyClaimBattlePassStep"))
+        self.assertTrue(result.success)
+        self.assertIn((110, 394), taps)
+        ret_lobby.assert_called_once()
+        self.assertNotIn("未确认切换到通行证", log.getvalue())
+
+    def test_empty_slot_probe_still_fails_when_animated_probe_loses_current_title(self):
+        for case, probe_title_rows in (
+            ("blank_title", []),
+            ("low_score", [dict(text="童真之旅", box=[96, 497, 162, 48], score=.55)]),
+            ("different_title", [dict(text="未知新册", box=[96, 497, 162, 48], score=.99)]),
+            ("truncated_title", [dict(text="之旅", box=[96, 497, 162, 48], score=.99)]),
+            ("similar_title", [dict(text="童话之旅", box=[96, 497, 162, 48], score=.99)]),
+        ):
+            with self.subTest(case=case):
+                replay = PassReplay(1)
+                ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+                probe_frame_idx = 0
+                taps = []
+
+                def capture(_ctx):
+                    nonlocal probe_frame_idx
+                    img = replay.capture(_ctx)
+                    if replay.last_probe:
+                        probe_frame_idx += 1
+                        img[488:553, 70:280] = (probe_frame_idx * 41) % 250
+                    return img
+
+                def ocr(_, img, tag, roi):
+                    if roi == daily.PASS_TITLE_ROI:
+                        # Only the new, unvisited name appears on the final recheck.
+                        # Other cases persist across all five simulated probe frames.
+                        if replay.last_probe and (case != "different_title" or tag.endswith("LastSlotTitle")):
+                            return probe_title_rows
+                        return [dict(text="童真之旅", box=[96, 497, 162, 48], score=.99)]
+                    if roi == daily.PASS_SIDEBAR_ROI:
+                        return []
+                    return replay.rows.get(roi, [])
+
+                with (
+                    redirect_stdout(StringIO()),
+                    patch.object(daily, "_open_drawer", return_value=(object(), [])),
+                    patch.object(daily, "safe_screencap", side_effect=capture),
+                    patch.object(daily, "_ocr_roi", side_effect=ocr),
+                    patch.object(daily, "_tap_point", side_effect=lambda _, tag, pt: taps.append(pt) or True),
+                    patch.object(daily, "sleep_with_stop", return_value=True),
+                    patch.object(daily, "_dismiss_reward_popup_if_present", return_value=True),
+                    patch.object(daily, "_return_to_lobby", return_value=True) as ret_lobby,
+                ):
+                    result = daily.DailyRoutineBattlePassAction().run(
+                        ctx, SimpleNamespace(node_name="DailyClaimBattlePassStep")
+                    )
+                self.assertFalse(result.success)
+                self.assertEqual(probe_frame_idx, 5)
+                self.assertEqual(taps, [(155, 545), (706, 668), self.weekly_pt, self.tier_pt, (110, 318)])
+                ret_lobby.assert_not_called()
+
     def test_no_action_under_obstruction_or_unknown_content(self):
         for blocked in (None, BLANK, POPUP, HINT, pass_frame("conflict"), pass_frame("mixed"),
                         pass_frame(ready=False, button=BUTTON), pass_frame("rewards", ready=False)):

@@ -1,6 +1,7 @@
 """Replay the delayed lobby and terminal frames seen on PC and MuMu."""
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -121,3 +122,163 @@ class SecurityAgencyEntryTest(unittest.TestCase):
         self.assertEqual(PIPE["SecurityAgencyRemoteTabs"]["roi"], list(agency.SECURITY_REMOTE_MARKER_ROI))
         self.assertEqual(PIPE["SecurityAgencyRemoteReward"]["roi"], list(agency.SECURITY_REMOTE_REWARD_ROI))
         self.assertEqual(PIPE["SecurityAgencyLocalTitle"]["roi"], list(agency.SECURITY_TITLE_ROI))
+
+    def test_lobby_waits_for_terminal_button_without_restarting_the_loop(self):
+        lobby = PIPE["SecurityAgencyLobbyEnterTerminal"]
+        # A persistent OCR miss must exhaust this node's budget. A DirectHit
+        # fallback to the main loop would reset the timeout on every frame.
+        self.assertEqual(lobby["next"], [
+            "[JumpBack]CommonNetworkPoorGuard",
+            "SecurityAgencyRemoteReady",
+            "SecurityAgencyTerminalEnter",
+            "SecurityAgencyLobbyClickTerminal",
+        ])
+        self.assertGreater(lobby["rate_limit"], 0)
+        self.assertLess(lobby["rate_limit"], lobby["timeout"])
+        self.assertLess(lobby["timeout"], 20000)
+        stop, = lobby["on_error"]
+        self.assertEqual(PIPE[stop]["custom_action"], "combat_task_failed")
+        self.assertFalse(PIPE[stop].get("next") or PIPE[stop].get("on_error"))
+
+    def test_lobby_terminal_entry_excludes_quest_tracker_text(self):
+        click = PIPE["SecurityAgencyLobbyClickTerminal"]
+        self.assertEqual(click["recognition"], "And")
+        self.assertIn("SecurityAgencyLobbyEnterTerminal", click["all_of"])
+        node = PIPE[click["all_of"][click["box_index"]]]
+        self.assertEqual(node["recognition"], "OCR")
+        rx, ry, rw, rh = node["roi"]
+        patterns = [re.compile(p) for p in node["expected"]]
+
+        def inside_roi(box):
+            x, y, w, h = box
+            return x >= rx and y >= ry and (x + w) <= (rx + rw) and (y + h) <= (ry + rh)
+
+        # Real 2026-12-23 PC log: quest tracker line at [1045, 280, 104, 13] sat above the button.
+        self.assertFalse(inside_roi([1045, 280, 104, 13]))
+        for label in ("前往作战终端", "点击前往作战终端", "任务：前往作战终端",
+                      "前往作战终端 C.R.B.S.E.", "作战终端任务", "C.R.B.S.E. 0/1"):
+            self.assertFalse(any(p.search(label) for p in patterns), label)
+
+        # Real button boxes from 2026-12-23 PC log, plus shifted position without a city visit button.
+        for box in ([1149, 394, 86, 27], [1150, 418, 71, 17], [1149, 340, 86, 27]):
+            self.assertTrue(inside_roi(box), box)
+        # The trailing dot and combined Chinese/English boxes are simulated.
+        for label in ("作战终端", " 作战终端 ", "C.R.B.S.E", "CRBSE", "C.R.B.S.E.",
+                      "作战终端 C.R.B.S.E", "作战终端C.R.B.S.E."):
+            with self.subTest(label=label):
+                self.assertTrue(any(p.search(label) for p in patterns), label)
+
+    def test_local_reputation_stops_cleanly_when_remote_city_is_cleared(self):
+        # Real 2026-12-23 PC Win32 log: LocalReputation run on remote hub finished
+        # the last crisis boss in 贡露城, leaving the right side empty.
+        cleared_frame = {
+            agency.SECURITY_TITLE_ROI: [
+                {"text": "中心", "box": [140, 599, 43, 21], "score": 0.998},
+                {"text": "LOCK", "box": [248, 550, 58, 29], "score": 0.986},
+            ],
+            agency.SECURITY_REMOTE_MARKER_ROI: [
+                {"text": "驱逐任务", "box": [109, 655, 84, 26], "score": 0.999},
+                {"text": "悬赏任务", "box": [316, 652, 80, 26], "score": 0.964},
+            ],
+            agency.SECURITY_REMOTE_REWARD_ROI: [
+                {"text": "查看驱逐进度奖励", "box": [878, 17, 166, 28], "score": 0.999},
+            ],
+            agency.SECURITY_FIGHT_BTN_ROI: [],
+            agency.SECURITY_TABS_ROI: [],
+            agency.SECURITY_CITY_LIST_ROI: [
+                {"text": "曼德矿场", "box": [117, 236, 95, 25], "score": 0.999},
+                {"text": "驱逐进度0%", "box": [338, 241, 113, 26], "score": 0.999},
+                {"text": "贡露城", "box": [117, 355, 78, 25], "score": 0.999},
+                {"text": "驱逐进度100%", "box": [309, 360, 144, 30], "score": 0.999},
+            ],
+        }
+        loading_frame = {**cleared_frame, agency.SECURITY_CITY_LIST_ROI: []}
+        delayed_fight_frame = {
+            **cleared_frame,
+            agency.SECURITY_FIGHT_BTN_ROI: [{"text": "前往作战", "box": [941, 530, 125, 31], "score": 0.95}],
+        }
+
+        # Replay the original PC OCR with synthetic selection arrows. Each frame
+        # supplies its own highlights and text independently of attempted input.
+        def frame(selected=(1,), *, rows=cleared_frame, bounty=False):
+            image = np.zeros((720, 1280, 3), dtype=np.uint8)
+            for index in selected:
+                cy = (254, 375)[index]
+                image[cy - 10:cy + 10, 436:456] = (20, 220, 250)
+            if bounty:
+                image[655:695, 265:415] = 255
+            return image, rows
+
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        arg = SimpleNamespace(
+            node_name="SecurityAgencySwitchTab", task_detail=SimpleNamespace(task_id=4242),
+            custom_action_param={"stop_when_all_complete": True},
+            custom_recognition_param={"stop_when_all_complete": True},
+        )
+        reco = agency.SecurityAgencyProgressCompleteRecognition()
+        action = agency.SecurityAgencySwitchTabAction()
+        complete = agency.SecurityAgencyExpulsionCompleteRecognition()
+
+        cities = cleared_frame[agency.SECURITY_CITY_LIST_ROI]
+
+        def with_cities(rows, selected=(1,)):
+            return frame(selected, rows={**cleared_frame, agency.SECURITY_CITY_LIST_ROI: rows})
+
+        def analyze(snapshot, *, stop=True):
+            arg.image, rows = snapshot
+            arg.custom_recognition_param = {"stop_when_all_complete": stop}
+            with patch.object(agency, "_ocr_roi", side_effect=lambda c, img, n, roi, **kw: rows.get(roi, [])):
+                return reco.analyze(ctx, arg)
+
+        cleared = frame()
+        self.assertTrue(analyze(cleared).detail.get("remote_city_cleared"))
+        self.assertEqual(analyze(cleared, stop=False).detail["reason"], "remote_city_cleared_stop_disabled")
+        incomplete = frame((0,))  # 曼德矿场 0%, while 贡露城 is 100%.
+        other = with_cities([cities[0], dict(cities[1], text="驱逐进度100%"), *cities[2:]], (0,))
+        self.assertIsNotNone(analyze(other).box)
+        delayed = frame(rows=delayed_fight_frame)
+        for label, sample in (
+            ("loading", frame(rows=loading_frame)), ("unselected 100%", incomplete),
+            ("no selection", frame(())), ("two selections", frame((0, 1))),
+            ("missing name", with_cities([*cities[:2], cities[3]])),
+            ("weak progress", with_cities([*cities[:3], dict(cities[3], score=.2)])),
+            ("conflict", with_cities([*cities, dict(cities[3], text="驱逐进度0%")])),
+            ("bounty view", frame(bounty=True)), ("fight visible", delayed),
+            ("mission progress", frame(rows={**cleared_frame, agency.SECURITY_PROGRESS_ROI: [
+                {"text": "67%", "box": [1128, 189, 109, 59]}]})),
+        ):
+            with self.subTest(label=label):
+                self.assertIsNone(analyze(sample).box)
+
+        def run(first, second, *, stopped=False):
+            by_image = {id(img): rows for img, rows in (first, second)}
+
+            def ocr(_ctx, img, _tag, roi, **kw):
+                if img is second[0] and stopped:
+                    ctx.tasker.stopping = True
+                return by_image[id(img)].get(roi, [])
+
+            ctx.tasker.stopping = False
+            with (
+                patch.object(agency, "_ALL_100_VERIFIED_TASKS", set()),
+                patch.object(agency, "_EXPULSION_COMPLETE_TASKS", {}),
+                patch.object(agency, "safe_screencap", side_effect=[first[0], second[0]]),
+                patch.object(agency, "_ocr_roi", side_effect=ocr),
+                patch.object(agency, "sleep_with_stop", return_value=True),
+                patch.object(agency, "_tap_point") as tap,
+                patch.object(agency, "_swipe_points") as swipe,
+            ):
+                ok = action.run(ctx, arg)
+                done = complete.analyze(ctx, arg)
+                self.assertIsNone(complete.analyze(ctx, arg))
+                tap.assert_not_called()
+                swipe.assert_not_called()
+                return ok, done is not None
+
+        self.assertEqual(run(cleared, frame()), (True, True))
+        self.assertEqual(run(cleared, delayed), (True, False))
+        self.assertEqual(run(incomplete, frame((0,))), (False, False))
+        self.assertEqual(run(cleared, other), (False, False))
+        self.assertEqual(run(cleared, frame(())), (False, False))
+        self.assertEqual(run(cleared, (None, {})), (False, False))
+        self.assertEqual(run(cleared, frame(), stopped=True), (False, False))

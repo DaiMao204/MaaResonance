@@ -381,6 +381,7 @@ SECURITY_SETTLE_VICTORY_ROI: tuple[int, int, int, int] = (40, 400, 360, 120)
 SECURITY_SETTLE_NEXT_ROI: tuple[int, int, int, int] = (1040, 500, 240, 220)
 SECURITY_ARREST_MODAL_TEXT_ROI: tuple[int, int, int, int] = (420, 420, 460, 55)
 SECURITY_ARREST_MODAL_OWNED_ROI: tuple[int, int, int, int] = (575, 200, 130, 130)
+SECURITY_ARREST_AMOUNT_ROI: tuple[int, int, int, int] = (570, 335, 140, 65)
 SECURITY_ARREST_PANEL_ROI: tuple[int, int, int, int] = (160, 140, 960, 320)
 SECURITY_ARREST_MAX_POINT: tuple[int, int] = (898, 378)
 SECURITY_ARREST_CANCEL_POINT: tuple[int, int] = (320, 535)
@@ -681,6 +682,23 @@ def detect_selected_city_card(
     return None
 
 
+def selected_completed_city(image_bgr: Any, entries: list[dict[str, Any]]) -> str | None:
+    """Require one highlighted row with a readable name and unambiguous 100% progress."""
+    # Check every row independently. Choosing the strongest of two highlights
+    # would also hide conflicting progress readings on the very same row.
+    selected = [
+        card for card in parse_remote_city_cards(entries)
+        if detect_selected_city_card(image_bgr, [card]) is not None
+    ]
+    if len(selected) != 1 or selected[0]["percent"] != 100:
+        return None
+    card = selected[0]
+    trusted = [row for row in entries if "score" in row and trusted_entry(row, min_score=.85)]
+    if card["city_name"].startswith("row_") or card not in parse_remote_city_cards(trusted):
+        return None
+    return card["city_name"]
+
+
 def matches_bounty_filter(
     *,
     filter_mode: str,
@@ -732,9 +750,14 @@ class ArrestPanel:
     has_max: bool
     unavailable: bool
     capacity_notice: bool = False
+    can_recheck_quantity: bool = False
 
 
-def parse_arrest_panel(entries: list[dict[str, Any]]) -> ArrestPanel:
+def parse_arrest_panel(
+    entries: list[dict[str, Any]],
+    *,
+    amount_entries: list[dict[str, Any]] | None = None,
+) -> ArrestPanel:
     """Identify the warrant selector and all spending evidence on one frame."""
     def inside(row: dict[str, Any], left: int, top: int, right: int, bottom: int) -> bool:
         x, y, w, h = _entry_box(row) or (0, 0, 0, 0)
@@ -749,16 +772,41 @@ def parse_arrest_panel(entries: list[dict[str, Any]]) -> ArrestPanel:
     minimum = any(t == "最少" and inside(r, 340, 335, 428, 410) and trusted(r) for r, t in labels)
     maximum = any(t == "最多" and inside(r, 850, 335, 942, 410) and trusted(r) for r, t in labels)
     amount = [r for r in rows if inside(r, 570, 335, 710, 400)]
-    quantity = read_fraction(amount, min_score=.85, max_digits=2, allow_split=True).value
+    reading = read_fraction(amount, min_score=.85, max_digits=2, allow_split=True)
+    quantity = reading.value
+    # The narrow crop may complete missing or weak text, never discard a
+    # conflict, a malformed field or a readable but out-of-range quantity.
+    can_recheck = reading.status in ("missing", "weak")
+    if can_recheck and amount_entries is not None:
+        local = [r for r in _sorted_entries(amount_entries) if inside(r, 570, 335, 710, 400)]
+        quantity = read_fraction(local, min_score=.85, max_digits=2, allow_split=True).value
+        if quantity and amount:
+            # A weak split digit may change, but a complete fraction or the
+            # legible half of a split fraction must agree with the crop.
+            current, limit = map(str, quantity)
+            parts = sorted(amount, key=lambda r: _entry_box(r)[0])
+            for index, part in enumerate(parts):
+                text = "".join(str(part["text"]).split()).replace("／", "/")
+                if len(parts) == 1 and text == f"{current}/{limit}":
+                    continue
+                expected = (current, current + "/") if index == 0 else (limit, "/" + limit)
+                weak_fragment = not trusted_entry(part, min_score=.85) and re.fullmatch(r"\d{1,2}/?|/\d{1,2}", text)
+                if text != "/" and text not in expected and not weak_fragment:
+                    quantity = None
+                    break
     if quantity and not 1 <= quantity[0] <= quantity[1]:
         quantity = None
     badge = [r for r in rows if inside(r, 582, 278, 709, 328)]
     owned = None
     if len(badge) == 1 and "score" in badge[0] and trusted_entry(badge[0], min_score=.85):
         owned = parse_integer(badge[0]["text"], max_digits=5)
-    identified = "逮捕令" in description and "捕捉" in description and (minimum or maximum)
+    has_warrant_desc = (
+        "逮捕令" in description
+        or ("每消耗" in description and "捕令" in description and "囚犯" in description)
+    )
+    identified = has_warrant_desc and "捕捉" in description and (minimum or maximum)
     # A partial or weak frame may veto a click but cannot authorize spending.
-    visible = any(("逮捕令" in t or "捕捉" in t) and inside(r, 420, 420, 880, 475)
+    visible = any(("逮捕令" in t or "捕捉" in t or ("消耗" in t and "捕令" in t)) and inside(r, 420, 420, 880, 475)
                   or t in ("最少", "最多") and inside(r, 340, 335, 942, 410) for r, t in labels)
     visible = visible or quantity is not None or any(re.search(r"[/／]", str(r["text"])) for r in amount)
     text = "".join(t for r, t in labels if trusted(r))
@@ -770,7 +818,8 @@ def parse_arrest_panel(entries: list[dict[str, Any]]) -> ArrestPanel:
         and "score" in r and trusted_entry(r, min_score=.9)
         for r, t in labels
     )
-    return ArrestPanel(visible, identified, owned, quantity, maximum, unavailable, capacity_notice)
+    return ArrestPanel(visible, identified, owned, quantity, maximum, unavailable, capacity_notice,
+                       can_recheck_quantity=can_recheck and amount_entries is None)
 
 
 def parse_arrest_owned_count(entries: list[dict[str, Any]]) -> int | None:

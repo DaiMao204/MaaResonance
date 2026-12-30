@@ -1350,6 +1350,127 @@ class AutoShopLogicTest(unittest.TestCase):
             self.assertIn("TestChamberNavTapMileageExchange", tapped)
             self.assertIn("TestChamberNavTapMileageExchange1", tapped)
 
+    def test_hq_conflicting_icon_patches_cannot_settle_or_buy_a_weekly_offer(self) -> None:
+        # Synthetic wide price box. The original crop sees a ticket, the shifted crop sees gold.
+        with offline_agent_import():
+            from agent import auto_shop_action as shop
+
+        img = np.full((720, 1280, 3), 28, dtype=np.uint8)
+        _paint_bgr(img, 785, 601, 800, 618, (190, 75, 140))
+        _paint_bgr(img, 830, 605, 837, 621, (30, 150, 190))
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        rules = parse_shop_buy_rules("拉普拉斯协议:周", default_currency="gold")
+        for remaining in (0, 3):
+            rows = [
+                {"text": f"每周限购{remaining}/3", "box": [818, 548, 71, 14]},
+                {"text": "拉普拉斯协议", "box": [789, 569, 111, 20]},
+                {"text": "300000", "box": [806, 600, 95, 30]},
+            ]
+
+            def ocr(_ctx, _frame, _tag, roi):
+                if roi == shop.HQ_BALANCE_ROI:
+                    return [{"text": "197163987", "box": [1000, 100, 90, 20]}]
+                return rows
+
+            with (
+                self.subTest(remaining=remaining),
+                patch.object(shop, "safe_screencap", return_value=img),
+                patch.object(shop, "ocr_roi", side_effect=ocr),
+                patch.object(shop, "swipe_points", return_value=True),
+                patch.object(shop, "sleep_with_stop", return_value=True),
+                patch.object(shop, "tap_point", return_value=True) as tap,
+            ):
+                result = shop._run_black_moon_hq(ctx, "HQ", rules, 3_000_000, False, [], 0)
+                tap.assert_not_called()
+                self.assertEqual(result, (False, [], set(), False))
+                self.assertEqual(parse_hq_shop_cards(rows, img)[0]["currency"], "huashi_or_unknown")
+
+    def test_hq_merged_price_does_not_amplify_purple_noise_on_grey_icon(self) -> None:
+        # PC price box from #29 with synthetic pixels, including a small purple fragment.
+        for remaining in (0, 10):
+            rows = [
+                {"text": f"每月限购{remaining}/10", "box": [1147, 548, 81, 14]},
+                {"text": "拉普拉斯协议", "box": [1123, 570, 113, 19]},
+                {"text": "20", "box": [1181, 598, 59, 32]},
+            ]
+            with self.subTest(remaining=remaining):
+                img = np.full((720, 1280, 3), 28, dtype=np.uint8)
+                _paint_bgr(img, 1192, 602, 1214, 624, (190, 190, 190))
+                _paint_bgr(img, 1205, 605, 1213, 614, (190, 75, 140))
+                self.assertEqual(parse_hq_shop_cards(rows, img)[0]["currency"], "huashi_or_unknown")
+                _paint_bgr(img, 1192, 602, 1214, 624, (190, 75, 140))
+                self.assertEqual(parse_hq_shop_cards(rows, img)[0]["currency"], "ticket")
+
+    def test_hq_merged_icon_price_box_classifies_dimmed_ticket_and_blocks_huashi(self) -> None:
+        # Real 2026-12-28 PC Win32 log: PaddleOCR merged the purple ticket icon
+        # [1185..1214, 598..628] and price '20' [1216..1238] into one wide box.
+        img_ticket = np.full((720, 1280, 3), 28, dtype=np.uint8)
+        _paint_bgr(img_ticket, 1197, 605, 1213, 622, (120, 48, 86))
+        _paint_bgr(img_ticket, 1200, 608, 1210, 619, (32, 32, 32))
+
+        img_huashi = np.full((720, 1280, 3), 28, dtype=np.uint8)
+        _paint_bgr(img_huashi, 1192, 602, 1214, 624, (190, 190, 190))
+
+        common_card_rows = [
+            {"text": "每月限购0/10", "box": [1147, 548, 81, 14], "score": 0.9908},
+            {"text": "拉普拉斯协议", "box": [1123, 570, 113, 19], "score": 0.9977},
+            {"text": "已售馨", "box": [1060, 590, 52, 24], "score": 0.9796},
+            {"text": "SOLD OUT", "box": [1063, 609, 46, 14], "score": 0.9757},
+        ]
+
+        merged_price_boxes = (
+            ("glued_zeng20", {"text": "赠20", "box": [1184, 601, 55, 27], "score": 0.6884}),
+            ("glued_yuan20", {"text": "圓20", "box": [1180, 597, 61, 35], "score": 0.6959}),
+            ("wide_20", {"text": "20", "box": [1181, 598, 59, 32], "score": 0.9958}),
+            ("split_20", {"text": "20", "box": [1216, 605, 22, 18], "score": 0.995}),
+        )
+
+        for label, price_row in merged_price_boxes:
+            with self.subTest(case=label):
+                cards = parse_hq_shop_cards([*common_card_rows, price_row], img_ticket)
+                self.assertEqual(len(cards), 1)
+                card = cards[0]
+                self.assertEqual(card["name"], "拉普拉斯协议")
+                self.assertEqual(card["period"], "monthly")
+                self.assertTrue(card["sold_out"])
+                self.assertEqual(card["unit_cost"], 20)
+                self.assertEqual(card["currency"], "ticket")
+
+                # Counter-example: grey/white huashi icon under the same merged box must stay blocked.
+                huashi_cards = parse_hq_shop_cards([*common_card_rows, price_row], img_huashi)
+                self.assertEqual(len(huashi_cards), 1)
+                self.assertEqual(huashi_cards[0]["currency"], "huashi_or_unknown")
+
+        # Action-level regression: sold-out ticket card is verified without tapping purchase.
+        with offline_agent_import():
+            from agent import auto_shop_action as shop_act
+
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        rules = parse_shop_buy_rules("拉普拉斯协议:月", default_currency="ticket")
+
+        def fake_ocr(_ctx, _img, tag, _roi, **_kw):
+            if "Bal" in tag:
+                return [
+                    {"text": "1303", "box": [860, 100, 45, 20], "score": 0.999},
+                    {"text": "197163987", "box": [1000, 100, 90, 20], "score": 0.999},
+                ]
+            return [*common_card_rows, {"text": "20", "box": [1181, 598, 59, 32], "score": 0.9958}]
+
+        with (
+            patch.object(shop_act, "safe_screencap", return_value=img_ticket),
+            patch.object(shop_act, "ocr_roi", side_effect=fake_ocr),
+            patch.object(shop_act, "swipe_points", return_value=True),
+            patch.object(shop_act, "sleep_with_stop", return_value=True),
+            patch.object(shop_act, "tap_point", return_value=True) as mock_tap,
+        ):
+            ok, logs, periods, partial = shop_act._run_black_moon_hq(ctx, "HQ", [], 3_000_000, True, rules, 0)
+
+        self.assertTrue(ok)
+        self.assertEqual(logs, [])
+        self.assertIn("monthly", periods)
+        self.assertFalse(partial)
+        mock_tap.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

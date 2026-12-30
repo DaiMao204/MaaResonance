@@ -383,12 +383,25 @@ class DailyCompletionEvidenceTest(unittest.TestCase):
             self.assertFalse(nodes[name].get("on_error"))
             self.assertEqual(nodes[nodes[name]["next"][0]]["custom_recognition"], "security_agency_expulsion_complete")
 
+    @staticmethod
+    def _local_expulsion_rows(_context, _image, _tag, roi, **_kwargs):
+        if roi == security.SECURITY_TITLE_ROI:
+            return [{"text": "铁安局"}]
+        if roi == security.SECURITY_TABS_ROI:
+            return [{"text": "100%", "box": [750, 630, 55, 28]}]
+        return []
+
     def test_local_all_100_completes_only_after_two_readable_pages(self):
         self.argv.custom_action_param={"stop_when_all_complete": True}
         stubs=self.stub(security, safe_screencap=object(), _ocr_roi=[{"text":"100%","box":[750,630,55,28]}],
                         _swipe_points=False, sleep_with_stop=True)
         action=security.SecurityAgencySwitchTabAction()
         self.assertFalse(action.run(self.ctx,self.argv))
+        # A percentage alone does not establish that we are on the local page.
+        stubs["_swipe_points"].assert_not_called()
+        stubs["_ocr_roi"].side_effect = self._local_expulsion_rows
+        self.assertFalse(action.run(self.ctx, self.argv))
+        stubs["_swipe_points"].assert_called_once()
         stubs["_swipe_points"].return_value=True
         self.assertTrue(action.run(self.ctx,self.argv))
         check=security.SecurityAgencyExpulsionCompleteRecognition()
@@ -402,8 +415,8 @@ class DailyCompletionEvidenceTest(unittest.TestCase):
         self.mocks.enter_context(patch.object(security, "_EXCLUDED_CITIES_BY_TASK", {}))
         self.mocks.enter_context(patch("builtins.print"))
         self.argv.custom_action_param = {"stop_when_all_complete": True}
-        self.stub(security, safe_screencap=object(), _ocr_roi=[{"text": "100%", "box": [750, 630, 55, 28]}],
-                  _swipe_points=True, sleep_with_stop=True)
+        stubs = self.stub(security, safe_screencap=object(), _ocr_roi=[], _swipe_points=True, sleep_with_stop=True)
+        stubs["_ocr_roi"].side_effect = self._local_expulsion_rows
         action = security.SecurityAgencySwitchTabAction()
         check = security.SecurityAgencyExpulsionCompleteRecognition()
         # Simulate cancellation between recording the receipt and consuming it.

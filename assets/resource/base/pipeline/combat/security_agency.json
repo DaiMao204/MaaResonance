@@ -825,23 +825,42 @@
             140
         ],
         "action": "DoNothing",
+        "rate_limit": 400,
+        "timeout": 11000,
         "next": [
-            "SecurityAgencyLobbyClickTerminal",
-            "SecurityAgencyLoop"
-        ]
+            "[JumpBack]CommonNetworkPoorGuard",
+            "SecurityAgencyRemoteReady",
+            "SecurityAgencyTerminalEnter",
+            "SecurityAgencyLobbyClickTerminal"
+        ],
+        "on_error": ["SecurityAgencyLobbyTerminalMissing"]
     },
-    "SecurityAgencyLobbyClickTerminal": {
+    "SecurityAgencyLobbyTerminalMissing": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "combat_task_failed",
+        "focus": {
+            "Node.Action.Failed": "【自动铁安局】未能确认大厅作战终端入口或目标页面，已停止。"
+        }
+    },
+    "SecurityAgencyLobbyTerminalButton": {
         "recognition": "OCR",
         "expected": [
-            "作战终端",
-            "C.R.B.S.E"
+            "^\\s*作战终端\\s*$",
+            "^\\s*(作战终端\\s*)?C\\.?R\\.?B\\.?S\\.?E\\.?\\s*$"
         ],
         "roi": [
-            960,
-            280,
-            320,
-            180
+            1080,
+            310,
+            200,
+            150
         ],
+        "action": "DoNothing"
+    },
+    "SecurityAgencyLobbyClickTerminal": {
+        "recognition": "And",
+        "all_of": ["SecurityAgencyLobbyTerminalButton", "SecurityAgencyLobbyEnterTerminal"],
+        "box_index": 0,
         "action": "Custom",
         "custom_action": "guarded_click",
         "post_delay": 1000,

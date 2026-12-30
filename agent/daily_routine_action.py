@@ -963,6 +963,24 @@ class DailyRoutineBattlePassAction(CustomAction):
         bottom = _ocr_roi(context, image, f"{prefix}Bot", PASS_BOTTOM_TABS_ROI)
         return is_battle_pass_screen_entries(header, bottom)
 
+    def _same_pass_after_empty_probe(
+        self,
+        context: Context,
+        tag: str,
+        prev_img: Any,
+        frame: Any,
+        current_title: str,
+    ) -> bool:
+        """Confirm a speculative empty-slot tap left the verified current pass active."""
+        if not images_differ_in_roi(prev_img, frame, PASS_TITLE_ROI, threshold=8.0):
+            return True
+        if not current_title:
+            return False
+        observed_title = parse_battle_pass_title(_ocr_roi(context, frame, tag, PASS_TITLE_ROI))
+        # Fuzzy sidebar matching also accepts suffixes and similar names.
+        # Ending the scan requires the same full title after OCR normalization.
+        return observed_title == current_title
+
     def _read_pass_title(self, context: Context, prefix: str, image: Any) -> tuple[Any, str]:
         """Retry uncertain OCR on fresh frames before touching any tabs or sidebar cards."""
         for attempt in range(3):
@@ -1149,6 +1167,7 @@ class DailyRoutineBattlePassAction(CustomAction):
         img, title_0 = self._read_pass_title(context, f"{prefix}Title0", img)
         if img is None:
             return CustomAction.RunResult(success=False)
+        current_title = title_0
         visited_titles: set[str] = {title_0} if title_0 else set()
         if not self._claim_current_pass(context, f"{prefix}_P0", title_0 or "第1本（名称未确认）"):
             return CustomAction.RunResult(success=False)
@@ -1224,14 +1243,19 @@ class DailyRoutineBattlePassAction(CustomAction):
                 # may finish normally. A visible but unreachable pass is unfinished.
                 if not target_label and transition.state == "unverified":
                     last = self._read_tab(context, f"{prefix}LastSlot", transition.frame)
-                    if last and last.name == "rewards" and not images_differ_in_roi(
-                        prev_img, transition.frame, PASS_TITLE_ROI, threshold=8.0,
+                    if last and last.name == "rewards" and self._same_pass_after_empty_probe(
+                        context,
+                        f"{prefix}LastSlotTitle",
+                        prev_img,
+                        transition.frame,
+                        current_title,
                     ):
                         break
                 print(f"[DailyRoutine] 未确认切换到通行证「{target_label or '下一本'}」，停止领取。", flush=True)
                 return CustomAction.RunResult(success=False)
 
             new_title = transition.value
+            current_title = new_title
             visited_titles.add(new_title)
             if target_label:
                 visited_titles.add(target_label)
