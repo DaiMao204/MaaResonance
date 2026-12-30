@@ -1,6 +1,7 @@
 """Replay the delayed lobby and terminal frames seen on PC and MuMu."""
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -121,3 +122,125 @@ class SecurityAgencyEntryTest(unittest.TestCase):
         self.assertEqual(PIPE["SecurityAgencyRemoteTabs"]["roi"], list(agency.SECURITY_REMOTE_MARKER_ROI))
         self.assertEqual(PIPE["SecurityAgencyRemoteReward"]["roi"], list(agency.SECURITY_REMOTE_REWARD_ROI))
         self.assertEqual(PIPE["SecurityAgencyLocalTitle"]["roi"], list(agency.SECURITY_TITLE_ROI))
+
+    def test_lobby_terminal_entry_excludes_quest_tracker_text(self):
+        node = PIPE["SecurityAgencyLobbyClickTerminal"]
+        rx, ry, rw, rh = node["roi"]
+        patterns = [re.compile(p) for p in node["expected"]]
+
+        def inside_roi(box):
+            x, y, w, h = box
+            return x >= rx and y >= ry and (x + w) <= (rx + rw) and (y + h) <= (ry + rh)
+
+        # Real 2026-12-23 PC log: quest tracker line at [1045, 280, 104, 13] sat above the button.
+        self.assertFalse(inside_roi([1045, 280, 104, 13]))
+        for label in ("前往作战终端", "点击前往作战终端", "任务：前往作战终端"):
+            self.assertFalse(any(p.search(label) for p in patterns), label)
+
+        # Real button boxes from 2026-12-23 PC log, plus shifted position without a city visit button.
+        for box in ([1149, 394, 86, 27], [1150, 418, 71, 17], [1149, 340, 86, 27]):
+            self.assertTrue(inside_roi(box), box)
+        for label in ("作战终端", " 作战终端 ", "C.R.B.S.E", "CRBSE"):
+            self.assertTrue(any(p.search(label) for p in patterns), label)
+
+    def test_local_reputation_stops_cleanly_when_remote_city_is_cleared(self):
+        # Real 2026-12-23 PC Win32 log: LocalReputation run on remote hub finished
+        # the last crisis boss in 贡露城, leaving the right side empty.
+        cleared_frame = {
+            agency.SECURITY_TITLE_ROI: [
+                {"text": "中心", "box": [140, 599, 43, 21], "score": 0.998},
+                {"text": "LOCK", "box": [248, 550, 58, 29], "score": 0.986},
+            ],
+            agency.SECURITY_REMOTE_MARKER_ROI: [
+                {"text": "驱逐任务", "box": [109, 655, 84, 26], "score": 0.999},
+                {"text": "悬赏任务", "box": [316, 652, 80, 26], "score": 0.964},
+            ],
+            agency.SECURITY_REMOTE_REWARD_ROI: [
+                {"text": "查看驱逐进度奖励", "box": [878, 17, 166, 28], "score": 0.999},
+            ],
+            agency.SECURITY_FIGHT_BTN_ROI: [],
+            agency.SECURITY_TABS_ROI: [],
+            agency.SECURITY_CITY_LIST_ROI: [
+                {"text": "曼德矿场", "box": [117, 236, 95, 25], "score": 0.999},
+                {"text": "驱逐进度0%", "box": [338, 241, 113, 26], "score": 0.999},
+                {"text": "贡露城", "box": [117, 355, 78, 25], "score": 0.999},
+                {"text": "驱逐进度100%", "box": [309, 360, 144, 30], "score": 0.999},
+            ],
+        }
+        loading_frame = {**cleared_frame, agency.SECURITY_CITY_LIST_ROI: []}
+        delayed_fight_frame = {
+            **cleared_frame,
+            agency.SECURITY_FIGHT_BTN_ROI: [{"text": "前往作战", "box": [941, 530, 125, 31], "score": 0.95}],
+        }
+
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        reco = agency.SecurityAgencyProgressCompleteRecognition()
+        action = agency.SecurityAgencySwitchTabAction()
+        complete = agency.SecurityAgencyExpulsionCompleteRecognition()
+
+        def fake_ocr(_ctx, img, _name, roi, **_kw):
+            return img.get(tuple(roi), [])
+
+        # 1) Cleared remote city triggers progress-complete when stop_when_all_complete=True.
+        with patch.object(agency, "_ocr_roi", side_effect=fake_ocr):
+            res = reco.analyze(
+                ctx,
+                SimpleNamespace(
+                    node_name="SecurityAgencySwitchTab",
+                    image=cleared_frame,
+                    custom_recognition_param=json.dumps({"stop_when_all_complete": True}),
+                ),
+            )
+            self.assertIsNotNone(res.box)
+            self.assertTrue(res.detail.get("remote_city_cleared"))
+
+            # Counter-example: loading frame without any 100% city card must not stop.
+            res_loading = reco.analyze(
+                ctx,
+                SimpleNamespace(
+                    node_name="SecurityAgencySwitchTab",
+                    image=loading_frame,
+                    custom_recognition_param=json.dumps({"stop_when_all_complete": True}),
+                ),
+            )
+            self.assertIsNone(res_loading.box)
+
+            # Counter-example: stop_when_all_complete=False must not trigger stop.
+            res_nostop = reco.analyze(
+                ctx,
+                SimpleNamespace(
+                    node_name="SecurityAgencySwitchTab",
+                    image=cleared_frame,
+                    custom_recognition_param=json.dumps({"stop_when_all_complete": False}),
+                ),
+            )
+            self.assertIsNone(res_nostop.box)
+
+        # 2) Action double-checks across two captures before recording completion.
+        arg = SimpleNamespace(
+            node_name="SecurityAgencySwitchTab",
+            task_detail=SimpleNamespace(task_id=4242),
+            custom_action_param=json.dumps({"stop_when_all_complete": True}),
+        )
+        frames = iter([cleared_frame, cleared_frame])
+        with (
+            patch.dict(agency._EXPULSION_COMPLETE_TASKS, clear=True),
+            patch.object(agency, "safe_screencap", side_effect=lambda _c: next(frames)),
+            patch.object(agency, "_ocr_roi", side_effect=fake_ocr),
+            patch.object(agency, "sleep_with_stop", return_value=True),
+        ):
+            self.assertTrue(action.run(ctx, arg))
+            done = complete.analyze(ctx, arg)
+            self.assertIsNotNone(done.box)
+
+        # Counter-example: if '前往作战' fades in on the second capture, do NOT mark complete.
+        frames_fadein = iter([cleared_frame, delayed_fight_frame])
+        with (
+            patch.dict(agency._EXPULSION_COMPLETE_TASKS, clear=True),
+            patch.object(agency, "safe_screencap", side_effect=lambda _c: next(frames_fadein)),
+            patch.object(agency, "_ocr_roi", side_effect=fake_ocr),
+            patch.object(agency, "sleep_with_stop", return_value=True),
+        ):
+            self.assertTrue(action.run(ctx, arg))
+            done = complete.analyze(ctx, arg)
+            self.assertIsNone(done)

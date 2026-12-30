@@ -833,14 +833,14 @@
     "SecurityAgencyLobbyClickTerminal": {
         "recognition": "OCR",
         "expected": [
-            "作战终端",
-            "C.R.B.S.E"
+            "^\\s*作战终端\\s*$",
+            "^\\s*C\\.?R\\.?B\\.?S\\.?E\\s*$"
         ],
         "roi": [
-            960,
-            280,
-            320,
-            180
+            1080,
+            310,
+            200,
+            150
         ],
         "action": "Custom",
         "custom_action": "guarded_click",
