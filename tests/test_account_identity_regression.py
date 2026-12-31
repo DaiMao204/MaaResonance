@@ -7,7 +7,7 @@ import unittest
 from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.test_trade_runtime_fix import trade
 from maa_resonance.logic import manual_trade
@@ -243,6 +243,95 @@ class AccountIdentityRegressionTest(unittest.TestCase):
                         self.assertNotIn(("9876543210",), [call.args for call in load.call_args_list])
                         if not confirmed:
                             self.save_profile.assert_not_called()
+
+    def test_dash_label_is_only_a_cross_check_and_cannot_override_switch(self) -> None:
+        sample = json.loads((ROOT / "tests/fixtures/numeric_ocr/account_uid.json").read_text(encoding="utf-8"))
+        lobby = sample["lobby"]
+        uid = lobby[1]["text"]
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        argv = types.SimpleNamespace(reco_detail={"all": lobby, "filtered": lobby, "best": lobby[0]})
+        for drawer_uid in ("", "9999999999", uid):
+            with (self.subTest(drawer=drawer_uid),
+                  patch.object(trade, "_load_account_config", side_effect=self.account) as load,
+                  patch.object(trade, "_read_uid_via_avatar_drawer", return_value=drawer_uid) as drawer):
+                ok = trade.ManualTwoCityBusinessAccountIdentityReadAction().run(ctx, argv)
+                drawer.assert_called_once()
+                self.assertEqual(ok, drawer_uid == uid)
+                if ok:
+                    load.assert_called_once_with(uid)
+                else:
+                    load.assert_not_called()
+                    self.assertFalse(self.state["account_identity_confirmed"])
+                    self.assertEqual(trade._PROFILE_UID, "")
+                    self.save_profile.assert_not_called()
+
+    def test_lobby_hint_and_weak_drawer_tail_use_only_this_run_before_binding(self) -> None:
+        sample = json.loads((ROOT / "tests/fixtures/numeric_ocr/account_uid.json").read_text(encoding="utf-8"))
+        uid = sample["lobby"][1]["text"]
+        raw = sample["drawer"]
+        line = sample["replays"][0]["line"]
+        # Simulate only the frame capture and OCR responses, leaving both parsers in the path.
+        responses = [
+            types.SimpleNamespace(all_results=sample["lobby"][::-1]),
+            types.SimpleNamespace(all_results=raw, filtered_results=raw[:2]),
+            types.SimpleNamespace(hit=True, all_results=[line], filtered_results=[line]),
+        ]
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False), run_recognition=Mock(side_effect=responses))
+        with (patch.object(trade, "_raw_screencap", return_value=object()),
+              patch("agent.utils.lobby_nav.open_drawer", return_value=(object(), [])),
+              patch("agent.utils.lobby_nav.return_to_lobby", return_value=True) as restore,
+              patch.object(trade, "_load_account_config", side_effect=self.account) as load):
+            self.assertTrue(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(ctx, self.argv))
+            self.assertEqual([call.args[0] for call in ctx.run_recognition.call_args_list],
+                             ["AccountProfileMainMapUidOcr", "TradeUidDrawerUid", "TradeUidDrawerUidLine"])
+            restore.assert_called_once()
+            load.assert_called_once_with(uid)
+            self.assertEqual(self.state["account_identity_uid"], uid)
+
+    def test_confident_main_and_drawer_conflict_cannot_select_another_account(self) -> None:
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        entry = {"text": "UID:22222222", "score": .99, "box": [123, 706, 74, 9]}
+        argv = types.SimpleNamespace(reco_detail={"all": [entry], "filtered": [entry], "best": entry})
+        with (patch.object(trade, "_load_account_config", return_value={}) as load,
+              patch.object(trade, "_read_uid_via_avatar_drawer", return_value="33333333")):
+            self.assertFalse(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(ctx, argv))
+            self.assertTrue(self.state["account_identity_failed"])
+            self.assertNotIn(("33333333",), [call.args for call in load.call_args_list])
+            self.save_profile.assert_not_called()
+
+    def test_other_digits_cannot_downgrade_a_confident_main_uid(self) -> None:
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        main = {"text": "UID:2222222222", "score": .99, "box": [123, 706, 74, 9]}
+        weak = {"text": "444444", "score": .18, "box": [203, 706, 42, 9]}
+        second = dict(main, text="UID:3333333333")
+        for other in (weak, second):
+            filtered = [main] if other == weak else [main, other]
+            argv = types.SimpleNamespace(reco_detail={"all": [main, other], "filtered": filtered, "best": main})
+            with (self.subTest(other=other),
+                  patch.object(trade, "_load_account_config", return_value={}) as load,
+                  patch.object(trade, "_read_uid_via_avatar_drawer", return_value="3333333333")):
+                self.assertFalse(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(ctx, argv))
+                self.assertTrue(self.state["account_identity_failed"])
+                self.assertEqual(trade._PROFILE_UID, "")
+                self.assertNotIn(("3333333333",), [call.args for call in load.call_args_list])
+                self.save_profile.assert_not_called()
+
+    def test_clean_mumu_map_stays_fast_but_unscored_map_cannot_use_an_account_cache(self) -> None:
+        sample = json.loads((ROOT / "tests/fixtures/numeric_ocr/account_uid.json").read_text(encoding="utf-8"))
+        ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))
+        main = sample["mumu_lobby"][0]
+        uid = sample["mumu_drawer"][1]["text"]
+        for score in (main["score"], None, float("nan"), float("inf"), 1.1, True, "invalid"):
+            valid = score == main["score"]
+            entry = dict(main, score=score)
+            argv = types.SimpleNamespace(reco_detail={"all": [entry], "filtered": [entry], "best": entry})
+            with (self.subTest(score=score),
+                  patch.object(trade, "_load_account_config", return_value=self.account(uid)),
+                  patch.object(trade, "_read_uid_via_avatar_drawer", return_value="") as drawer):
+                self.assertEqual(trade.ManualTwoCityBusinessAccountIdentityReadAction().run(ctx, argv), valid)
+                self.assertEqual(drawer.call_count, int(not valid))
+                self.assertEqual(trade._PROFILE_UID, uid if valid else "")
+                self.save_profile.assert_not_called()
 
     def test_required_drawer_failure_rejects_even_a_well_formed_uid(self) -> None:
         ctx = types.SimpleNamespace(tasker=types.SimpleNamespace(stopping=False))

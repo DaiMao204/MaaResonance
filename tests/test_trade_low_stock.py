@@ -192,6 +192,38 @@ class LowStockCompletionTests(unittest.TestCase):
         self.assertFalse(self.observe.call_args.kwargs["mark_read"])
         self.assertFalse(self.observe.call_args.kwargs["product_buy_lots"])
 
+    def test_digit_dispute_survives_cached_lot_and_stale_position_until_rechecked(self):
+        self.cache(66)
+        dispute = {"digit_conflict": True, "reason": "stock_digit_conflict"}
+        pages = [{"records": [{"good": "香水", "row_lot_ocr": {"candidate_selection": dispute}}]}]
+        self.state.update(product_scan_pages=pages, product_scan_buy_lots={"香水": 66, "火腿": 40})
+        self.assertFalse(self.action.run(None, None))
+        self.assertTrue(self.state["product_scan_retry_missing_trade_fields"]["needed"])
+        self.assertFalse(self.state.get("market_replan_failed"))
+        self.assertFalse(self.observe.call_args.kwargs["product_buy_lots"])
+        self.recalculate.assert_not_called()
+        pages.append({"records": [{"good": "香水", "buy_lot": 66, "buy_lot_trusted": True,
+                                   "row_lot_ocr": {"candidate_selection": {"verified_digits": "66"}}}]})
+        self.assertTrue(self.action.run(None, None))
+        self.recalculate.assert_called_once()
+
+    def test_disputed_digits_stop_at_scan_limit_without_checkout_or_reentry(self):
+        self.cache(66)
+        self.state.update(
+            product_scan_missing_trade_field_retry_count=2,
+            product_scan_buy_lots={"火腿": 40},
+            product_scan_pages=[{"records": [{"good": "香水", "row_lot_ocr": {
+                "candidate_selection": {"digit_conflict": True},
+            }}]}],
+        )
+        self.assertFalse(self.action.run(None, None))
+        self.assertTrue(self.state["market_replan_failed"])
+        self.assertIn("香水", self.state["terminal_reason"])
+        self.assertFalse(self.state["product_scan_retry_missing_trade_fields"]["needed"])
+        self.assertFalse(self.observe.call_args.kwargs["mark_read"])
+        self.assertFalse(self.observe.call_args.kwargs["product_buy_lots"])
+        self.recalculate.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

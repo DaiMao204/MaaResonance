@@ -141,6 +141,7 @@ from maa_resonance.logic.daily_routine import (
     is_ribbon_checkin_screen_entries,
     is_tiger_wealth_ranking_entries,
     is_top_home_button_visible,
+    like_counter_ready,
     mail_attachment_state,
     parse_battle_pass_title,
     parse_daily_activity_score,
@@ -170,9 +171,10 @@ def _ocr_roi(
     roi: tuple[int, int, int, int],
 ) -> list[dict[str, Any]]:
     if roi in (CHECKIN_HEADER_ROI, CHECKIN_CARDS_ROI, CHECKIN_RIBBON_DAY_ROI, CHECKIN_RIBBON_STATUS_ROI,
-               CHECKIN_GENERIC_BTN_ROI, REVENUE_LIKE_BADGE_ROI, REVENUE_LIMIT_TOAST_ROI):
+               CHECKIN_GENERIC_BTN_ROI, REVENUE_LIMIT_TOAST_ROI):
         return [e for e in ocr_roi(context, image, node_name, roi, include_score=True) if trusted_entry(e)]
-    if roi in (PASS_TITLE_ROI, PASS_BOTTOM_TABS_ROI, PASS_TASK_SUBTABS_ROI, PASS_HEADER_ROI, PASS_CLAIM_ALL_ROI,
+    if roi in (REVENUE_LIKE_BADGE_ROI,
+               PASS_TITLE_ROI, PASS_BOTTOM_TABS_ROI, PASS_TASK_SUBTABS_ROI, PASS_HEADER_ROI, PASS_CLAIM_ALL_ROI,
                MAIL_BOTTOM_ROI, MAIL_CLAIM_ALL_ROI, MAIL_STATUS_ROI,
                DISPATCH_HEADER_ROI, DISPATCH_CARD_STRIP_ROI, DISPATCH_CLAIM_BTN_ROI, DISPATCH_REPORT_BTN_ROI,
                MALL_WIDE_BAR_ROI, ETERNAL_SUPPLY_HEADER_ROI, ETERNAL_SUPPLY_GRID_ROI, ETERNAL_SUPPLY_STATUS_ROI,
@@ -620,7 +622,7 @@ class DailyRoutineDispatchAction(CustomAction):
 
 @AgentServer.custom_action("daily_routine_revenue_like")
 class DailyRoutineRevenueLikeAction(CustomAction):
-    """Open Revenue Leaderboard, switch to '全部玩家', and like until daily limit (3/3)."""
+    """Open Revenue Leaderboard, switch to '全部玩家', and verify the displayed limit."""
 
     def _enter_revenue_screen(self, context: Context, prefix: str) -> Any | None:
         _return_to_lobby(context, f"{prefix}ToLobby")
@@ -727,6 +729,8 @@ class DailyRoutineRevenueLikeAction(CustomAction):
 
         badge_entries = _ocr_roi(context, img, f"{prefix}InitBadge", REVENUE_LIKE_BADGE_ROI)
         progress = parse_like_progress(badge_entries)
+        if _is_stopping(context):
+            return CustomAction.RunResult(success=False)
         if progress is not None and progress[0] >= progress[1]:
             print(f"[DailyRoutine] 营收排行榜今日点赞已满（{progress[0]}/{progress[1]}），跳过。", flush=True)
             returned = _return_to_lobby(context, f"{prefix}AlreadyDone")
@@ -742,29 +746,56 @@ class DailyRoutineRevenueLikeAction(CustomAction):
         attempts_by_row: dict[int, int] = {}
         swipes = 0
         completed = False
+        awaiting_like = False
+        limit_seen = False
+
+        def observe(frame: Any, index: int) -> tuple[str, tuple[int, int] | None] | None:
+            nonlocal limit_seen
+            tag = f"{prefix}Check{step}_{index}"
+            if _is_stopping(context):
+                return "abort", None
+            current = parse_like_progress(_ocr_roi(context, frame, f"{tag}Badge", REVENUE_LIKE_BADGE_ROI))
+            if _is_stopping(context):
+                return "abort", None
+            toast = has_like_limit_toast(_ocr_roi(context, frame, f"{tag}Toast", REVENUE_LIMIT_TOAST_ROI))
+            limit_seen = limit_seen or toast
+            if current is None:
+                if toast:
+                    return "full", None
+                # A reward may arrive *after* the first post-like screenshot.
+                # Dismiss only a recognized popup, then read a fresh badge.
+                if not _dismiss_reward_popup_if_present(context, tag, frame, max_taps=1):
+                    return "abort", None
+                return None
+            if not like_counter_ready(progress, current, pending=awaiting_like, limit_seen=limit_seen):
+                return None
+            title = _ocr_roi(context, frame, f"{tag}Title", REVENUE_REPORT_TITLE_ROI)
+            tabs = _ocr_roi(context, frame, f"{tag}Tabs", REVENUE_BOTTOM_TABS_ROI)
+            if not is_revenue_ranking_entries(title, tabs):
+                return None
+            if current[0] == current[1]:
+                return "full", current
+            return ("ready", current) if is_all_players_tab_selected(frame) else None
+
+        # At most four confirmed likes and two swipes. Keep the last check
+        # observation-only, including when the final reward obscures the count.
         for step in range(8):
-            if not _dismiss_reward_popup_if_present(context, f"{prefix}StepDismiss{step}"):
+            img, status, aborted = _poll_screen(
+                context, observe, initial_delay=0, interval=.35, max_checks=4,
+            )
+            if aborted or _is_stopping(context) or (status and status[0] == "abort"):
                 return CustomAction.RunResult(success=False)
-            img = safe_screencap(context)
-            if img is None:
-                return CustomAction.RunResult(success=False)
-
-            toast_entries = _ocr_roi(context, img, f"{prefix}Toast{step}", REVENUE_LIMIT_TOAST_ROI)
-            if has_like_limit_toast(toast_entries):
-                print("[DailyRoutine] 检测到「点赞数量已达上限」，排行榜点赞完成。", flush=True)
+            if not status:
+                break
+            result, progress = status
+            if result == "full":
+                evidence = f"{progress[0]}/{progress[1]}" if progress else "点赞数量已达上限"
+                print(f"[DailyRoutine] 营收排行榜点赞完成（{evidence}）。", flush=True)
                 completed = True
                 break
-
-            badge_entries = _ocr_roi(context, img, f"{prefix}Badge{step}", REVENUE_LIKE_BADGE_ROI)
-            cur_progress = parse_like_progress(badge_entries)
-            if cur_progress is not None and cur_progress[0] >= cur_progress[1]:
-                print(
-                    f"[DailyRoutine] 营收排行榜点赞完成（{cur_progress[0]}/{cur_progress[1]}）。",
-                    flush=True,
-                )
-                completed = True
+            if step == 7:
                 break
-
+            awaiting_like = False
             candidates = [
                 pt for pt in find_unliked_leaderboard_points(img) if attempts_by_row.get(pt[1], 0) < 2
             ]
@@ -775,8 +806,7 @@ class DailyRoutineRevenueLikeAction(CustomAction):
                     return CustomAction.RunResult(success=False)
                 if not sleep_with_stop(context, 0.9):
                     return CustomAction.RunResult(success=False)
-                if not _dismiss_reward_popup_if_present(context, f"{prefix}AfterLike{step}"):
-                    return CustomAction.RunResult(success=False)
+                awaiting_like = True
                 continue
 
             if swipes < 2:
@@ -792,19 +822,7 @@ class DailyRoutineRevenueLikeAction(CustomAction):
             break
 
         if not completed:
-            # The final iteration may have submitted a like. Allow a late counter
-            # or toast to arrive without sending another tap.
-            def verify(frame: Any, index: int) -> bool:
-                badge = _ocr_roi(context, frame, f"{prefix}LastBadge{index}", REVENUE_LIKE_BADGE_ROI)
-                return parse_like_progress(badge) == (3, 3) or has_like_limit_toast(
-                    _ocr_roi(context, frame, f"{prefix}LastToast{index}", REVENUE_LIMIT_TOAST_ROI)
-                )
-
-            _, completed, aborted = _poll_screen(context, verify, initial_delay=0.2, interval=0.35, max_checks=3)
-            if aborted:
-                return CustomAction.RunResult(success=False)
-            if not completed:
-                print("[DailyRoutine] 未确认营收排行榜点赞达到上限，停止尝试。", flush=True)
+            print("[DailyRoutine] 未确认营收排行榜点赞达到上限，停止尝试。", flush=True)
         returned = _return_to_lobby(context, f"{prefix}Done")
         return CustomAction.RunResult(success=bool(completed) and returned and not _is_stopping(context))
 

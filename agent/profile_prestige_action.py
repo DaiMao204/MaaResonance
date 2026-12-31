@@ -19,7 +19,7 @@ from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 from maa.agent.agent_server import AgentServer
@@ -40,7 +40,9 @@ from agent.utils.input_guard import (
 from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.numeric_glyphs import matches_numeric_strip, verify_drink_counter
-from maa_resonance.logic.shelf_lot import ShelfLot, has_stock_digits, shelf_lot
+from maa_resonance.logic.shelf_lot import (
+    ShelfLot, StockLine, has_stock_digits, shelf_lot, unresolved_stock_conflicts, verified_stock_line,
+)
 from maa_resonance.logic.numeric_ocr import (
     entry_score, normalize_number, normalize_ratio, parse_amount, parse_cart, parse_fraction, parse_integer,
     read_fraction, selection_count, tax_rate_units, trusted_entry, unique_value,
@@ -50,6 +52,7 @@ from maa_resonance.logic.profile_parser import crew_sort_arrow_down
 from maa_resonance.logic.profile_parser import crew_sort_entry
 from maa_resonance.logic.profile_parser import crew_sort_tap_point
 from maa_resonance.logic.profile_parser import crew_warehouse_readiness
+from maa_resonance.logic.profile_parser import drawer_matches_uid_hint
 from maa_resonance.logic.profile_parser import load_city_names
 from maa_resonance.logic.profile_parser import load_role_names
 from maa_resonance.logic.profile_parser import parse_account_uid
@@ -4959,8 +4962,10 @@ class ManualTwoCityBusinessAccountIdentityMainMapReadyAction(CustomAction):
         return False
 
 
-def _extract_uid_digit_min_score(detail: Any) -> float | None:
-    """Return lowest OCR confidence score among digit-bearing entries in reco_detail."""
+def _extract_uid_digit_min_score(detail: Any, parsed_uid: str | None) -> float | None:
+    """Only boxes containing the parsed UID can affect its confidence."""
+    if not parsed_uid:
+        return None
     scores: list[float] = []
 
     def visit(value: Any) -> None:
@@ -4973,11 +4978,11 @@ def _extract_uid_digit_min_score(detail: Any) -> float | None:
                 text = value.get("text")
             if score is None:
                 score = value.get("score")
-        if text is not None and score is not None and re.search(r"\d{4,}", clean_text(str(text))):
-            try:
-                scores.append(float(score))
-            except (TypeError, ValueError):
-                pass
+        normalized = clean_text(str(text or ""))
+        if normalized and (normalized == parsed_uid or parse_account_uid([normalized]) == parsed_uid):
+            reading = entry_score({"score": score}, require_score=True)
+            if reading is not None:
+                scores.append(reading)
         if isinstance(value, dict):
             for item in value.values():
                 visit(item)
@@ -5036,7 +5041,7 @@ def _resolve_account_uid_texts_with_drawer_fallback(
             texts = _ocr_texts_from_detail(detail)
     parsed = parse_account_uid(texts)
     has_local = bool(_load_account_config(parsed)) if parsed else False
-    min_score = _extract_uid_digit_min_score(detail)
+    min_score = _extract_uid_digit_min_score(detail, parsed)
     if not should_confirm_uid_via_drawer(
         parsed,
         has_local_account=has_local,
@@ -5045,7 +5050,7 @@ def _resolve_account_uid_texts_with_drawer_fallback(
     ):
         return texts
     drawer_uid = _read_uid_via_avatar_drawer(context, prefix)
-    if drawer_uid:
+    if drawer_uid and drawer_matches_uid_hint(texts, drawer_uid, parsed, min_score):
         _append_user_log(
             _manual_two_city_current_task_entry(_manual_two_city_state()),
             f"主界面小字 UID 识别存疑，已通过头像抽屉确认账号 UID：{drawer_uid}。",
@@ -9741,6 +9746,8 @@ def _manual_two_city_reject_conflicting_lots(
     pages: list[dict[str, Any]], buy_lots: dict[str, int], expected_lots: dict[str, int],
 ) -> None:
     """A position match cannot override contrary evidence from a named row."""
+    for good in unresolved_stock_conflicts(pages):
+        buy_lots.pop(good, None)
     suspect = {good for good, lot in buy_lots.items()
                if lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * _manual_two_city_positive_int(expected_lots.get(good)) > 0}
     if not suspect:
@@ -9838,6 +9845,7 @@ def _manual_two_city_named_icon_lots(
         expected = _manual_two_city_positive_int(expected_buy_lots.get(good))
         if (not expected or row.get("status") != PRODUCT_STATUS_NORMAL or row.get("out_of_stock")
                 or ((row.get("row_lot_ocr") or {}).get("candidate_selection") or {}).get("truncated")
+                or ((row.get("row_lot_ocr") or {}).get("candidate_selection") or {}).get("digit_conflict")
                 or not 132 <= y <= 610 or (focus_targets and good not in focus_targets)
                 or _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lots.get(good), expected)):
             continue
@@ -10243,22 +10251,34 @@ def _manual_two_city_missing_stock_digit(
     if (not row or not row["unlocked"] or abs(row["center_y"] - center_y) > 4
             or initial_stock_depleted(entries) or has_stock_digits(entries, center_y)):
         return None
-    # Both left margins include the entire five-digit field. These views
-    # are correlated and yield at most one vote, checked against the pixels.
-    for left in (560, 569):
+    if not field.matches(expected):
+        return None
+    return _confirm_stock_line(context, name, image, StockLine(field.bottom, str(expected)))
+
+
+def _stock_frame_entries(context: Context, name: str, image: Any) -> list[dict[str, Any]]:
+    _, entries, _ = _manual_two_city_ocr_entries_from_image(
+        context, name + "Title", r".+", image, roi=PRODUCT_SCAN_LIST_ROI, include_score=True,
+    )
+    return entries
+
+
+def _confirm_stock_line(
+    context: Context, name: str, image: Any, line: StockLine, *, detected: bool = False,
+) -> int | None:
+    """Pair the widest full-line read with either a verified detector box or a second margin."""
+    rois = line.rois()
+    for roi in (rois[:1] if detected else rois):
         if _is_stopping(context):
             return None
-        roi = [left, field.bottom - 13, 615 - left, 13]
         detail = _manual_two_city_ocr_detail_from_image(
-            context, f"{name}Line{left}", r".+", image, roi=roi, only_rec=True,
+            context, f"{name}Line{roi[0]}", r".+", image, roi=roi, only_rec=True,
         )
-        hits = _ocr_entries_from_detail(detail, include_score=True)
-        if (not getattr(detail, "hit", False) or len(hits) != 1
-                or not trusted_entry(hits[0], min_score=.9) or _ocr_texts_from_detail(detail) != [str(expected)]
-                or hits[0]["text"] != str(expected)):
+        reading = line.check(_ocr_entries_from_detail(detail, include_score=True), roi)
+        if (not getattr(detail, "hit", False) or reading.value is None
+                or _ocr_texts_from_detail(detail) != [line.digits]):
             return None
-    observed = int(hits[0]["text"])
-    return observed if not _is_stopping(context) and field.matches(observed) else None
+    return None if _is_stopping(context) else reading.value
 
 
 def _manual_two_city_read_product_icon_lot_by_row(
@@ -10271,6 +10291,9 @@ def _manual_two_city_read_product_icon_lot_by_row(
     image: Any = None,
     expected_lot: Any = None,
     page_has_digits: bool = False,
+    prior_entries: list[dict[str, Any]] | None = None,
+    recheck: bool = False,
+    frame_entries: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     roi = _manual_two_city_product_icon_lot_row_roi(center_y)
     if roi is None:
@@ -10285,6 +10308,9 @@ def _manual_two_city_read_product_icon_lot_by_row(
     digit_roi = digit_rois[0] if digit_rois else None
     expected = _manual_two_city_positive_int(expected_lot)
     field = shelf_lot(image, digit_roi[1]) if digit_roi and 0 < expected < 10 else None
+    line = verified_stock_line(page_image, digit_roi[1]) if digit_roi and expected > 0 else None
+    line_name = f"ManualTwoCityStock{page_index:03d}_{row_index:02d}"
+    confirmed_line = None
     truncated: set[str] = set()
     digit_roi_attempts: list[dict[str, Any]] = []
     direct_digit_ocr: dict[str, Any] | None = None
@@ -10296,7 +10322,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
         "candidates": [],
     }
 
-    def select(*, allow_single_expected: bool = False) -> dict[str, Any]:
+    def select(*, allow_single_expected: bool = False, wide_entries: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         # Rescaling or widening the crop can repeat the exact same suffix.
         result = _manual_two_city_select_product_lot_candidates(
             [c for c in lot_candidates if str(c["value"]) not in truncated] if truncated else lot_candidates,
@@ -10308,6 +10334,19 @@ def _manual_two_city_read_product_icon_lot_by_row(
             if selected and (selected["independent_votes"] < 2
                              or not field.covers_suffixes(selected["value"], truncated)):
                 result.update(buy_lot=None, selected=None, reason="incomplete_icon_lot")
+        if line and any(str(c["value"]) != line.digits for c in result["candidates"]):
+            # Crop variants can hallucinate another plausible digit. Require
+            # the final detector, full-field recognizer and glyphs to agree.
+            selected = result.get("selected")
+            score = line.detector_score(wide_entries or [])
+            if (selected and selected["independent_votes"] >= 3 and str(result["buy_lot"]) == line.digits
+                    and score is not None and score >= .7
+                    and (confirmed_line or _confirm_stock_line(context, line_name, page_image, line, detected=score >= .9))):
+                result.update(reason="confirmed_stock_line", verified_digits=line.digits)
+            else:
+                result.update(buy_lot=None, selected=None, digit_conflict=True, reason="stock_digit_conflict")
+        elif line and confirmed_line and result["buy_lot"] == confirmed_line:
+            result["verified_digits"] = line.digits
         return result
 
     def selected_digit_result(selection: dict[str, Any], selected_roi: list[int] | None) -> dict[str, Any]:
@@ -10327,6 +10366,23 @@ def _manual_two_city_read_product_icon_lot_by_row(
             "trusted": value > 0,
             "buy_lot": value or None,
         }
+
+    def reject_line(reason: str) -> dict[str, Any]:
+        candidate_selection.update(buy_lot=None, selected=None, digit_conflict=True, reason=reason)
+        return selected_digit_result(candidate_selection, digit_roi)
+
+    if recheck and not line:
+        return reject_line("unconfirmed_stock_line")
+    if line:
+        if _is_stopping(context) or line.conflicts(prior_entries or [], float(center_y)):
+            return reject_line("stock_digit_conflict")
+        current = frame_entries() if frame_entries else _stock_frame_entries(context, line_name, page_image)
+        if _is_stopping(context) or not line.matches_card(current, good, float(center_y)):
+            return reject_line("stock_card_conflict")
+        if recheck:
+            confirmed_line = _confirm_stock_line(context, line_name, page_image, line)
+            if confirmed_line is None:
+                return reject_line("unconfirmed_stock_line")
 
     if page_image is not None:
         for attempt_index, digit_roi_item in enumerate(digit_rois, start=1):
@@ -10367,6 +10423,21 @@ def _manual_two_city_read_product_icon_lot_by_row(
             candidate_selection = select()
             if _manual_two_city_positive_int(candidate_selection.get("buy_lot")) > 0:
                 return selected_digit_result(candidate_selection, digit_roi_item)
+
+        # A full row is cheaper than repeated thresholded crops. Do not let
+        # it overrule a competing direct reading, a partial lot or a large
+        # outlier that requires the ordinary independent confirmation.
+        if (line and not lot_candidates and not truncated
+                and int(line.digits) <= expected * PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO
+                and _manual_two_city_product_scan_buy_lot_plausible(int(line.digits), expected)):
+            if confirmed_line is None:
+                confirmed_line = _confirm_stock_line(context, line_name, page_image, line)
+            if confirmed_line is not None:
+                lot_candidates.append({"value": confirmed_line, "source": "icon_line"})
+                return selected_digit_result(select(allow_single_expected=True), digit_roi)
+            # A failed same-frame check must not be rescued by a weaker
+            # OCR variant or a position-only icon from a different frame.
+            return reject_line("unconfirmed_stock_line")
 
         scaled_attempts = sorted(
             list(enumerate(digit_roi_attempts, start=1)),
@@ -10450,7 +10521,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
         )
         if raw_value:
             lot_candidates.append({"value": raw_value, "source": "icon_line"})
-    candidate_selection = select(allow_single_expected=True)
+    candidate_selection = select(allow_single_expected=True, wide_entries=entries)
     selected_value = _manual_two_city_positive_int(candidate_selection.get("buy_lot"))
     return {
         "good": good,
@@ -15348,6 +15419,8 @@ class ManualTwoCityBusinessProductScanNeededAction(CustomAction):
 @AgentServer.custom_action("manual_two_city_business_product_scan_page")
 class ManualTwoCityBusinessProductScanPageAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        if _is_stopping(context):
+            return False
         params = _argv_param(argv)
         page_index = _int_param(params, "page_index", 1, minimum=1)
         state = _manual_two_city_state()
@@ -15383,12 +15456,13 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
             _manual_two_city_capture_offer_prices(state, _manual_two_city_active_leg(), argv)
         icon_lot_entries: list[dict[str, Any]] = []
         icon_lot_texts: list[str] = []
+        stock_frames: list[Any] = []
         if scan_trade_data:
             _icon_lot_hit, icon_lot_entries, icon_lot_texts = _manual_two_city_ocr_entries(
                 context,
                 f"ManualTwoCityProductScanIconLots{page_index:03d}",
                 r"\d{1,5}",
-                roi=BUY_PAGE_ICON_LOT_ROI, include_score=True,
+                roi=BUY_PAGE_ICON_LOT_ROI, include_score=True, snapshots=stock_frames,
             )
         tax_rate = state.get("product_scan_tax_rate")
         tax_texts: list[str] = []
@@ -15417,7 +15491,26 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     item["buy_lot"] = None
         row_lot_debug: list[dict[str, Any]] = []
         if scan_trade_data:
-            row_lot_image = _manual_two_city_screencap(context)
+            if _is_stopping(context) or state.get("transaction_verification_required"):
+                return False
+            disputed_lots = unresolved_stock_conflicts(state.get("product_scan_pages") or [])
+            row_lot_image = stock_frames[0] if stock_frames else _manual_two_city_screencap(context)
+            prior_entries = entries + icon_lot_entries
+            titles = None
+
+            def current_entries() -> list[dict[str, Any]]:
+                nonlocal titles
+                if titles is None:
+                    # The framework can omit raw_image. Neither the current
+                    # controller cache nor a previous page proves equality.
+                    raw = getattr(getattr(argv, "reco_detail", None), "raw_image", None)
+                    if (isinstance(raw, np.ndarray) and raw.dtype == np.uint8
+                            and np.array_equal(raw, row_lot_image)):
+                        titles = entries
+                    else:
+                        titles = _stock_frame_entries(context, f"ManualTwoCityStock{page_index:03d}", row_lot_image)
+                return titles
+
             for row_index, (good, item) in enumerate(list(visible.items()), start=1):
                 if good not in stock_cards or item.get("locked") or item.get("out_of_stock"):
                     continue
@@ -15430,8 +15523,20 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     expected_buy_lot_int = int(expected_buy_lot or 0)
                 except (TypeError, ValueError):
                     expected_buy_lot_int = 0
-                if (_manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int)
+                if (good not in disputed_lots
+                        and _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int)
                         and not existing_buy_lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * expected_buy_lot_int > 0):
+                    roi = _manual_two_city_product_icon_lot_digit_roi(item.get("center_y"))
+                    line = verified_stock_line(row_lot_image, roi[1]) if roi else None
+                    if line and (line.digits != str(existing_buy_lot)
+                                 or line.conflicts(prior_entries, float(item["center_y"]))
+                                 or _is_stopping(context)
+                                 or not line.matches_card(current_entries(), good, float(item["center_y"]))):
+                        item["buy_lot"] = None
+                        row_lot_debug.append({
+                            "good": good, "center_y": item["center_y"], "buy_lot": None, "trusted": False,
+                            "candidate_selection": {"digit_conflict": True, "reason": "stock_digit_conflict"},
+                        })
                     continue
                 debug = _manual_two_city_read_product_icon_lot_by_row(
                     context,
@@ -15441,9 +15546,12 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     item.get("center_y"),
                     image=row_lot_image,
                     expected_lot=expected_buy_lot_int,
+                    prior_entries=prior_entries,
+                    recheck=good in disputed_lots,
+                    frame_entries=current_entries if row_lot_image is not None else None,
                     page_has_digits=bool(existing_buy_lot) or (
                         0 < expected_buy_lot_int < 10 and has_stock_digits(
-                            entries + icon_lot_entries, float(item["center_y"]),
+                            prior_entries, float(item["center_y"]),
                         )
                     ),
                 )
@@ -15454,8 +15562,11 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     row_buy_lot = 0
                 if row_buy_lot > 0:
                     item["buy_lot"] = row_buy_lot
-                elif (debug.get("candidate_selection") or {}).get("low_candidates"):
+                elif any((debug.get("candidate_selection") or {}).get(key)
+                         for key in ("low_candidates", "digit_conflict")):
                     item["buy_lot"] = None
+        if _is_stopping(context) or state.get("transaction_verification_required"):
+            return False
         statuses = state.setdefault("product_scan_statuses", {})
         buy_lots = state.setdefault("product_scan_buy_lots", {})
         row_lot_debug_by_good = {
@@ -15755,12 +15866,14 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
             and int(value) > 0
         }
         expected_buy_lots = state.get("product_scan_expected_buy_lots") or {}
+        disputed_lots = unresolved_stock_conflicts(state.get("product_scan_pages") or [])
         partial_stock = {}
         if city_trade_due and state.get("product_scan_stock_coverage_complete"):
             partial_stock = _manual_two_city_confirmed_partial_stock(
                 state.get("product_scan_pages") or [], expected_buy_lots,
             )
-            partial_stock = {g: v for g, v in partial_stock.items() if updates.get(g) == PRODUCT_STATUS_NORMAL}
+            partial_stock = {g: v for g, v in partial_stock.items()
+                             if updates.get(g) == PRODUCT_STATUS_NORMAL and g not in disputed_lots}
         product_buy_lots, rejected_product_buy_lots = _manual_two_city_filter_product_scan_buy_lots(
             city,
             raw_product_buy_lots,
@@ -15795,6 +15908,7 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
         if (
             city_trade_due
             and not observed_city_trade_complete
+            and not disputed_lots.intersection(missing_observed_buy_lot_goods)
             and retry_count >= PRODUCT_SCAN_MISSING_TRADE_FIELD_RETRY_LIMIT
         ):
             degraded_fallback_buy_lots = _manual_two_city_safe_saved_buy_lot_fallbacks(
@@ -15844,6 +15958,7 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
                 "observed_complete": observed_city_trade_complete,
                 "degraded_complete": degraded_city_trade_complete,
                 "confirmed_partial_stock": partial_stock,
+                "disputed_digits": sorted(disputed_lots),
                 "invalidated_lots": invalidated,
                 "effective_product_buy_lots": effective_buy_lots,
                 "degraded_fallback_product_buy_lots": degraded_fallback_buy_lots,
@@ -16011,6 +16126,10 @@ class ManualTwoCityBusinessProductScanCompleteAction(CustomAction):
                     "city_trade_completion": trade_completion,
                 },
             )
+            if not retry_needed and unresolved_missing_buy_lot_goods:
+                return _manual_two_city_stop_checkout(
+                    state, f"{city} 未能核实单批数量（{'、'.join(unresolved_missing_buy_lot_goods)}），停止买入。",
+                )
             return False
         ok = _manual_two_city_recalculate_at_station(city, reason="商品状态扫描")
         if ok:

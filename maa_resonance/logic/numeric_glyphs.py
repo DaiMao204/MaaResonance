@@ -5,9 +5,47 @@ when the text and the domain checks provide no candidate.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
+
+
+def _strokes(tiles: np.ndarray) -> np.ndarray:
+    """Normalize local contrast, suppressing the underlying card artwork."""
+    data = tiles.astype(np.float32)
+    pad = np.pad(data, ((0, 0), (1, 1), (1, 1)), mode="edge")
+    diff = data - .25 * (pad[:, 2:, 1:-1] + pad[:, :-2, 1:-1]
+                         + pad[:, 1:-1, 2:] + pad[:, 1:-1, :-2])
+    flat = diff.reshape(len(tiles), -1)
+    return flat / np.maximum(1, np.linalg.norm(flat, axis=1, keepdims=True))
+
+
+@dataclass(frozen=True)
+class DigitTemplates:
+    """Use samples from the same UI field. Scores are correlations, not OCR confidence."""
+    labels: np.ndarray
+    features: np.ndarray
+
+    @classmethod
+    def load(cls, path: Path, size: tuple[int, int]) -> DigitTemplates:
+        with np.load(path, allow_pickle=False) as data:
+            tiles, labels = data["glyphs"], data["labels"]
+        if (labels.ndim != 1 or tiles.shape != (len(labels), *size)
+                or tiles.dtype != np.uint8 or labels.dtype != np.uint8
+                or set(labels.tolist()) != set(range(10))):
+            raise ValueError("Invalid digit template set")
+        return cls(labels, _strokes(tiles))
+
+    def similarities(self, cells: np.ndarray) -> np.ndarray:
+        """One score per digit per cell. Allow one pixel of vertical alignment error."""
+        padded = np.pad(cells, ((0, 0), (1, 1), (0, 0)), mode="edge")
+        scores = np.maximum.reduce([
+            _strokes(padded[:, shift:shift + cells.shape[1]]) @ self.features.T
+            for shift in range(3)
+        ])
+        return np.stack([scores[:, self.labels == d].max(axis=1) for d in range(10)], axis=1)
 
 
 # Row bitmaps for bright foreground on the dark cart and slider. Width is

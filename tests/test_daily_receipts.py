@@ -101,3 +101,87 @@ class DailyReceiptsTest(unittest.TestCase):
     def test_weak_or_conflicting_like_counter_is_not_proof(self):
         self.assertIsNone(daily.parse_like_progress([text("3/3", score=0.1)]))
         self.assertIsNone(daily.parse_like_progress([text("3/3"), text("0/3")]))
+
+    def test_like_progress_requires_one_whole_visible_counter(self):
+        # MuMu v2.1.3 maafw.log, 2027-01-01 05:55:50–05:56:09.
+        # Real counter texts, coordinates and scores. Negative controls are simulated.
+        for value, bbox, score, expected in (
+            ("0/4?", [648, 214, 104, 32], .884411, (0, 4)),
+            ("3/4?", [649, 214, 103, 31], .894936, (3, 4)),
+            ("4/4?", [653, 218, 95, 25], .871674, (4, 4)),
+            ("４／４？", [653, 218, 95, 25], .97, (4, 4)),
+            ("得物品", [640, 205, 122, 47], .999433, None),
+            ("侍物品", [641, 205, 115, 24], .926412, None),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(daily.parse_like_progress([dict(text=value, box=bbox, score=score)]), expected)
+        self.assertEqual(daily.parse_like_progress([text("4?", x=740), text("4/", x=680)]), (4, 4))
+        for group in (["4/4", "3/3"], ["3/3", "1/4"], ["3/3", "4"], ["3/3次"],
+                      ["4/4", "得物品"], ["13/3"], ["4/40"], ["4/3"], ["0/0"], ["2/2"], ["4 4"]):
+            self.assertIsNone(daily.parse_like_progress([text(label) for label in group]), group)
+        self.assertIsNone(daily.parse_like_progress([text("3/3"), text("1/3", score=.2)]))
+        self.assertFalse(daily.has_like_limit_toast([text("点赞数量不足")]))
+        self.assertFalse(daily.has_like_limit_toast([text("体力已达上限")]))
+
+    def run_leaderboard(self, initial, timeline, *, stop_on=None, toast_on=()):
+        # Frames advance in time independently of any tap. The unliked button
+        # intentionally remains visible while rewards obscure the counter.
+        ranking = daily.DailyRoutineRevenueLikeAction()
+        frames = iter(enumerate(timeline))
+        self.snap.side_effect = lambda context: next(frames, (999, ""))
+        self.tap.reset_mock()
+        self.home.reset_mock()
+        self.ctx.tasker.stopping = False
+
+        def buttons(frame):
+            index, _ = frame
+            row = {1: 356, 4: 419, 6: 481}.get(index, 294)
+            return [(791, row)]
+
+        def read(ctx, frame, name, roi):
+            index, value = frame
+            if roi == daily.REVENUE_REPORT_TITLE_ROI:
+                return [text("营收总和排行榜")]
+            if roi == daily.REVENUE_BOTTOM_TABS_ROI:
+                return [text("好友"), text("全部玩家")]
+            if roi == daily.REVENUE_LIMIT_TOAST_ROI and index in toast_on:
+                return [text("点赞数量已达上限")]
+            if roi == daily.REVENUE_LIKE_BADGE_ROI:
+                if index == stop_on:
+                    ctx.tasker.stopping = True
+                return [text(value)] if value else []
+            if roi == daily.REWARD_POPUP_TITLE_ROI and value in ("得物品", "侍物品"):
+                return [text("获得物品")]
+            return []
+
+        self.ocr.side_effect = read
+        with (patch.object(ranking, "_enter_revenue_screen", return_value=(-1, initial)),
+              patch.object(daily, "is_all_players_tab_selected", return_value=True),
+              patch.object(daily, "find_unliked_leaderboard_points", side_effect=buttons),
+              patch.object(daily, "_swipe_points") as swipe,
+              patch.object(daily, "_dismiss_reward_popup_if_present", return_value=True)):
+            result = ranking.run(self.ctx, self.args).success
+            swipe.assert_not_called()
+        return result, [call.args[-1] for call in self.tap.call_args_list]
+
+    def test_four_likes_delayed_rewards_and_repeat_frame(self):
+        # The badge can be hidden by the late reward, even after 4/4 was visible.
+        timeline = ["0/4?", "1/4?", "1/4?", "得物品", "2/4?", "侍物品", "3/4?", "得物品", "4/4?"]
+        self.assertEqual(self.run_leaderboard("0/4?", timeline), (True, [(791, y) for y in (294, 356, 419, 481)]))
+        self.home.assert_called_once()
+        for limit in ("3/3？", "4/4?"):
+            self.assertEqual(self.run_leaderboard(limit, []), (True, []))
+        self.assertEqual(self.run_leaderboard("2/3", ["2/3", "得物品", "3/3"]), (True, [(791, 294)]))
+
+    def test_no_second_like_after_stale_lost_or_contradictory_receipt(self):
+        for rest in (["3/4?"] * 12, ["得物品", "侍物品"], ["3/3"], ["2/4"], [""] * 12):
+            with self.subTest(rest=rest):
+                self.assertEqual(self.run_leaderboard("3/4?", ["3/4?", *rest]), (False, [(791, 294)]))
+        self.assertEqual(self.run_leaderboard("3/4", ["3/4", "4/4"], stop_on=0), (False, []))
+        self.assertEqual(self.run_leaderboard("", ["得物品", "侍物品", ""]), (False, []))
+
+    def test_limit_toast_with_stale_counter_cannot_send_another_like(self):
+        self.assertEqual(self.run_leaderboard("3/4", ["3/4", "4/4"], toast_on=(0,)), (True, []))
+        self.assertEqual(self.run_leaderboard("3/4", ["3/4"] * 4, toast_on=range(4)), (False, []))
+        self.assertEqual(self.run_leaderboard("3/4", ["3/4"] * 4, toast_on=(0,)), (False, []))
+        self.assertEqual(self.run_leaderboard("3/4", ["3/4", ""], toast_on=(1,)), (True, [(791, 294)]))

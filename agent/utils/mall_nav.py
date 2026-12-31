@@ -1,15 +1,18 @@
 """Shared Mall (商城) and City Chamber (商会) navigation helpers."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from maa.context import Context
 
 from agent.utils.action_helpers import ocr_roi, poll_screen, swipe_points, tap_point
 from agent.utils.input_guard import safe_screencap, sleep_with_stop
-from agent.utils.lobby_nav import has_lobby_overlay, is_drawer, open_drawer, return_to_lobby
+from agent.utils.lobby_nav import has_lobby_overlay, is_drawer, is_stopping, open_drawer, return_to_lobby
 from agent.utils.navigation import navigate
+from agent.utils.recognition import _ocr_entries
 from maa_resonance.logic.auto_shop import EXCHANGE_LIST_ROI
+from maa_resonance.logic.drawer_uid import inspect_drawer_uid
 from maa_resonance.logic.numeric_ocr import trusted_entry
 from maa_resonance.logic.daily_routine import (
     DRAWER_GRID_ROI,
@@ -22,7 +25,6 @@ from maa_resonance.logic.daily_routine import (
     find_mall_tab_entry,
     find_supply_tab_entry,
     is_mall_top_bar_entries,
-    parse_drawer_uid,
 )
 
 LOBBY_VISIT_CITY_ROI: tuple[int, int, int, int] = (1020, 440, 240, 100)
@@ -126,10 +128,21 @@ def _entry_center(entry: dict[str, Any]) -> tuple[int, int] | None:
 
 def read_drawer_uid(context: Context, prefix: str, image: Any) -> str:
     """Read account UID from top-left of an already-open navigation drawer."""
-    if image is None:
+    if image is None or is_stopping(context):
         return ""
-    uid_entries = ocr_roi(context, image, f"{prefix}Uid", DRAWER_UID_ROI)
-    return parse_drawer_uid(uid_entries)
+    entries = ocr_roi(context, image, f"{prefix}Uid", DRAWER_UID_ROI, include_score=True)
+    reading = inspect_drawer_uid(entries)
+    if is_stopping(context):
+        return ""
+    if reading.line_roi is None:
+        return reading.confirmed
+    name = f"{prefix}UidLine"
+    detail = context.run_recognition(name, image, {name: {
+        "recognition": "OCR", "only_rec": True, "roi": list(reading.line_roi), "action": "DoNothing",
+    }})
+    if is_stopping(context) or not getattr(detail, "hit", False):
+        return ""
+    return reading.confirm_line(_ocr_entries(SimpleNamespace(reco_detail=detail), include_score=True))
 
 
 def enter_mall_from_open_drawer(
