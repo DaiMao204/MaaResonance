@@ -52,6 +52,16 @@ MuMu 远星大桥的象拔蚌在第 14 对画面完成两次 61 的整行复读�
 
 使用仓库字形模拟旧图只有右对齐的 6 时，亮笔画可能分成两段，或宽达 9 像素，原有的亮区分段无法稳定确认它是单字。旧列表漏读、弱读、带负号或误读为新数时，都要独立比对旧图的完整字格。单个数字（包括 0）只可否决不一致的候选，不能作为整行复读的依据，不能生成买量。补扫测试将这四种列表结果和常规、半像素两种新图交叉验证，检查到行情写入参数和重算调用。另用全部 47 个仓库字形逐个检查旧图否决，模板自检不代表实机准确率。
 
+### 已读过的商品在翻页后再次出现
+
+第四份候选在 MuMu 远星大桥共扫 17 页。第 7 对画面直接裁片读到 61。第 8 对旧框 [591,282,17,14] 读到 61，分数 0.998079。列表上移后，固定整行 [560,265,55,13] 也读到 61，但只有 0.891828，低于 0.90。若本次已观察到同一数量、移位前的读数也相同、新帧常规字形支持整行且新列表没有该行数字，只在直接裁片无候选时先做独立检测，再选择两次完整复读的边界。不在低分后反复换框，不降低门槛。
+
+第 12 对画面通过半像素字形、独立检测和两次整行复读确认 61。第 13 对象拔蚌、索具、陨铁矿和玄武岩标题中心从 210、330.5、450、568.5 移到 191、310、429.5、548.5，另露出竹荚鱼标题 668。重建列表的象拔蚌行含 6，整页图标文字含 61。现场没有保留两个数量框和分数，不能断定两者属于同一商品。原判为 `stock_digit_conflict`，未进入实际选货。
+
+`tests/test_rebuilt_stock.py` 用已有字形模拟第 8 对的独立检测结果和第 13 对的数字框。后者只在整页位移成立、本次最近一条同名记录有独立检测和完整复读、重建后列表读数恰为此前数量的前缀时申请复核。短框必须唯一、从首格起且不覆盖下一格中心。同一图标帧的数量区必须另有一个对齐完整字形的数字框，两框都须至少 0.90。当前字形、独立检测和两次完整行读数都要相符。旧页有其他数字、右对齐余量、邻行数字、相反字形或缺少证据时仍应撤销。仅从本次图像确定数量，先前记录不能填入当前库存。
+
+重建时被拒的行在 `stock_boxes` 中按 `before`、`list`、`icon` 分开保存先前列表、新列表和图标区的局部数量、位置及分数，各最多四个数字框。数量区以外、超过五位和其他文本不写入该字段。
+
 ### 补扫有争议的数量
 
 首次扫描保留原有候选判断。补扫时先在新帧复核商品名、可购买状态和完整字形。再根据白色底边定位 92×32 的检测区。若结果为空或只有一个英文字母，且列表、图标和同帧标题区域均没有该商品的数字，才允许在同一帧用一次 92×40 检测。左边界 X=560，上边界为白色底边减 32。已有数字、正负号、多个框或框与文字不匹配时，不启用这个备用区域。
@@ -128,7 +138,7 @@ MuMu 曼德矿场曾把 `21+1158 / 1254` 拆成 `21+1158` 和 `3/1254`。两框�
 ## 回归
 
 ```powershell
-python -B -m unittest tests.test_shelf_digits tests.test_shelf_rescan tests.test_trade_low_stock tests.test_trade_checkout_load tests.test_trade_checkout_amounts tests.test_sale_amount_digits tests.test_drawer_uid_evidence tests.test_account_identity_regression tests.test_daily_receipts
+python -B -m unittest tests.test_shelf_digits tests.test_shelf_rescan tests.test_rebuilt_stock tests.test_trade_low_stock tests.test_trade_checkout_load tests.test_trade_checkout_amounts tests.test_sale_amount_digits tests.test_drawer_uid_evidence tests.test_account_identity_regression tests.test_daily_receipts
 python -B -m unittest discover -s tests
 foreach ($case in @('december','mumu-first','mumu-last')) {
     & "$pkg/python/python.exe" -B -X utf8 tests/verify_shelf_digits.py --package $pkg --case $case --out "tmp/stock-$case"

@@ -41,8 +41,8 @@ from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.numeric_glyphs import matches_numeric_strip, verify_drink_counter
 from maa_resonance.logic.shelf_lot import (
-    ShelfLot, StockLine, conflicting_stock_readings, has_stock_digits, prior_stock_conflict,
-    same_stock_card, shelf_lot, shifted_stock_page, stock_fragment_offset, stock_suffix_to_recheck,
+    ShelfLot, StockLine, conflicting_stock_readings, has_stock_digits, last_stock_detection, prior_stock_conflict,
+    same_stock_card, shelf_lot, shifted_stock_page, stock_box_evidence, stock_fragment_offset, stock_suffix_to_recheck,
     unresolved_stock_conflicts, verified_stock_line,
 )
 from maa_resonance.logic.numeric_ocr import (
@@ -10277,7 +10277,7 @@ def _confirm_stock_line(
     """A fitted recheck always needs both full-width reads, even with a detector match."""
     rois = line.rois(fitted=fitted)
     for roi in (rois[:1] if detected and not fitted else rois):
-        if _is_stopping(context):
+        if _is_stopping(context) or _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
             return None
         detail = _manual_two_city_ocr_detail_from_image(
             context, f"{name}Line{roi[0]}", r".+", image, roi=roi, only_rec=True,
@@ -10286,7 +10286,9 @@ def _confirm_stock_line(
         if (not getattr(detail, "hit", False) or reading.value is None
                 or _ocr_texts_from_detail(detail) != [line.digits]):
             return None
-    return None if _is_stopping(context) else reading.value
+    if _is_stopping(context) or _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
+        return None
+    return reading.value
 
 
 def _manual_two_city_read_product_icon_lot_by_row(
@@ -10301,6 +10303,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
     page_has_digits: bool = False,
     prior_entries: list[dict[str, Any]] | None = None,
     recheck: bool = False,
+    detect_if_empty: bool = False,
     frame_entries: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     roi = _manual_two_city_product_icon_lot_row_roi(center_y)
@@ -10385,6 +10388,42 @@ def _manual_two_city_read_product_icon_lot_by_row(
         candidate_selection.update(buy_lot=None, selected=None, digit_conflict=True, reason=reason)
         return selected_digit_result(candidate_selection, digit_roi)
 
+    def confirm_field(line: StockLine, current: list[dict[str, Any]]) -> str | None:
+        nonlocal confirmed_line, recheck_detection
+        # Fixed margins can include a highlight on the icon. Choose the
+        # margins before reading either line, never by trying until a
+        # number happens to match. A missing detector keeps the old path.
+        field_roi = line.detector_roi()
+        hit, boxes, labels = _manual_two_city_ocr_entries_from_image(
+            context, line_name + "Field", r".+", page_image, roi=field_roi, include_score=True,
+        )
+        if _is_stopping(context) or line.conflicts(boxes, float(center_y)):
+            return "stock_digit_conflict"
+        # The card artwork can leave the normal detector with just a
+        # letter. Use one fixed taller view before choosing the margins.
+        # This replaces the detector vote, never a direct crop or a digit.
+        taller = (not half_pixel_alignment and line.detector_has_no_number(boxes, labels)
+                  and not has_stock_digits(prior_entries or [], float(center_y))
+                  and not has_stock_digits(current, float(center_y)))
+        if taller:
+            field_roi = line.detector_roi(taller=True)
+            hit, boxes, labels = _manual_two_city_ocr_entries_from_image(
+                context, line_name + "TallField", r".+", page_image, roi=field_roi, include_score=True,
+            )
+            if _is_stopping(context) or line.conflicts(boxes, float(center_y)):
+                return "stock_digit_conflict"
+        score = line.detector_score(boxes)
+        if hit and labels == [line.digits] and score is not None and score >= .9:
+            recheck_detection = field_roi, boxes, labels
+        elif half_pixel_alignment or (taller and not line.detector_has_no_number(boxes, labels)):
+            return "unconfirmed_stock_line"
+        confirmed_line = _confirm_stock_line(
+            context, line_name, page_image, line, fitted=recheck_detection is not None,
+        )
+        if confirmed_line is None:
+            return "unconfirmed_stock_line"
+        return None
+
     if recheck and not line:
         # Only a disputed row can use the second template bank. It still
         # needs a named, matching card, a full detection and both line reads.
@@ -10400,39 +10439,8 @@ def _manual_two_city_read_product_icon_lot_by_row(
         current = frame_entries if frame_entries is not None else _stock_frame_entries(context, line_name, page_image)
         if _is_stopping(context) or not line.matches_card(current, good, float(center_y)):
             return reject_line("stock_card_conflict")
-        if recheck:
-            # Fixed margins can include a highlight on the icon. Choose the
-            # margins before reading either line, never by trying until a
-            # number happens to match. A missing detector keeps the old path.
-            field_roi = line.detector_roi()
-            hit, boxes, labels = _manual_two_city_ocr_entries_from_image(
-                context, line_name + "Field", r".+", page_image, roi=field_roi, include_score=True,
-            )
-            if _is_stopping(context) or line.conflicts(boxes, float(center_y)):
-                return reject_line("stock_digit_conflict")
-            # The card artwork can leave the normal detector with just a
-            # letter. Use one fixed taller view before choosing the margins.
-            # This replaces the detector vote, never a direct crop or a digit.
-            taller = (not half_pixel_alignment and line.detector_has_no_number(boxes, labels)
-                      and not has_stock_digits(prior_entries or [], float(center_y))
-                      and not has_stock_digits(current, float(center_y)))
-            if taller:
-                field_roi = line.detector_roi(taller=True)
-                hit, boxes, labels = _manual_two_city_ocr_entries_from_image(
-                    context, line_name + "TallField", r".+", page_image, roi=field_roi, include_score=True,
-                )
-                if _is_stopping(context) or line.conflicts(boxes, float(center_y)):
-                    return reject_line("stock_digit_conflict")
-            score = line.detector_score(boxes)
-            if hit and labels == [line.digits] and score is not None and score >= .9:
-                recheck_detection = field_roi, boxes, labels
-            elif half_pixel_alignment or (taller and not line.detector_has_no_number(boxes, labels)):
-                return reject_line("unconfirmed_stock_line")
-            confirmed_line = _confirm_stock_line(
-                context, line_name, page_image, line, fitted=recheck_detection is not None,
-            )
-            if confirmed_line is None:
-                return reject_line("unconfirmed_stock_line")
+        if recheck and (failure := confirm_field(line, current)):
+            return reject_line(failure)
 
     if page_image is not None:
         for attempt_index, digit_roi_item in enumerate(digit_rois, start=1):
@@ -10480,7 +10488,12 @@ def _manual_two_city_read_product_icon_lot_by_row(
         if (line and not lot_candidates and not truncated
                 and int(line.digits) <= expected * PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO
                 and _manual_two_city_product_scan_buy_lot_plausible(int(line.digits), expected)):
-            if confirmed_line is None:
+            # A previously observed row can lose all list and direct OCR
+            # boxes in motion. Select the margins once, before any line read.
+            if confirmed_line is None and detect_if_empty:
+                if failure := confirm_field(line, current):
+                    return reject_line(failure)
+            elif confirmed_line is None:
                 confirmed_line = _confirm_stock_line(context, line_name, page_image, line)
             if confirmed_line is not None:
                 lot_candidates.append({"value": confirmed_line, "source": "icon_line"})
@@ -15628,6 +15641,12 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     "frame_center_y": (current_cards.get(good) or {}).get("center_y"),
                     "candidate_selection": {"digit_conflict": True, "reason": reason},
                 })
+                if good in before_scroll:
+                    row_lot_debug[-1]["stock_boxes"] = {
+                        "before": stock_box_evidence(prior_page, before_scroll[good]["center_y"]),
+                        "list": stock_box_evidence(titles, item["center_y"]),
+                        "icon": stock_box_evidence(icon_lot_entries, item["center_y"]),
+                    }
 
             for row_index, (good, item) in enumerate(list(visible.items()), start=1):
                 if good not in stock_cards or item.get("locked") or item.get("out_of_stock"):
@@ -15643,6 +15662,23 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     continue
                 roi = _manual_two_city_product_icon_lot_digit_roi(center_y)
                 line = verified_stock_line(row_lot_image, roi[1]) if roi else None
+                # The rebuilt list itself can clip the last cell. The icon
+                # and list here are on the same frame. Neither an earlier
+                # page nor even a matching icon can resolve this alone.
+                held = _manual_two_city_positive_int((state.get("product_scan_buy_lots") or {}).get(good))
+                listed = item.get("buy_lot")
+                rebuilt_prefix = bool(previous and listed and held != listed and str(held).startswith(str(listed)))
+                if rebuilt_prefix:
+                    if (not roi or good in disputed_lots
+                            or not last_stock_detection(state.get("product_scan_pages") or [], good, held)
+                            or (old_lot != held and has_stock_digits(prior_page, previous["center_y"]))):
+                        reject_card(good, item, "stock_digit_conflict")
+                        continue
+                    line = line or verified_stock_line(row_lot_image, roi[1], half_pixel=True)
+                    if (not line or line.digits != str(held)
+                            or not line.has_rebuilt_prefix(titles, icon_lot_entries, center_y)):
+                        reject_card(good, item, "stock_digit_conflict")
+                        continue
                 # Without a complete strip, neither the page nor the icon
                 # reader can resolve a disagreement in the same stock field.
                 if line is None and conflicting_stock_readings(row_evidence, center_y):
@@ -15667,7 +15703,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     and (good not in disputed_lots or item.get("buy_lot"))
                 )
                 if (old_lot and item.get("buy_lot") and item["buy_lot"] != old_lot
-                        and not suffix_line and not fragment_read):
+                        and not suffix_line and not fragment_read and not rebuilt_prefix):
                     reject_card(good, item, "stock_digit_conflict")
                     continue
                 try:
@@ -15679,7 +15715,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     expected_buy_lot_int = int(expected_buy_lot or 0)
                 except (TypeError, ValueError):
                     expected_buy_lot_int = 0
-                recheck = good in disputed_lots or suffix_line is not None or fragment_read
+                recheck = good in disputed_lots or suffix_line is not None or fragment_read or rebuilt_prefix
                 if (not recheck
                         and _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int)
                         and not existing_buy_lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * expected_buy_lot_int > 0):
@@ -15699,6 +15735,10 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     expected_lot=expected_buy_lot_int,
                     prior_entries=prior_entries,
                     recheck=recheck,
+                    detect_if_empty=bool(
+                        not recheck and old_lot and old_lot == held and line and line.digits == str(held)
+                        and not has_stock_digits(titles, center_y)
+                    ),
                     frame_entries=titles if row_lot_image is not None else None,
                     page_has_digits=bool(existing_buy_lot) or (
                         0 < expected_buy_lot_int < 10 and has_stock_digits(
@@ -15710,7 +15750,14 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     row_buy_lot = int(debug.get("buy_lot") or 0)
                 except (TypeError, ValueError):
                     row_buy_lot = 0
-                if suffix_line:
+                if rebuilt_prefix:
+                    selection = debug.get("candidate_selection") or {}
+                    if (not selection.get("verified_detection_roi") or selection.get("verified_digits") != line.digits
+                            or row_buy_lot != int(line.digits)):
+                        reject_card(good, item, "unconfirmed_stock_line")
+                        continue
+                    debug["rebuilt_prefix"] = listed
+                elif suffix_line:
                     selection = debug.get("candidate_selection") or {}
                     if (selection.get("verified_digits") != suffix_line.digits
                             or row_buy_lot != int(suffix_line.digits)):

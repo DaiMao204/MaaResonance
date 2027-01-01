@@ -211,6 +211,22 @@ class StockLine:
             return None
         return entry_score(entries[0], require_score=True)
 
+    def has_rebuilt_prefix(self, titles: list[dict[str, Any]], icons: list[dict[str, Any]],
+                           center_y: float) -> bool:
+        """On one moving card the list may omit the trailing cells seen by the icon reader."""
+        parts = [e for e in titles if has_stock_digits([e], center_y)]
+        full = [e for e in icons if has_stock_digits([e], center_y)]
+        if len(parts) != 1 or (self.detector_score(full) or 0) < .9:
+            return False
+        part = parts[0]
+        left = 610 - 9 * len(self.digits)
+        length = len(part["text"])
+        # A right-aligned remainder or a box covering the next cell is
+        # ambiguous even when the text happens to be a prefix.
+        return (0 < length < len(self.digits) and self._box_offset(part) == 0
+                and (entry_score(part, require_score=True) or 0) >= .9
+                and part["x"] > left - 4.5 and part["x"] + part["w"] < left + 9 * length + 4.5)
+
     def needs_fragment_read(self, earlier: int | None, current: int | None) -> bool:
         """Only request a full read. Geometry and any old pixels still have to agree."""
         return bool(earlier and str(earlier) in self.digits[:-1]
@@ -285,6 +301,17 @@ def conflicting_stock_readings(entries: list[dict[str, Any]], center_y: float) -
         for e in entries if has_stock_digits([e], center_y)
         and (entry_score(e, require_score=True) or 0) >= .7
     }) > 1
+
+
+def stock_box_evidence(entries: list[dict[str, Any]], center_y: float) -> list[dict[str, Any]]:
+    """Retain only bounded, local quantity boxes for a rejected scroll."""
+    return [
+        {"text": e["text"], "box": [e[k] for k in ("x", "y", "w", "h")],
+         "score": entry_score(e, require_score=True)}
+        for e in entries if has_stock_digits([e], center_y)
+        and all(isinstance(e.get(k), int) for k in ("x", "y", "w", "h"))
+        and re.fullmatch(r"[×xX+−-]?[0-9]{1,5}", e["text"])
+    ][:4]
 
 
 def _missing_page_image(image: Any) -> bool:
@@ -384,6 +411,20 @@ def prior_stock_conflict(image: Any, top: int, proposed: int) -> bool:
         return earlier.digits != str(proposed)
     field = shelf_lot(image, top)
     return bool(field and len(field.ends) == 1 and proposed >= 10)
+
+
+def last_stock_detection(pages: list[dict[str, Any]], good: str, lot: int) -> bool:
+    """A prior full detection can request a new check, never supply its value."""
+    for page in reversed(pages):
+        for row in page.get("records") or []:
+            if row.get("good") != good:
+                continue
+            choice = (row.get("row_lot_ocr") or {}).get("candidate_selection") or {}
+            return bool(row.get("buy_lot_trusted") and row.get("buy_lot") == lot
+                        and not row.get("locked") and not row.get("out_of_stock")
+                        and not row.get("prior_digit_conflict") and not choice.get("digit_conflict")
+                        and choice.get("verified_detection_roi") and choice.get("verified_digits") == str(lot))
+    return False
 
 
 def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
