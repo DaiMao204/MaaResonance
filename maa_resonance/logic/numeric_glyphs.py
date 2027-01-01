@@ -172,6 +172,7 @@ def matches_cart_eight(image: np.ndarray, operand: str, overlap: tuple[int, int]
 
 def matches_total_coin(
     image: np.ndarray, row_top: int, mark: dict[str, int], amount: dict[str, int], digits: str,
+    *, native_sale: bool = False,
 ) -> bool:
     """Check the icon and *all* glyphs of the unsigned checkout total on the same BGR frame."""
     if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3) or image.dtype != np.uint8:
@@ -222,6 +223,18 @@ def matches_total_coin(
     x, y = amount["x"] - 1135, amount["y"] - origin
     if (not xs.size or not right < x <= xs.min() <= xs.max() < x + amount["w"] <= end
             or not 0 <= y <= ys.min() <= ys.max() < y + amount["h"] <= row.shape[0]):
+        return False
+    if row_top == 565 and len(digits) == 6:
+        from .sale_amount import sale_amount_agrees
+
+        # Two OCR passes can make the same error on these pixels.
+        # Even the ordinary route must honour a clear contradiction.
+        agreement = sale_amount_agrees(row[y:y+amount["h"], x:x+amount["w"]], digits)
+        if native_sale:
+            return agreement is True
+        if agreement is False:
+            return False
+    elif native_sale:
         return False
     return matches_numeric_strip(row[:, right:end], digits)
 

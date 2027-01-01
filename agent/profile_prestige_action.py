@@ -107,7 +107,9 @@ from maa_resonance.logic.trade_cart import (
     BUY_CART_LINE_ROI, cart_parts, cart_row_conflict, confirm_cart_probe, confirmed_buy_line, disputed_buy_eight,
     explicit_cart, has_split_suffix, overlapping_cart, repeated_digit_cart,
 )
-from maa_resonance.logic.trade_parser import checkout_amount, checkout_overlay, checkout_total_is_suffix
+from maa_resonance.logic.trade_parser import (
+    SALE_TOTAL_ROI, SaleTotalNeedsCheck, checkout_amount, checkout_overlay, checkout_total_is_suffix,
+)
 from maa_resonance.logic.trade_parser import exchange_tax_rate, trade_amount
 from maa_resonance.logic.trade_restock import RestockError, RestockJournal
 from maa_resonance.logic.trade_parser import in_exchange_cargo_row, verified_exchange_entries
@@ -19461,6 +19463,35 @@ def _manual_two_city_recheck_buy_load(
     return line[0]["text"]
 
 
+def _manual_two_city_recheck_sale_total(context: Context, source: Any, check: SaleTotalNeedsCheck) -> int:
+    """Use the unmodified total row twice, with no new capture or input."""
+    state = _manual_two_city_state()
+
+    def interrupted() -> bool:
+        return bool(_is_stopping(context) or state.get("transaction_verification_required"))
+
+    if source is None or interrupted():
+        raise check
+    hit, boxes, labels = _manual_two_city_ocr_entries_from_image(
+        context, "ManualTwoCityCheckoutSellTotalField", r".+", source,
+        roi=list(SALE_TOTAL_ROI), include_score=True,
+    )
+    if not hit or interrupted() or not check.agrees(boxes, labels, image=source):
+        raise check
+    detail = _manual_two_city_ocr_detail_from_image(
+        context, "ManualTwoCityCheckoutSellTotalLine", r".+", source, roi=list(SALE_TOTAL_ROI), only_rec=True,
+    )
+    if not getattr(detail, "hit", False) or interrupted():
+        raise check
+    line = _ocr_entries_from_detail(detail, include_score=True)
+    if not check.agrees(line, _ocr_texts_from_detail(detail)):
+        raise check
+    _json_payload("manual_two_city_checkout_sell_total_rechecked", {
+        "amount": check.digits, "field_score": boxes[0]["score"], "line_score": line[0]["score"],
+    })
+    return int(check.digits)
+
+
 def _manual_two_city_trade_preview(
     context: Context, side: str, *, full_frame: bool = False,
     frame: tuple[bool, list[dict[str, Any]], list[str]] | None = None,
@@ -19629,7 +19660,13 @@ def _manual_two_city_trade_preview(
     cart_controls = {clean_text(e["text"]) for e in entries
                      if 1100 <= e["center_x"] < 1260 and 80 <= e["center_y"] < 145}
     top = 532 if buying else 565
-    total, needs_check = checkout_amount(observed, top, image=source)
+    try:
+        total, needs_check = checkout_amount(observed, top, image=source)
+    except SaleTotalNeedsCheck as check:
+        if buying or not load or "全部取消" not in cart_controls or cart_controls.intersection(SELL_ALL_TEXTS):
+            raise
+        total = _manual_two_city_recheck_sale_total(context, source, check)
+        needs_check = False
     if needs_check:
         if source is None:
             raise ValueError("缺少同帧图像，无法复核交易总价")

@@ -170,6 +170,28 @@ def in_exchange_cargo_row(entry: dict[str, Any]) -> bool:
     return 1070 <= x < 1280 and 376 <= y < 420
 
 
+SALE_TOTAL_ROI = (1135, 563, 136, 35)
+
+
+class SaleTotalNeedsCheck(ValueError):
+    """An unresolved coin conflict. Only two clean reads of this frame can clear it."""
+
+    def __init__(self, mark: dict[str, Any], digits: str):
+        super().__init__("卖出总价需要同帧完整检测和整行复核")
+        self.mark = mark
+        self.digits = digits
+
+    def agrees(self, rows: list[dict[str, Any]], labels: list[str], *, image: Any = None) -> bool:
+        if len(rows) != 1 or labels != [self.digits] or rows[0].get("text") != self.digits:
+            return False
+        entry = rows[0]
+        if (entry_score(entry, require_score=True) or 0) < .95:
+            return False
+        if image is None:
+            return tuple(entry.get(key) for key in ("x", "y", "w", "h")) == SALE_TOTAL_ROI
+        return matches_total_coin(image, 565, self.mark, entry, self.digits, native_sale=True)
+
+
 def checkout_amount(
     entries: list[dict[str, Any]], top: int, *, profit: bool = False,
     image: Any = None, row_recheck: bool = False,
@@ -199,9 +221,15 @@ def checkout_amount(
         value = parse_amount(digits)
         if (score is not None and score < .35 and re.fullmatch(r"[0-9]", normalize_number(mark["text"]))
                 and (entry_score(amount, require_score=True) or 0) >= .9 and 1150 <= amount["center_x"] < 1265
-                and value is not None and value > 0 and str(value) == digits
-                and matches_total_coin(image, top, mark, amount, digits)):
-            return value, not row_recheck
+                and value is not None and value > 0 and str(value) == digits):
+            if matches_total_coin(image, top, mark, amount, digits):
+                return value, not row_recheck
+            # Never turn the second template set into a price. Keep the
+            # default rejection unless the caller can verify the entire row.
+            if (top == 565 and not row_recheck and amount["text"] == digits
+                    and (entry_score(amount, require_score=True) or 0) >= .95
+                    and matches_total_coin(image, top, mark, amount, digits, native_sale=True)):
+                raise SaleTotalNeedsCheck(mark, digits)
     if len(numbers) != 1 or len(signs) > 1:
         raise ValueError("交易金额或正负号拆分、缺失或冲突")
     number = numbers[0]
