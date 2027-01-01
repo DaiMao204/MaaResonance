@@ -41,8 +41,8 @@ from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.numeric_glyphs import matches_numeric_strip, verify_drink_counter
 from maa_resonance.logic.shelf_lot import (
-    ShelfLot, StockLine, conflicting_stock_readings, explained_stock_prefix, has_stock_digits,
-    same_stock_card, shelf_lot, shifted_stock_page, stock_suffix_to_recheck, unresolved_stock_conflicts,
+    ShelfLot, StockLine, conflicting_stock_readings, has_stock_digits, same_stock_card, shelf_lot,
+    shifted_stock_page, stock_fragment_offset, stock_suffix_to_recheck, unresolved_stock_conflicts,
     verified_stock_line,
 )
 from maa_resonance.logic.numeric_ocr import (
@@ -10354,6 +10354,8 @@ def _manual_two_city_read_product_icon_lot_by_row(
                 result.update(buy_lot=None, selected=None, digit_conflict=True, reason="stock_digit_conflict")
         elif line and confirmed_line and result["buy_lot"] == confirmed_line:
             result["verified_digits"] = line.digits
+        if recheck_detection and result.get("verified_digits"):
+            result["verified_detection_roi"] = recheck_detection[0]
         return result
 
     def selected_digit_result(selection: dict[str, Any], selected_roi: list[int] | None) -> dict[str, Any]:
@@ -15714,12 +15716,18 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 elif old_lot and row_buy_lot != old_lot:
                     old_y = before_scroll[good]["center_y"]
                     old_roi = _manual_two_city_product_icon_lot_digit_roi(old_y)
-                    digits = (debug.get("candidate_selection") or {}).get("verified_digits")
-                    if not (old_roi and row_buy_lot > 0 and digits == str(row_buy_lot)
-                            and explained_stock_prefix(prior_page, old_y, raw, old_roi[1], old_lot, digits)):
+                    selection = debug.get("candidate_selection") or {}
+                    digits = selection.get("verified_digits")
+                    offset = None
+                    if old_roi and row_buy_lot > 0 and digits == str(row_buy_lot):
+                        offset = stock_fragment_offset(
+                            prior_page, old_y, raw, old_roi[1], old_lot, digits,
+                            full_detection=bool(selection.get("verified_detection_roi")),
+                        )
+                    if offset is None:
                         reject_card(good, item, "stock_digit_conflict")
                         continue
-                    debug["earlier_prefix"] = old_lot
+                    debug["earlier_interior" if offset else "earlier_prefix"] = old_lot
                 row_lot_debug.append(debug)
                 if row_buy_lot > 0:
                     item["buy_lot"] = row_buy_lot

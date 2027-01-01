@@ -839,6 +839,117 @@ class ShelfDigitTest(unittest.TestCase):
                 grab.assert_called_once()
                 click.assert_not_called()
 
+    def test_scrolled_middle_digit_requires_a_new_complete_detection(self):
+        good, neighbour = "钢筋混凝土轨枕", "黄铜"
+        for mode in ("full", "none", "empty", "right", "wrong", "multiple", "weak", "real_3",
+                     "other_full", "cut", "weak_field", "weak_line", "wrong_line", "same_137",
+                     "adjacent", "bad_height", "missing_offset", "interrupted", "pending"):
+            # MuMu pairs 7 and 8. Replay the old title and digit boxes, new
+            # title centres and fitted OCR results. The pixels, other boxes,
+            # detector scores and the location of the earlier 13 are simulated.
+            state = dict(product_scan_city="曼德矿场", product_scan_targets=[neighbour, good],
+                         product_scan_active_targets=[neighbour, good], product_scan_focus_targets=[neighbour],
+                         product_scan_expected_buy_lots={neighbour: 95, good: 113},
+                         product_scan_buy_lots={good: 137}, product_scan_tax_rate=.035,
+                         product_scan_missing_trade_field_retry_count=1, product_scan_stock_only=True,
+                         product_scan_city_trade_due=True)
+            old7 = [box(neighbour, [796, 445, 36, 20], .998417), box(good, [712, 563, 120, 22], .998105)]
+            new7 = [box(neighbour, [796, 425, 36, 21], .999), box("114", [582, 500, 28, 13], .997),
+                    box(good, [712, 544, 120, 22], .999), box("13", [592, 619, 18, 12], .995)]
+            text = {"wrong": "8", "same_137": "137"}.get(mode, "3")
+            loc = {"right": [601, 424, 9, 9], "same_137": [583, 423, 27, 13],
+                   "adjacent": [592, 424, 15, 9], "bad_height": [590, 419, 14, 9],
+                   "missing_offset": [590, 422, 14, 9]}.get(mode, [590, 424, 14, 9])
+            old8 = [box(neighbour, [796, 229, 37, 21], .994896), box(good, [713, 350, 119, 18], .990427),
+                    box(text, loc, .85 if mode == "weak" else .995687)]
+            if mode == "multiple":
+                old8.append(box("3", [592, 423, 9, 12], .991))
+            new8 = [box(neighbour, [796, 210, 37, 20], .999), box("114", [582, 283, 28, 14], .997),
+                    box(good, [713, 330, 119, 20], .999)]
+            raw = stock_frame({"real_3": 3, "other_full": 138}.get(mode, 137), 436)
+            if mode in ("none", "missing_offset"):
+                raw = None
+            elif mode == "empty":
+                raw = np.empty((0, 0, 3), np.uint8)
+            elif mode == "cut":
+                raw = raw[:436]
+            first, second = stock_frame(137, 632), stock_frame(137, 417)
+            calls = []
+
+            def recognition(node, image, override):
+                self.assertTrue(image is first or image is second)
+                roi = override[node]["roi"]
+                if node.endswith("Title"):
+                    rows = new7 if image is first else new8
+                elif node.startswith("ManualTwoCityProductScanIconLots"):
+                    rows = [box("137", [583, 619 if image is first else 404, 27, 13], .997)]
+                elif node.endswith("Field"):
+                    rows = [box("137", [583, 404, 27, 13], .899 if mode == "weak_field" else .995)]
+                elif override[node].get("only_rec"):
+                    calls.append(roi)
+                    score = {574: .992394, 580: .994801}.get(roi[0], .997)
+                    if mode == "weak_line" and roi[0] == 580:
+                        score = .899
+                    rows = [box("138" if mode == "wrong_line" else "137", roi, score)]
+                    if mode == "interrupted":
+                        ctx.tasker.stopping = True
+                    if mode == "pending":
+                        state["transaction_verification_required"] = True
+                else:
+                    rows = []
+                return SimpleNamespace(hit=bool(rows), all_results=rows)
+
+            def page(i, rows, frame):
+                return SimpleNamespace(custom_action_param={"page_index": i},
+                                       reco_detail=SimpleNamespace(hit=True, all_results=rows, raw_image=frame))
+
+            ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_recognition=Mock(side_effect=recognition))
+            action = trade.ManualTwoCityBusinessProductScanPageAction()
+            with (self.subTest(mode=mode), patch.object(trade, "_MANUAL_TWO_CITY_STATE", state),
+                  patch.object(trade, "_manual_two_city_screencap", side_effect=[first, second]) as grab,
+                  patch.object(trade, "_manual_two_city_direct_digit_lot_ocr", return_value={"buy_lot": 137}),
+                  patch.object(trade, "_manual_two_city_scaled_digit_lot_ocr", return_value={}),
+                  patch.object(trade, "_manual_two_city_update_city_product_statuses") as save,
+                  patch.object(trade, "_manual_two_city_click") as click,
+                  patch.object(trade, "_append_user_log"), patch.object(trade, "_json_payload")):
+                self.assertTrue(action.run(ctx, page(2, old7, None)))
+                self.assertEqual(state["product_scan_buy_lots"], {neighbour: 114})
+                self.assertEqual(state["product_scan_pages"][-1]["focus_missing_buy_lot"], [good])
+                stopped = mode in ("interrupted", "pending")
+                self.assertEqual(action.run(ctx, page(3, old8, raw)), not stopped)
+                self.assertEqual(grab.call_count, 2)
+                click.assert_not_called()
+                save.assert_not_called()
+                self.assertTrue(all(p["rebuilt_on_icon_frame"] for p in state["product_scan_pages"]))
+                ok = mode in ("full", "none", "empty", "same_137")
+                if ok:
+                    self.assertEqual(calls, [[574, 404, 41, 13], [580, 404, 35, 13]])
+                self.assertEqual(state["product_scan_buy_lots"].get(good), 137 if ok else None)
+                if not stopped:
+                    self.assertEqual(state["product_scan_stop_reason"], "all_targets_observed" if ok else "")
+                if mode in ("full", "none", "empty"):
+                    row = next(r for r in state["product_scan_pages"][-1]["records"] if r["good"] == good)
+                    self.assertEqual(row["row_lot_ocr"]["earlier_interior"], 3)
+                    self.assertEqual(row["row_lot_ocr"]["candidate_selection"]["verified_digits"], "137")
+
+    def test_repeated_stock_digits_still_need_the_exact_non_terminal_cells(self):
+        from maa_resonance.logic.shelf_lot import stock_fragment_offset
+
+        def locate(digits, fragment, x, width, *, detected=True):
+            entry = dict(text=fragment, score=.99, x=x, y=424, w=width, h=9,
+                         center_x=x + width / 2, center_y=428.5)
+            return stock_fragment_offset([entry], 359, None, 413, int(fragment), digits,
+                                         full_detection=detected)
+
+        self.assertEqual(locate("133", "3", 592, 9), 1)
+        self.assertIsNone(locate("133", "3", 601, 9))
+        self.assertIsNone(locate("133", "3", 592, 9, detected=False))
+        self.assertEqual(locate("1313", "13", 574, 18, detected=False), 0)
+        self.assertIsNone(locate("1313", "13", 592, 18))
+        self.assertEqual(locate("1234", "23", 583, 18), 1)
+        self.assertIsNone(locate("1234", "23", 582, 24))
+        self.assertIsNone(locate("1234", "23", 574, 18))
+
     def test_ambiguous_direct_candidates_cannot_reuse_the_cached_lot(self):
         for values in ((11, 12), (12, 11, 11)):
             with self.subTest(values=values):
