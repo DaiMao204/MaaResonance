@@ -41,9 +41,9 @@ from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.numeric_glyphs import matches_numeric_strip, verify_drink_counter
 from maa_resonance.logic.shelf_lot import (
-    ShelfLot, StockLine, conflicting_stock_readings, has_stock_digits, same_stock_card, shelf_lot,
-    shifted_stock_page, stock_fragment_offset, stock_suffix_to_recheck, unresolved_stock_conflicts,
-    verified_stock_line,
+    ShelfLot, StockLine, conflicting_stock_readings, has_stock_digits, prior_stock_conflict,
+    same_stock_card, shelf_lot, shifted_stock_page, stock_fragment_offset, stock_suffix_to_recheck,
+    unresolved_stock_conflicts, verified_stock_line,
 )
 from maa_resonance.logic.numeric_ocr import (
     entry_score, normalize_number, normalize_ratio, parse_amount, parse_cart, parse_fraction, parse_integer,
@@ -10315,6 +10315,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
     expected = _manual_two_city_positive_int(expected_lot)
     field = shelf_lot(image, digit_roi[1]) if digit_roi and 0 < expected < 10 else None
     line = verified_stock_line(page_image, digit_roi[1]) if digit_roi and expected > 0 else None
+    half_pixel_alignment = False
     line_name = f"ManualTwoCityStock{page_index:03d}_{row_index:02d}"
     confirmed_line = None
     recheck_detection = None
@@ -10356,6 +10357,8 @@ def _manual_two_city_read_product_icon_lot_by_row(
             result["verified_digits"] = line.digits
         if recheck_detection and result.get("verified_digits"):
             result["verified_detection_roi"] = recheck_detection[0]
+            if half_pixel_alignment:
+                result["half_pixel_alignment"] = True
         return result
 
     def selected_digit_result(selection: dict[str, Any], selected_roi: list[int] | None) -> dict[str, Any]:
@@ -10381,7 +10384,14 @@ def _manual_two_city_read_product_icon_lot_by_row(
         return selected_digit_result(candidate_selection, digit_roi)
 
     if recheck and not line:
-        return reject_line("unconfirmed_stock_line")
+        # Only a disputed row can use the second template bank. It still
+        # needs a named, matching card, a full detection and both line reads.
+        if not digit_roi or expected <= 0 or _is_stopping(context):
+            return reject_line("unconfirmed_stock_line")
+        line = verified_stock_line(page_image, digit_roi[1], half_pixel=True)
+        if not line:
+            return reject_line("unconfirmed_stock_line")
+        half_pixel_alignment = True
     if line:
         if _is_stopping(context) or line.conflicts(prior_entries or [], float(center_y)):
             return reject_line("stock_digit_conflict")
@@ -10401,7 +10411,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
             # The card artwork can leave the normal detector with just a
             # letter. Use one fixed taller view before choosing the margins.
             # This replaces the detector vote, never a direct crop or a digit.
-            taller = (line.detector_has_no_number(boxes, labels)
+            taller = (not half_pixel_alignment and line.detector_has_no_number(boxes, labels)
                       and not has_stock_digits(prior_entries or [], float(center_y))
                       and not has_stock_digits(current, float(center_y)))
             if taller:
@@ -10414,7 +10424,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
             score = line.detector_score(boxes)
             if hit and labels == [line.digits] and score is not None and score >= .9:
                 recheck_detection = field_roi, boxes, labels
-            elif taller and not line.detector_has_no_number(boxes, labels):
+            elif half_pixel_alignment or (taller and not line.detector_has_no_number(boxes, labels)):
                 return reject_line("unconfirmed_stock_line")
             confirmed_line = _confirm_stock_line(
                 context, line_name, page_image, line, fitted=recheck_detection is not None,
@@ -15647,7 +15657,15 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     if old_roi and stock_suffix_to_recheck(
                             prior_page, old_y, raw, old_roi[1], old_lot, icon_lot_entries, center_y, line):
                         suffix_line = line
-                if old_lot and item.get("buy_lot") and item["buy_lot"] != old_lot and not suffix_line:
+                # During a scroll, an old clipped box can disagree with the
+                # new list or only with the direct crops. In both cases get
+                # the complete detection and both reads before deciding.
+                fragment_read = bool(
+                    not suffix_line and line and line.needs_fragment_read(old_lot, item.get("buy_lot"))
+                    and (good not in disputed_lots or item.get("buy_lot"))
+                )
+                if (old_lot and item.get("buy_lot") and item["buy_lot"] != old_lot
+                        and not suffix_line and not fragment_read):
                     reject_card(good, item, "stock_digit_conflict")
                     continue
                 try:
@@ -15659,7 +15677,8 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     expected_buy_lot_int = int(expected_buy_lot or 0)
                 except (TypeError, ValueError):
                     expected_buy_lot_int = 0
-                if (good not in disputed_lots and not suffix_line
+                recheck = good in disputed_lots or suffix_line is not None or fragment_read
+                if (not recheck
                         and _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int)
                         and not existing_buy_lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * expected_buy_lot_int > 0):
                     if line and (line.digits != str(existing_buy_lot)
@@ -15677,7 +15696,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     image=row_lot_image,
                     expected_lot=expected_buy_lot_int,
                     prior_entries=prior_entries,
-                    recheck=good in disputed_lots or suffix_line is not None,
+                    recheck=recheck,
                     frame_entries=titles if row_lot_image is not None else None,
                     page_has_digits=bool(existing_buy_lot) or (
                         0 < expected_buy_lot_int < 10 and has_stock_digits(
@@ -15723,6 +15742,8 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                         offset = stock_fragment_offset(
                             prior_page, old_y, raw, old_roi[1], old_lot, digits,
                             full_detection=bool(selection.get("verified_detection_roi")),
+                            new_conflict=fragment_read,
+                            current_half_pixel=bool(selection.get("half_pixel_alignment")),
                         )
                     if offset is None:
                         reject_card(good, item, "stock_digit_conflict")
@@ -15812,6 +15833,18 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 lot = _manual_two_city_positive_int(assignment.get("buy_lot"))
                 if good in stock_cards and lot > 0 and statuses.get(good) == PRODUCT_STATUS_NORMAL:
                     buy_lots[good] = lot
+            # Check the resulting lot after every source, including a named
+            # icon or a retained value. The old OCR need not have a number.
+            for record in records:
+                good = record["good"]
+                old = before_scroll.get(good)
+                proposed = _manual_two_city_positive_int(buy_lots.get(good))
+                if not old or not proposed or good not in stock_cards or not old["unlocked"]:
+                    continue
+                old_roi = _manual_two_city_product_icon_lot_digit_roi(old["center_y"])
+                if old_roi and prior_stock_conflict(raw, old_roi[1], proposed):
+                    record.update(prior_digit_conflict=True, buy_lot_trusted=False, buy_lot_expected_trusted=False)
+                    visible[good]["buy_lot"] = None
             _manual_two_city_reject_conflicting_lots(
                 [*(state.get("product_scan_pages") or []), {"records": records}], buy_lots, expected_buy_lots,
             )

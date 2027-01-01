@@ -22,6 +22,17 @@ def _strokes(tiles: np.ndarray) -> np.ndarray:
     return flat / np.maximum(1, np.linalg.norm(flat, axis=1, keepdims=True))
 
 
+def _half_pixel_tiles(tiles: np.ndarray) -> np.ndarray:
+    """Bilinear samples at a fixed 3x3 grid, including the original centre."""
+    data = tiles.astype(np.float32)
+    _, h, w = data.shape
+    padded = np.pad(data, ((0, 0), (1, 1), (1, 1)), mode="edge")
+    return np.concatenate([
+        (data + padded[:, 1:h+1, x:x+w] + padded[:, y:y+h, 1:w+1] + padded[:, y:y+h, x:x+w]) * .25
+        for y in range(3) for x in range(3)
+    ])
+
+
 @dataclass(frozen=True)
 class DigitTemplates:
     """Use samples from the same UI field. Scores are correlations, not OCR confidence."""
@@ -29,13 +40,16 @@ class DigitTemplates:
     features: np.ndarray
 
     @classmethod
-    def load(cls, path: Path, size: tuple[int, int]) -> DigitTemplates:
+    def load(cls, path: Path, size: tuple[int, int], *, half_pixel: bool = False) -> DigitTemplates:
         with np.load(path, allow_pickle=False) as data:
             tiles, labels = data["glyphs"], data["labels"]
         if (labels.ndim != 1 or tiles.shape != (len(labels), *size)
                 or tiles.dtype != np.uint8 or labels.dtype != np.uint8
                 or set(labels.tolist()) != set(range(10))):
             raise ValueError("Invalid digit template set")
+        if half_pixel:
+            tiles = _half_pixel_tiles(tiles)
+            labels = np.tile(labels, 9)
         return cls(labels, _strokes(tiles))
 
     def similarities(self, cells: np.ndarray) -> np.ndarray:

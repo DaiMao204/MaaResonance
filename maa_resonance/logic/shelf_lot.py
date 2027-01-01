@@ -211,6 +211,11 @@ class StockLine:
             return None
         return entry_score(entries[0], require_score=True)
 
+    def needs_fragment_read(self, earlier: int | None, current: int | None) -> bool:
+        """Only request a full read. Geometry and any old pixels still have to agree."""
+        return bool(earlier and str(earlier) in self.digits[:-1]
+                    and (not current or str(current) == self.digits))
+
     def conflicts(self, entries: list[dict[str, Any]], center_y: float) -> bool:
         for entry in entries:
             if not has_stock_digits([entry], center_y):
@@ -222,19 +227,26 @@ class StockLine:
         return False
 
 
-@lru_cache(maxsize=1)
-def _shelf_templates() -> DigitTemplates:
-    return DigitTemplates.load(Path(__file__).with_name("shelf_digits.npz"), (13, 9))
+@lru_cache(maxsize=2)
+def _shelf_templates(*, half_pixel: bool = False) -> DigitTemplates:
+    return DigitTemplates.load(Path(__file__).with_name("shelf_digits.npz"), (13, 9), half_pixel=half_pixel)
 
 
-def verified_stock_line(image: Any, top: int) -> StockLine | None:
+def verified_stock_line(image: Any, top: int, *, half_pixel: bool = False) -> StockLine | None:
+    """Only a multi-digit field can support a complete OCR recheck."""
+    line = _stock_pixels(image, top, half_pixel=half_pixel)
+    return line if line and len(line.digits) >= 2 else None
+
+
+def _stock_pixels(image: Any, top: int, *, half_pixel: bool) -> StockLine | None:
     """Check the complete row of right-aligned 9 px cells, including unused leading cells."""
     bottom = _footer(image, top)
     if bottom is None:
         return None
     strip = image[bottom-13:bottom, 560:615].min(axis=2)
     cells = strip[:, 5:50].reshape(13, 5, 9).transpose(1, 0, 2)
-    scores = _shelf_templates().similarities(cells)
+    original = _shelf_templates().similarities(cells)
+    scores = _shelf_templates(half_pixel=True).similarities(cells) if half_pixel else original
     order = np.argsort(scores, axis=1)
     best = order[:, -1]
     peak = scores[np.arange(5), best]
@@ -242,9 +254,14 @@ def verified_stock_line(image: Any, top: int) -> StockLine | None:
     # The two controls measure different failure modes: a weak shape and
     # two near-identical shapes. Never skip an ambiguous middle digit.
     active = np.flatnonzero(peak >= .72)
-    if len(active) < 2 or not np.array_equal(active, np.arange(active[0], 5)):
+    if not active.size or not np.array_equal(active, np.arange(active[0], 5)):
         return None
-    if best[active[0]] == 0 or (gap[active] < .10).any():
+    if (len(active) > 1 and best[active[0]] == 0) or (gap[active] < .10).any():
+        return None
+    # Interpolation can reinforce an existing reading. It cannot change
+    # any winning digit or promote an originally blank leading cell.
+    if half_pixel and (not np.array_equal(original[active].argmax(axis=1), best[active])
+                       or (original[active].max(axis=1) < .48).any()):
         return None
     # Check both margins. A bright sign, an unrecognized leading stroke
     # or part of another group cannot disappear when the OCR crop changes.
@@ -302,7 +319,8 @@ def stock_suffix_to_recheck(
 
 def stock_fragment_offset(
     entries: list[dict[str, Any]], center_y: float, image: Any, top: int,
-    old_lot: int, verified: str, *, full_detection: bool,
+    old_lot: int, verified: str, *, full_detection: bool, new_conflict: bool = False,
+    current_half_pixel: bool = False,
 ) -> int | None:
     """Locate a clipped old reading within a separately verified new stock line."""
     fragment = str(old_lot)
@@ -314,17 +332,32 @@ def stock_fragment_offset(
     box = boxes[0]
     score = entry_score(box, require_score=True) or 0
     missing = _missing_page_image(image)
-    bottom = top + 20 if missing else _footer(image, top)
-    if bottom is None or score < .7:
+    if score < .7:
         return None
+    aligned_prefix = False
+    if missing:
+        bottom = top + 20
+    else:
+        # A visible footer with a single digit or an unreadable quantity
+        # is not evidence that a short OCR box was clipped.
+        previous = verified_stock_line(image, top)
+        # When only the last digit was clipped, the first two or more
+        # observed digits can be checked against both complete images.
+        # Never use the extra alignment on both sides of the comparison.
+        if (previous is None and full_detection and not current_half_pixel and score >= .9
+                and len(fragment) >= 2 and fragment == verified[:-1]):
+            previous = verified_stock_line(image, top, half_pixel=True)
+            aligned_prefix = True
+        if not previous or previous.digits != verified:
+            return None
+        bottom = previous.bottom
     offset = StockLine(bottom, verified)._box_offset(box)
     # A right-aligned reading could be the actual remaining quantity.
     if offset is None or offset + len(fragment) == len(verified):
         return None
-    if offset:
-        # An interior fragment must leave both neighbouring cell centres
-        # outside its box. Require a full detector result as well as the
-        # glyphs and both full-line reads on the new frame.
+    if offset or new_conflict or aligned_prefix or len(fragment) == 1:
+        # A new disagreement needs the same independent detection as an
+        # interior fragment. No neighbouring cell centre may be inside.
         left = 610 - 9 * (len(verified) - offset)
         if (not full_detection or score < .9 or box["x"] <= left - 4.5
                 or box["x"] + box["w"] >= left + 9 * len(fragment) + 4.5):
@@ -332,10 +365,25 @@ def stock_fragment_offset(
     if missing:
         # The lower endpoint was checked above. Require the upper one too.
         return offset if StockLine(top + 25, verified)._aligned_box(box) else None
-    previous = verified_stock_line(image, top)
-    if previous is None:
-        return None if offset else 0
-    return offset if previous.digits == verified else None
+    return offset
+
+
+def prior_stock_conflict(image: Any, top: int, proposed: int) -> bool:
+    """Earlier pixels can veto a named row even when the old OCR missed it."""
+    if _missing_page_image(image):
+        return False
+    # A genuine single remainder can have disconnected bright strokes.
+    # Compare the whole cell before falling back to connected ink. Even
+    # a lone zero may contradict a proposed lot, never supply one.
+    earlier = _stock_pixels(image, top, half_pixel=False)
+    if earlier is None:
+        # Use a second alignment only as a veto. It cannot supply a lot
+        # or qualify the old box as a fragment of the new reading.
+        earlier = _stock_pixels(image, top, half_pixel=True)
+    if earlier:
+        return earlier.digits != str(proposed)
+    field = shelf_lot(image, top)
+    return bool(field and len(field.ends) == 1 and proposed >= 10)
 
 
 def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
@@ -347,7 +395,7 @@ def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
             if not good:
                 continue
             selection = (row.get("row_lot_ocr") or {}).get("candidate_selection") or {}
-            if selection.get("digit_conflict"):
+            if row.get("prior_digit_conflict") or selection.get("digit_conflict"):
                 pending.add(good)
             elif row.get("buy_lot_trusted") and selection.get("verified_digits") == str(row.get("buy_lot")):
                 pending.discard(good)
