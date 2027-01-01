@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from maa_resonance.logic.consumption_ocr import trusted_entry
-from maa_resonance.logic.numeric_ocr import normalize_ratio
+from maa_resonance.logic.numeric_ocr import normalize_ratio, read_fraction
 from maa_resonance.logic.page_evidence import landmarks
 
 # ---------------------------------------------------------------------------
@@ -485,26 +485,36 @@ def find_revenue_ranking_stamp_point(stamp_entries: list[dict[str, Any]]) -> tup
 
 
 def parse_like_progress(badge_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """Parse daily like counter such as '1/3?' or '3/3？' into (current, total)."""
-    readings = set()
+    """Read the whole leaderboard badge, allowing the adjacent help icon."""
+    rows = []
     for entry in badge_entries:
-        if not trusted_entry(entry):
+        if not isinstance(entry, dict):
             continue
-        cleaned = _clean(entry.get("text")).translate(_DIGIT_CONFUSIONS)
-        match = re.search(r"(\d{1,2})\s*/\s*(\d{1,2})", cleaned)
-        if not match:
-            continue
-        current = int(match.group(1))
-        total = int(match.group(2))
-        if total == 3 and 0 <= current <= total:
-            readings.add((current, total))
-    return readings.pop() if len(readings) == 1 else None
+        raw = normalize_ratio(entry.get("text")).translate(_DIGIT_CONFUSIONS)
+        rows.append(dict(entry, text=re.sub(r"[?？]$", "", raw)))
+    pair = read_fraction(rows, max_digits=1, allow_split=True, min_score=.7, require_score=False).value
+    # Three was the original limit. Four was observed on the January MuMu run.
+    return pair if pair and pair[1] in (3, 4) and pair[0] <= pair[1] else None
 
 
 def has_like_limit_toast(toast_entries: list[dict[str, Any]]) -> bool:
     """Return True when '点赞数量已达上限' banner is visible."""
     texts = [_clean(e.get("text")) for e in toast_entries if trusted_entry(e)]
-    return any("已达上限" in t or "点赞数量" in t for t in texts)
+    return any(re.search(r"点赞(?:数量|次数)?已?达到?上限", t) for t in texts)
+
+
+def like_counter_ready(
+    previous: tuple[int, int] | None, current: tuple[int, int], *, pending: bool, limit_seen: bool,
+) -> bool:
+    """Never click through a stale counter, changed limit or conflicting toast."""
+    if limit_seen and current[0] != current[1]:
+        return False
+    if previous is None:
+        return True
+    if current[1] != previous[1]:
+        return False
+    # A single pending tap can account for exactly one additional like.
+    return current[0] == previous[0] + 1 if pending else current[0] >= previous[0]
 
 
 def find_all_players_tab_point(bottom_entries: list[dict[str, Any]]) -> tuple[int, int] | None:
@@ -1346,7 +1356,9 @@ def parse_drawer_uid(entries: list[dict[str, Any]]) -> str:
         for other, other_box in numbers:
             if (digits, box) == (other, other_box):
                 continue
-            if len(other) >= 6 and (len(digits) + len(other) > 14 or box is None or other_box is None):
+            if box is not None and box == other_box:
+                return ""
+            if len(other) >= 6 and (box is None or other_box is None):
                 continue
             if (box is None or other_box is None or _drawer_boxes_touch(box, other_box)
                     or _drawer_boxes_touch(other_box, box)):

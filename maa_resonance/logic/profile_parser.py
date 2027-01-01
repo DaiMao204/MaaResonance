@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .numeric_ocr import normalize_ratio, parse_fraction, parse_integer, unique_value
+from .numeric_ocr import normalize_ratio, parse_fraction, parse_integer, trusted_entry, unique_value
 
 try:
     import numpy as np
@@ -144,27 +144,34 @@ def clean_text(text: str) -> str:
     )
 
 
+# Low-resolution UID labels in main-map captures also read UHD/VID/WID/HID.
+_MAIN_UID_LABEL = r"(?<![A-Z0-9])(?:U[I1H]D|[VWH]ID|ID):?"
+
+
+def _labeled_uid_candidates(cleaned_texts: list[str]) -> set[str]:
+    # OCR boxes can arrive in x order: the level above the UID may follow it.
+    # Joining those boxes turns e.g. UID:8822020153 + 079 into another account.
+    candidates: set[str] = set()
+    for index, text in enumerate(cleaned_texts):
+        candidates.update(re.findall(_MAIN_UID_LABEL + r"(\d{4,})", text, re.I))
+        if re.fullmatch(_MAIN_UID_LABEL, text, re.I) and index + 1 < len(cleaned_texts):
+            value = cleaned_texts[index + 1]
+            if re.fullmatch(r"\d{4,}", value):
+                candidates.add(value)
+    return candidates
+
+
 def parse_account_uid(texts: list[str]) -> str | None:
     """Parse account UID from OCR texts around the main-map UID area."""
     cleaned_texts = [clean_text(text) for text in texts if str(text).strip()]
     # When the UID label collapses to UD or 0, its digits can be wrong too.
     # Confirm in the avatar drawer before trusting any other box on this frame.
-    if any(re.match(r"^(?:UD(?=[:\d]|$)|[0０]:)", text, re.I) for text in cleaned_texts):
+    if any(re.match(r"^(?:UD(?=[:\d]|$)|[0０]:|UID-)", text, re.I) for text in cleaned_texts):
         return None
-    # Low-resolution UID labels in main-map captures also read UHD/VID/WID/HID.
-    label = r"(?<![A-Z0-9])(?:U[I1H]D|[VWH]ID|ID):?"
-    # OCR boxes can arrive in x order: the level above the UID may follow it.
-    # Joining those boxes turns e.g. UID:8822020153 + 079 into another account.
-    candidates: set[str] = set()
-    for index, text in enumerate(cleaned_texts):
-        candidates.update(re.findall(label + r"(\d{4,})", text, re.I))
-        if re.fullmatch(label, text, re.I) and index + 1 < len(cleaned_texts):
-            value = cleaned_texts[index + 1]
-            if re.fullmatch(r"\d{4,}", value):
-                candidates.add(value)
+    candidates = _labeled_uid_candidates(cleaned_texts)
     if candidates:
         return next(iter(candidates)) if len(candidates) == 1 else None
-    if any(re.search(label, text, re.I) for text in cleaned_texts):
+    if any(re.search(_MAIN_UID_LABEL, text, re.I) for text in cleaned_texts):
         return None
     if any(re.fullmatch(r"资产[:：]?", text) for text in cleaned_texts):
         return None
@@ -175,6 +182,21 @@ def parse_account_uid(texts: list[str]) -> str | None:
 
 
 MAIN_MAP_UID_MIN_CONFIDENT_SCORE: float = 0.95
+
+
+def drawer_matches_uid_hint(
+    texts: list[str], drawer_uid: str, parsed_uid: str | None, min_digit_score: float | None,
+) -> bool:
+    """Correct blurry map digits, but reject conflicts with a strong map read."""
+    if parsed_uid and trusted_entry({"score": min_digit_score}, min_score=MAIN_MAP_UID_MIN_CONFIDENT_SCORE):
+        return parsed_uid == drawer_uid
+    rows = [clean_text(text).upper() for text in texts if str(text).strip()]
+    if len(_labeled_uid_candidates(rows)) > 1:
+        return False
+    if not any(row.startswith("UID-") for row in rows):
+        return True
+    # A dashed label can veto a different drawer number, never authorize one.
+    return rows == ["UID-" + drawer_uid] or (len(rows) == 2 and set(rows) == {"UID-", drawer_uid})
 
 
 def should_confirm_uid_via_drawer(
@@ -193,9 +215,7 @@ def should_confirm_uid_via_drawer(
         return True
     if not has_local_account:
         return True
-    if min_digit_score is not None and float(min_digit_score) < MAIN_MAP_UID_MIN_CONFIDENT_SCORE:
-        return True
-    return False
+    return not trusted_entry({"score": min_digit_score}, min_score=MAIN_MAP_UID_MIN_CONFIDENT_SCORE)
 
 
 def parse_cargo_capacity(texts: list[str]) -> int | None:
