@@ -185,22 +185,25 @@ class StockLine:
         return NumericReading("ok", int(self.digits), texts)
 
     def _aligned_box(self, entry: dict[str, Any]) -> bool:
-        """A text detector can include padding, but its centre must stay on the right cells."""
+        return self._box_offset(entry) is not None
+
+    def _box_offset(self, entry: dict[str, Any]) -> int | None:
+        """Index of the first matched cell, using both the text and the box centre."""
         text = entry["text"]
         if not text or text not in self.digits:
-            return False
+            return None
         x, y, w, h = (entry.get(k) for k in ("x", "y", "w", "h"))
         if not all(isinstance(v, int) for v in (x, y, w, h)) or w <= 0 or h <= 0:
-            return False
+            return None
         # OCR padding may approach a cell but may not add or omit a whole digit.
         if (abs(y + h/2 - (self.bottom - 6.5)) > 4 or not 6 <= h <= 19
                 or w < 5 * len(text) or abs(w - 9 * len(text)) >= 9):
-            return False
+            return None
         for offset in range(len(self.digits) - len(text) + 1):
             left = 610 - 9 * (len(self.digits) - offset)
             if self.digits.startswith(text, offset) and abs(x + w/2 - (left + 4.5 * len(text))) < 4.5:
-                return True
-        return False
+                return offset
+        return None
 
     def detector_score(self, entries: list[dict[str, Any]]) -> float | None:
         """Only a single aligned detection of the complete amount can be confirmed."""
@@ -297,32 +300,42 @@ def stock_suffix_to_recheck(
     return bool(previous and previous.digits == line.digits and previous._aligned_box(old[0]))
 
 
-def explained_stock_prefix(
+def stock_fragment_offset(
     entries: list[dict[str, Any]], center_y: float, image: Any, top: int,
-    old_lot: int, verified: str,
-) -> bool:
-    """Compare one old partial box with an independently verified new amount."""
-    prefix = str(old_lot)
-    if not verified.startswith(prefix) or len(verified) <= len(prefix):
-        return False
+    old_lot: int, verified: str, *, full_detection: bool,
+) -> int | None:
+    """Locate a clipped old reading within a separately verified new stock line."""
+    fragment = str(old_lot)
+    if len(fragment) >= len(verified):
+        return None
     boxes = [e for e in entries if has_stock_digits([e], center_y)]
-    if (len(boxes) != 1 or boxes[0]["text"] != prefix
-            or (entry_score(boxes[0], require_score=True) or 0) < .7):
-        return False
-    # Compare only the leading cells. A real, right-aligned 13 must not
-    # be explained by the trailing 13 of a larger value such as 1313.
-    x = boxes[0]["x"] + boxes[0]["w"] / 2
-    if abs(x - (610 - 9 * len(verified) + 4.5 * len(prefix))) >= 4.5:
-        return False
-    if _missing_page_image(image):
-        # Without the old bitmap the box must fit every permitted footer
-        # position, even at the two extremes of the title jitter window.
-        return all(StockLine(top + offset, verified)._aligned_box(boxes[0]) for offset in (20, 25))
-    bottom = _footer(image, top)
-    if bottom is None or not StockLine(bottom, verified)._aligned_box(boxes[0]):
-        return False
+    if len(boxes) != 1 or boxes[0]["text"] != fragment:
+        return None
+    box = boxes[0]
+    score = entry_score(box, require_score=True) or 0
+    missing = _missing_page_image(image)
+    bottom = top + 20 if missing else _footer(image, top)
+    if bottom is None or score < .7:
+        return None
+    offset = StockLine(bottom, verified)._box_offset(box)
+    # A right-aligned reading could be the actual remaining quantity.
+    if offset is None or offset + len(fragment) == len(verified):
+        return None
+    if offset:
+        # An interior fragment must leave both neighbouring cell centres
+        # outside its box. Require a full detector result as well as the
+        # glyphs and both full-line reads on the new frame.
+        left = 610 - 9 * (len(verified) - offset)
+        if (not full_detection or score < .9 or box["x"] <= left - 4.5
+                or box["x"] + box["w"] >= left + 9 * len(fragment) + 4.5):
+            return None
+    if missing:
+        # The lower endpoint was checked above. Require the upper one too.
+        return offset if StockLine(top + 25, verified)._aligned_box(box) else None
     previous = verified_stock_line(image, top)
-    return previous is None or previous.digits == verified
+    if previous is None:
+        return None if offset else 0
+    return offset if previous.digits == verified else None
 
 
 def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
