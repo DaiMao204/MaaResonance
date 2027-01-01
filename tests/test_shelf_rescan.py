@@ -223,6 +223,50 @@ class ShelfRescanTest(unittest.TestCase):
                 frame[286:288] = 0
                 self.assertFalse(prior_stock_conflict(frame, 263, 61))
 
+    def test_old_prefix_with_an_ambiguous_middle_digit_needs_a_regular_new_detection(self):
+        from maa_resonance.logic import shelf_lot
+
+        # MuMu trade02, pair 3. Old title Y=348, footer 425, box and
+        # middle-cell scores from the original replay. Other cells, pixels
+        # and negative controls are simulated. The regular new frame gave
+        # 137 on Field (.998007) and both Lines (.993539 and .996134).
+        frame = stock_frame(137, 425)
+        for mode in ("ok", "no_field", "both_aligned", "low", "touch_next", "right", "interior",
+                     "single", "two_missing", "changed_winner", "weak_gap", "different", "leading_ink"):
+            raw = np.zeros((5, 10), np.float32)
+            raw[2, 1], raw[3, 3], raw[3, 8], raw[4, 7] = .94041, .81803, .74897, .90708
+            aligned = raw.copy()
+            aligned[3, 3] = .87584
+            if mode == "changed_winner":
+                raw[3, 8] = aligned[3, 8] = .825
+                aligned[3, 3] = .935
+            if mode == "weak_gap":
+                aligned[3, 3] = .848
+            if mode == "different":
+                raw[4, 7] = aligned[4, 7] = 0
+                raw[4, 8] = aligned[4, 8] = .92
+            if mode == "leading_ink":
+                raw[1, 4] = aligned[1, 4] = .5
+            if mode == "two_missing":
+                raw[1:4], aligned[1:4] = raw[2:5].copy(), aligned[2:5].copy()
+            value = {"single": 1, "interior": 3, "right": 37}.get(mode, 13)
+            x = {"single": 583, "interior": 592, "right": 592,
+                 "two_missing": 574, "touch_next": 586}.get(mode, 587)
+            w = 20 if mode == "touch_next" else 9 * len(str(value))
+            entry = dict(text=str(value), x=x, y=412, w=w, h=9, center_x=x+w/2, center_y=416.5,
+                         score=.899 if mode == "low" else .980511)
+
+            def bank(*, half_pixel=False):
+                return SimpleNamespace(similarities=lambda cells: aligned if half_pixel else raw)
+
+            with self.subTest(mode=mode), patch.object(shelf_lot, "_shelf_templates", bank):
+                self.assertIsNone(shelf_lot.verified_stock_line(frame, 402))
+                offset = shelf_lot.stock_fragment_offset(
+                    [entry], 348, frame, 402, value, "1377" if mode == "two_missing" else "137",
+                    full_detection=mode != "no_field", current_half_pixel=mode == "both_aligned",
+                )
+                self.assertEqual(offset, 0 if mode == "ok" else None)
+
     def test_half_pixel_bank_includes_both_axes_and_all_four_diagonals(self):
         from maa_resonance.logic.shelf_lot import _shelf_templates
 

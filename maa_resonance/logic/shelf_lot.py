@@ -320,6 +320,7 @@ def stock_suffix_to_recheck(
 def stock_fragment_offset(
     entries: list[dict[str, Any]], center_y: float, image: Any, top: int,
     old_lot: int, verified: str, *, full_detection: bool, new_conflict: bool = False,
+    current_half_pixel: bool = False,
 ) -> int | None:
     """Locate a clipped old reading within a separately verified new stock line."""
     fragment = str(old_lot)
@@ -333,12 +334,20 @@ def stock_fragment_offset(
     missing = _missing_page_image(image)
     if score < .7:
         return None
+    aligned_prefix = False
     if missing:
         bottom = top + 20
     else:
         # A visible footer with a single digit or an unreadable quantity
         # is not evidence that a short OCR box was clipped.
         previous = verified_stock_line(image, top)
+        # When only the last digit was clipped, the first two or more
+        # observed digits can be checked against both complete images.
+        # Never use the extra alignment on both sides of the comparison.
+        if (previous is None and full_detection and not current_half_pixel and score >= .9
+                and len(fragment) >= 2 and fragment == verified[:-1]):
+            previous = verified_stock_line(image, top, half_pixel=True)
+            aligned_prefix = True
         if not previous or previous.digits != verified:
             return None
         bottom = previous.bottom
@@ -346,7 +355,7 @@ def stock_fragment_offset(
     # A right-aligned reading could be the actual remaining quantity.
     if offset is None or offset + len(fragment) == len(verified):
         return None
-    if offset or new_conflict or len(fragment) == 1:
+    if offset or new_conflict or aligned_prefix or len(fragment) == 1:
         # A new disagreement needs the same independent detection as an
         # interior fragment. No neighbouring cell centre may be inside.
         left = 610 - 9 * (len(verified) - offset)

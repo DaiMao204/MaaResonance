@@ -15743,6 +15743,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                             prior_page, old_y, raw, old_roi[1], old_lot, digits,
                             full_detection=bool(selection.get("verified_detection_roi")),
                             new_conflict=fragment_read,
+                            current_half_pixel=bool(selection.get("half_pixel_alignment")),
                         )
                     if offset is None:
                         reject_card(good, item, "stock_digit_conflict")
