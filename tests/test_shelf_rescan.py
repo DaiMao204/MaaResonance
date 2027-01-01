@@ -129,18 +129,23 @@ class ShelfRescanTest(unittest.TestCase):
         before = [box(good, [777, 199, 56, 20], .999), box("水泥", [797, 318, 36, 20], .999),
                   box("6", [593, 274, 11, 10], .98825)]
         after = [box(good, [777, 180, 56, 20], .999), box("水泥", [797, 299, 36, 20], .999)]
-        other = stock_frame(62, 286)
+        # Cross the same old OCR outcomes with each conflicting bitmap.
+        # A single visible digit is real counter-evidence even with no box.
+        cases = [
+            (kind, frame, reading)
+            for kind, frame in (("single", stock_frame(6, 286)), ("different", stock_frame(62, 286)),
+                                ("soft", old_soft))
+            for reading in ("prefix", "no_number", "weak", "negative", "misread")
+        ]
+        cases.extend([("matching", stock_frame(61, 286), "prefix"), ("missing", None, "prefix")])
         for phase, current in ((False, initial), (True, new_soft)):
-            for kind, previous in (("single", stock_frame(6, 286)), ("different", other),
-                                   ("soft", old_soft), ("matching", stock_frame(61, 286)), ("missing", None),
-                                   ("no_number", other), ("weak", other), ("negative", other),
-                                   ("misread", other), ("soft_no_number", old_soft)):
+            for kind, previous, reading in cases:
                 earlier = list(before)
-                if kind in ("no_number", "soft_no_number"):
+                if reading == "no_number":
                     earlier.pop()
-                if kind in ("weak", "negative", "misread"):
-                    text = {"weak": "62", "negative": "-62", "misread": "61"}[kind]
-                    earlier[-1] = box(text, [591, 273, 20, 13], .699 if kind == "weak" else .99)
+                elif reading != "prefix":
+                    text = {"weak": "62", "negative": "-62", "misread": "61"}[reading]
+                    earlier[-1] = box(text, [591, 273, 20, 13], .699 if reading == "weak" else .99)
                 state = dict(product_scan_city="远星大桥", product_scan_targets=[good],
                              product_scan_expected_buy_lots={good: 54}, product_scan_tax_rate=.05,
                              product_scan_city_trade_due=True)
@@ -161,7 +166,8 @@ class ShelfRescanTest(unittest.TestCase):
                 scan = trade.ManualTwoCityBusinessProductScanPageAction()
                 complete = trade.ManualTwoCityBusinessProductScanCompleteAction()
                 retry = trade.ManualTwoCityBusinessProductScanRetryMissingTradeFieldsAction()
-                with (self.subTest(phase=phase, kind=kind), patch.object(trade, "_MANUAL_TWO_CITY_STATE", state),
+                with (self.subTest(phase=phase, kind=kind, reading=reading),
+                      patch.object(trade, "_MANUAL_TWO_CITY_STATE", state),
                       patch.object(trade, "_manual_two_city_screencap", side_effect=[initial, current]) as grab,
                       patch.object(trade, "_manual_two_city_direct_digit_lot_ocr", return_value={"buy_lot": 61}),
                       patch.object(trade, "_manual_two_city_scaled_digit_lot_ocr", return_value={}),
@@ -190,13 +196,32 @@ class ShelfRescanTest(unittest.TestCase):
                     self.assertEqual(save.call_args.kwargs["mark_read"], ok)
                     self.assertEqual(save.call_args.kwargs["product_buy_lots"], {good: 61} if ok else {})
                     self.assertEqual(recalc.call_count, int(ok))
-                    if kind in ("no_number", "soft_no_number", "weak", "negative", "misread"):
+                    if reading != "prefix":
                         record = next(row for row in state["product_scan_pages"][-1]["records"]
                                       if row["good"] == good)
                         self.assertTrue(record["prior_digit_conflict"])
                         self.assertFalse(record["buy_lot_trusted"])
                         self.assertNotIn(good, state["product_scan_buy_lots"])
                     tap.assert_not_called()
+
+    def test_single_prior_digit_can_only_veto(self):
+        from maa_resonance.logic.shelf_lot import prior_stock_conflict, verified_stock_line
+
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        with np.load(Path(__file__).resolve().parents[1] / "maa_resonance/logic/shelf_digits.npz",
+                     allow_pickle=False) as data:
+            labels, glyphs = data["labels"], data["glyphs"]
+        self.assertEqual(set(labels.tolist()), set(range(10)))
+        for index, (digit, glyph) in enumerate(zip(labels.tolist(), glyphs, strict=True)):
+            with self.subTest(index=index, digit=digit):
+                frame[286:288, 560:613] = 255
+                frame[273:286, 601:610] = glyph[..., None]
+                self.assertIsNone(verified_stock_line(frame, 263))
+                self.assertIsNone(verified_stock_line(frame, 263, half_pixel=True))
+                self.assertTrue(prior_stock_conflict(frame, 263, 61))
+                self.assertFalse(prior_stock_conflict(frame, 263, digit))
+                frame[286:288] = 0
+                self.assertFalse(prior_stock_conflict(frame, 263, 61))
 
     def test_half_pixel_bank_includes_both_axes_and_all_four_diagonals(self):
         from maa_resonance.logic.shelf_lot import _shelf_templates

@@ -233,6 +233,12 @@ def _shelf_templates(*, half_pixel: bool = False) -> DigitTemplates:
 
 
 def verified_stock_line(image: Any, top: int, *, half_pixel: bool = False) -> StockLine | None:
+    """Only a multi-digit field can support a complete OCR recheck."""
+    line = _stock_pixels(image, top, half_pixel=half_pixel)
+    return line if line and len(line.digits) >= 2 else None
+
+
+def _stock_pixels(image: Any, top: int, *, half_pixel: bool) -> StockLine | None:
     """Check the complete row of right-aligned 9 px cells, including unused leading cells."""
     bottom = _footer(image, top)
     if bottom is None:
@@ -248,9 +254,9 @@ def verified_stock_line(image: Any, top: int, *, half_pixel: bool = False) -> St
     # The two controls measure different failure modes: a weak shape and
     # two near-identical shapes. Never skip an ambiguous middle digit.
     active = np.flatnonzero(peak >= .72)
-    if len(active) < 2 or not np.array_equal(active, np.arange(active[0], 5)):
+    if not active.size or not np.array_equal(active, np.arange(active[0], 5)):
         return None
-    if best[active[0]] == 0 or (gap[active] < .10).any():
+    if (len(active) > 1 and best[active[0]] == 0) or (gap[active] < .10).any():
         return None
     # Interpolation can reinforce an existing reading. It cannot change
     # any winning digit or promote an originally blank leading cell.
@@ -357,11 +363,14 @@ def prior_stock_conflict(image: Any, top: int, proposed: int) -> bool:
     """Earlier pixels can veto a named row even when the old OCR missed it."""
     if _missing_page_image(image):
         return False
-    earlier = verified_stock_line(image, top)
+    # A genuine single remainder can have disconnected bright strokes.
+    # Compare the whole cell before falling back to connected ink. Even
+    # a lone zero may contradict a proposed lot, never supply one.
+    earlier = _stock_pixels(image, top, half_pixel=False)
     if earlier is None:
         # Use a second alignment only as a veto. It cannot supply a lot
         # or qualify the old box as a fragment of the new reading.
-        earlier = verified_stock_line(image, top, half_pixel=True)
+        earlier = _stock_pixels(image, top, half_pixel=True)
     if earlier:
         return earlier.digits != str(proposed)
     field = shelf_lot(image, top)
