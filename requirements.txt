@@ -1,5 +1,5 @@
 maafw==5.12.1
-numpy
+numpy==2.5.5
 pydantic
 requests
 loguru
