@@ -15658,7 +15658,9 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     continue
                 previous = before_scroll.get(good)
                 old_lot = previous.get("buy_lot") if previous else None
-                if previous and not old_lot and conflicting_stock_readings(prior_page, previous["center_y"]):
+                # The row parser ends at +78. A parsed number cannot clear
+                # a second, conflicting box in the full stock band (+84).
+                if previous and conflicting_stock_readings(prior_page, previous["center_y"]):
                     reject_card(good, item, "stock_digit_conflict")
                     continue
                 roi = _manual_two_city_product_icon_lot_digit_roi(center_y)
@@ -15717,6 +15719,16 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 except (TypeError, ValueError):
                     expected_buy_lot_int = 0
                 recheck = good in disputed_lots or suffix_line is not None or fragment_read or rebuilt_prefix
+                # A stored lot is not a vote. If the rebuilt card has no
+                # usable amount, require a new read. A weak or short number
+                # cannot silently be replaced with the previous page's lot.
+                if previous and held and not recheck and not _manual_two_city_product_scan_buy_lot_plausible(
+                        existing_buy_lot, expected_buy_lot_int):
+                    if has_stock_digits(titles, center_y):
+                        reject_card(good, item, "stock_digit_conflict")
+                        continue
+                    if not line:
+                        recheck = True
                 if (not recheck
                         and _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int)
                         and not existing_buy_lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * expected_buy_lot_int > 0):
@@ -15799,6 +15811,9 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                         reject_card(good, item, "stock_digit_conflict")
                         continue
                     debug["earlier_interior" if offset else "earlier_prefix"] = old_lot
+                if previous and held and not row_buy_lot:
+                    reject_card(good, item, "unconfirmed_stock_line")
+                    continue
                 row_lot_debug.append(debug)
                 if row_buy_lot > 0:
                     item["buy_lot"] = row_buy_lot
@@ -15892,8 +15907,13 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 if not old or not proposed or good not in stock_cards or not old["unlocked"]:
                     continue
                 old_roi = _manual_two_city_product_icon_lot_digit_roi(old["center_y"])
+                fresh_roi = _manual_two_city_product_icon_lot_digit_roi(record["center_y"])
                 if old_roi and prior_stock_conflict(raw, old_roi[1], proposed):
-                    record.update(prior_digit_conflict=True, buy_lot_trusted=False, buy_lot_expected_trusted=False)
+                    record["prior_digit_conflict"] = True
+                if fresh_roi and prior_stock_conflict(row_lot_image, fresh_roi[1], proposed):
+                    record["current_digit_conflict"] = True
+                if record.get("prior_digit_conflict") or record.get("current_digit_conflict"):
+                    record.update(buy_lot_trusted=False, buy_lot_expected_trusted=False)
                     visible[good]["buy_lot"] = None
             _manual_two_city_reject_conflicting_lots(
                 [*(state.get("product_scan_pages") or []), {"records": records}], buy_lots, expected_buy_lots,

@@ -29,7 +29,7 @@ def softened_61(bottom):
 
 
 class RebuiltCardTest(unittest.TestCase):
-    def replay(self, mode, *, quiet=False):
+    def replay(self, mode, *, quiet=False, old_extra=None, original="image", adjacent=False, single=0):
         good = "象拔蚌"
         earlier = {"good": good, "buy_lot": 61, "buy_lot_trusted": True, "center_y": 406,
                    "row_lot_ocr": {"candidate_selection": {"verified_digits": "61",
@@ -37,10 +37,19 @@ class RebuiltCardTest(unittest.TestCase):
         if quiet or mode == "unconfirmed":
             earlier["row_lot_ocr"]["candidate_selection"] = {"reason": "candidate_consensus"}
         state = dict(product_scan_city="远星大桥", product_scan_targets=[good],
-                     product_scan_expected_buy_lots={good: 54}, product_scan_tax_rate=.05,
+                     product_scan_expected_buy_lots={good: 58}, product_scan_tax_rate=.05,
                      product_scan_statuses={good: "normal"}, product_scan_buy_lots={good: 61},
                      product_scan_pages=[{"records": [earlier]}], product_scan_stock_only=True,
                      product_scan_missing_trade_field_retry_count=2, product_scan_city_trade_due=True)
+        other = {}
+        if adjacent:
+            focus = "玄武岩纤维"
+            other[focus] = 86
+            state.update(product_scan_targets=[good, focus], product_scan_focus_targets=[focus],
+                         product_scan_active_seen_goods=[focus])
+            state["product_scan_statuses"][focus] = "normal"
+            state["product_scan_expected_buy_lots"][focus] = 83
+            state["product_scan_buy_lots"].update(other)
         before = [box(good, [779, 199, 54, 22], .973119),
                   box("索具", [791, 320, 38, 21], .99),
                   box("陨铁矿", [779, 439, 54, 22], .99),
@@ -76,12 +85,27 @@ class RebuiltCardTest(unittest.TestCase):
                          .899 if mode == "weak_icon" else .993)]
             if mode == "no_icon":
                 icons = []
+        if old_extra:
+            before.append(old_extra)
+        if original == "missing":
+            old = None
+        elif original == "empty":
+            old = np.empty((0, 0, 3), np.uint8)
         if mode == "locked":
             before.append(box("未解锁", [543, 250, 70, 21], .99))
         if mode in ("sold", "locked"):
             after.append(box("已售罄" if mode == "sold" else "未解锁", [543, 230, 70, 21], .99))
         image = stock_frame(61, bottom) if quiet or mode == "ordinary" else softened_61(bottom)
-        if not quiet and mode != "ordinary":
+        if mode.startswith("current_"):
+            after.pop()  # Replace the simulated prefix with this frame's own observations.
+            image = stock_frame(single, bottom) if single else np.zeros_like(image)
+            value = "61" if mode == "current_wrong_full" else str(single)
+            rect = [591, 255, 19, 13] if mode == "current_wrong_full" else [601, 255, 9, 13]
+            if mode != "current_missing":
+                after.append(box(value, rect, .699 if mode == "current_weak" else .99))
+            icons = ([box("61", [591, 374, 19, 13], .99)] if mode in ("current_missing", "current_weak")
+                     else [box(value, rect, .99)])
+        elif not quiet and mode != "ordinary":
             self.assertIsNone(verified_stock_line(image, bottom - 23))
             self.assertEqual(verified_stock_line(image, bottom - 23, half_pixel=True).digits, "61")
         arg = NS(custom_action_param={"page_index": 2}, reco_detail=NS(hit=True, all_results=before, raw_image=old))
@@ -135,8 +159,8 @@ class RebuiltCardTest(unittest.TestCase):
             self.assertEqual(len(state["product_scan_pages"]), 1)
             return
         page = state["product_scan_pages"][-1]
-        positive = mode in ("ok", "old_full", "missing_raw", "ordinary")
-        self.assertEqual(state["product_scan_buy_lots"], {good: 61} if positive else {})
+        positive = mode in ("ok", "old_full", "missing_raw", "ordinary") and not old_extra
+        self.assertEqual(state["product_scan_buy_lots"], {**other, good: 61} if positive else other)
         if mode == "locked":
             self.assertEqual(state["product_scan_statuses"][good], "locked")
             return
@@ -155,6 +179,8 @@ class RebuiltCardTest(unittest.TestCase):
         else:
             self.assertFalse(page["stop_reason"])
             self.assertFalse(page["records"][0]["buy_lot_trusted"])
+            if mode == "current_wrong_full":
+                self.assertTrue(page["records"][0]["current_digit_conflict"])
             if mode == "right":
                 evidence = page["records"][0]["row_lot_ocr"]["stock_boxes"]
                 self.assertEqual(evidence["before"], [])
@@ -186,3 +212,27 @@ class RebuiltCardTest(unittest.TestCase):
         for mode in ("ok", "no_field", "wrong_field", "weak_field", "weak_line", "wrong_line", "stop", "pending"):
             with self.subTest(mode=mode):
                 self.replay(mode, quiet=True)
+
+    def test_full_old_box_does_not_hide_a_conflict_below_the_parser_row(self):
+        # The list parser ends 78 px below the title. A second box at
+        # +80 is still part of the 40..84 px stock evidence region.
+        for quiet in (False, True):
+            for original in ("image", "missing", "empty"):
+                for value, x, width in (("6", 601, 9), ("62", 591, 19)):
+                    with self.subTest(quiet=quiet, original=original, value=value):
+                        extra = box(value, [x, (219 if quiet else 210) + 74, width, 12], .99)
+                        self.replay("old_full", quiet=quiet, old_extra=extra, original=original)
+
+    def test_rebuilt_neighbour_also_needs_a_full_read(self):
+        for quiet in (False, True):
+            for mode in ("ok", "wrong_line"):
+                with self.subTest(quiet=quiet, mode=mode):
+                    self.replay(mode, quiet=quiet, adjacent=True)
+
+    def test_single_or_empty_current_field_cannot_keep_last_page_quantity(self):
+        for digit in (1, 6, 7):
+            for mode in ("current_single", "current_weak", "current_missing", "current_wrong_full"):
+                for original in ("image", "missing", "empty"):
+                    with self.subTest(mode=mode, original=original, digit=digit):
+                        self.replay(mode, original=original, single=digit)
+        self.replay("current_missing", original="missing", adjacent=True)

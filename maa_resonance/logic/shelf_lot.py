@@ -396,7 +396,7 @@ def stock_fragment_offset(
 
 
 def prior_stock_conflict(image: Any, top: int, proposed: int) -> bool:
-    """Earlier pixels can veto a named row even when the old OCR missed it."""
+    """Either frame's pixels can veto a named row even when OCR missed it."""
     if _missing_page_image(image):
         return False
     # A genuine single remainder can have disconnected bright strokes.
@@ -422,7 +422,8 @@ def last_stock_detection(pages: list[dict[str, Any]], good: str, lot: int) -> bo
             choice = (row.get("row_lot_ocr") or {}).get("candidate_selection") or {}
             return bool(row.get("buy_lot_trusted") and row.get("buy_lot") == lot
                         and not row.get("locked") and not row.get("out_of_stock")
-                        and not row.get("prior_digit_conflict") and not choice.get("digit_conflict")
+                        and not row.get("prior_digit_conflict") and not row.get("current_digit_conflict")
+                        and not choice.get("digit_conflict")
                         and choice.get("verified_detection_roi") and choice.get("verified_digits") == str(lot))
     return False
 
@@ -436,7 +437,7 @@ def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
             if not good:
                 continue
             selection = (row.get("row_lot_ocr") or {}).get("candidate_selection") or {}
-            if row.get("prior_digit_conflict") or selection.get("digit_conflict"):
+            if row.get("prior_digit_conflict") or row.get("current_digit_conflict") or selection.get("digit_conflict"):
                 pending.add(good)
             elif row.get("buy_lot_trusted") and selection.get("verified_digits") == str(row.get("buy_lot")):
                 pending.discard(good)
