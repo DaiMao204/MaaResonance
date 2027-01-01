@@ -109,10 +109,24 @@ MuMu 曼德矿场曾把 `21+1158 / 1254` 拆成 `21+1158` 和 `3/1254`。两框�
 
 从排行页面读取完整的分数，可带帮助图标。只接受已知上限 3 或 4 且当前值不超过上限。满额后停止点赞。非满额时先核对排行榜和全部玩家页签。点赞后只接受计数加一。奖励可能晚于计数变化出现，处理已识别的奖励弹窗后须重读。未见弹窗且还未满额时，最后两次观察须连续确认新计数才能继续。上限变化、计数回退或跳变时停止。单次最多观察 4 帧，外层最多 8 轮和 2 次翻页，最后一轮不再点赞。到期仍没有满额证据则记录未核实。停止信号优先。
 
+## 卖出总价旁的金币
+
+第三份候选在 PC 曼德矿场卖出前停止。结算区的总价为 413451，置信度 0.999645，利润为 160754，载量为 857−852/1096。最后一次实际输入是全选。原始低分结果未保留，停单后才在多张新帧中复核到金币位置的 5，框 [1163,575,14,13]，得分 0.088642。该框全在金币内，数字框 [1183,570,61,23] 包含全部白色笔画。原字形检查在两个阈值下看到 34 连笔，另一阈值下六位均高 13 像素，平均误差 0.25641，超过原门槛 0.22。
+
+保留原有金额、利润、买入和载量规则。仅在卖出总价行恰有一个弱数字和一个高分六位金额、原字形校验未通过时，核验该行的原尺寸字形。弱框得分必须低于 0.35，须通过原有金币轮廓、金色覆盖和整行笔画检查。不得从总价裁去首位、丢弃负号或从估算利润恢复金额。仅存在图像候选时仍按未核准处理。
+
+使用 `python -B tools/extract_amount_digits.py` 从已有的 `trade_sell_coin.npy`、`trade_coin_rim.npz` 和 `trade_coin_quote.npz` 重建 `sale_digit_rows.py`。四条标注金额为 289317、540542、233307、406157。沿用 165、178、152 三个阈值，仅提取整行恰好分出六个完整字形的样本。四行分别贡献 18、12、18、18 格，合计 66 格，包含同一帧在不同阈值下的结果。没有使用本次停单图像训练。
+
+观察字格与模板均保留原尺寸，沿横纵坐标各允许对齐一像素，按完整亮点集合计算交并比。每个数字只取其全部样本中最高分，不能用模板多数票补数。每位 OCR 数字须达到 0.72，且比不同数字至少领先 0.08。连笔时不猜分界，至少一个阈值完整分开六位。多出笔画段、不同完整分段相互矛盾或没有完整分段都不能通过。
+
+全选状态和载量有效时，在同一张原图的 [1135,563,136,35] 窗口做一次独立检测和一次 `only_rec` 完整识别。原金额框和检测框都要通过原尺寸字形与金币边界核对。原框、检测和整行必须是相同的六位正整数，各自得分至少 0.95。新检测不得有第二个框，整行返回框必须与请求区域完全相同。未决交易、停止、负利润、仓容不符等保护继续生效。不增加交易输入或重试。
+
+`tests/test_sale_amount_digits.py` 用公开金额模板拼接模拟图像，保留现场数值和同帧复核的识别框。通过模拟旧字形拒绝检查新的完整输入路径，同时单独检查全部 54 个单字替换、额外笔画和连笔。真机验证与模拟记录分开保存。
+
 ## 回归
 
 ```powershell
-python -B -m unittest tests.test_shelf_digits tests.test_trade_low_stock tests.test_trade_checkout_load tests.test_drawer_uid_evidence tests.test_account_identity_regression tests.test_daily_receipts
+python -B -m unittest tests.test_shelf_digits tests.test_shelf_rescan tests.test_trade_low_stock tests.test_trade_checkout_load tests.test_trade_checkout_amounts tests.test_sale_amount_digits tests.test_drawer_uid_evidence tests.test_account_identity_regression tests.test_daily_receipts
 python -B -m unittest discover -s tests
 foreach ($case in @('december','mumu-first','mumu-last')) {
     & "$pkg/python/python.exe" -B -X utf8 tests/verify_shelf_digits.py --package $pkg --case $case --out "tmp/stock-$case"
