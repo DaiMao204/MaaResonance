@@ -15647,7 +15647,15 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     if old_roi and stock_suffix_to_recheck(
                             prior_page, old_y, raw, old_roi[1], old_lot, icon_lot_entries, center_y, line):
                         suffix_line = line
-                if old_lot and item.get("buy_lot") and item["buy_lot"] != old_lot and not suffix_line:
+                # During a scroll, an old clipped box can disagree with the
+                # new list or only with the direct crops. In both cases get
+                # the complete detection and both reads before deciding.
+                fragment_read = bool(
+                    not suffix_line and line and line.needs_fragment_read(old_lot, item.get("buy_lot"))
+                    and (good not in disputed_lots or item.get("buy_lot"))
+                )
+                if (old_lot and item.get("buy_lot") and item["buy_lot"] != old_lot
+                        and not suffix_line and not fragment_read):
                     reject_card(good, item, "stock_digit_conflict")
                     continue
                 try:
@@ -15659,7 +15667,8 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     expected_buy_lot_int = int(expected_buy_lot or 0)
                 except (TypeError, ValueError):
                     expected_buy_lot_int = 0
-                if (good not in disputed_lots and not suffix_line
+                recheck = good in disputed_lots or suffix_line is not None or fragment_read
+                if (not recheck
                         and _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int)
                         and not existing_buy_lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * expected_buy_lot_int > 0):
                     if line and (line.digits != str(existing_buy_lot)
@@ -15677,7 +15686,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     image=row_lot_image,
                     expected_lot=expected_buy_lot_int,
                     prior_entries=prior_entries,
-                    recheck=good in disputed_lots or suffix_line is not None,
+                    recheck=recheck,
                     frame_entries=titles if row_lot_image is not None else None,
                     page_has_digits=bool(existing_buy_lot) or (
                         0 < expected_buy_lot_int < 10 and has_stock_digits(
@@ -15723,6 +15732,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                         offset = stock_fragment_offset(
                             prior_page, old_y, raw, old_roi[1], old_lot, digits,
                             full_detection=bool(selection.get("verified_detection_roi")),
+                            new_conflict=fragment_read,
                         )
                     if offset is None:
                         reject_card(good, item, "stock_digit_conflict")

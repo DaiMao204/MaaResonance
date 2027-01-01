@@ -211,6 +211,11 @@ class StockLine:
             return None
         return entry_score(entries[0], require_score=True)
 
+    def needs_fragment_read(self, earlier: int | None, current: int | None) -> bool:
+        """Only request a full read. Geometry and any old pixels still have to agree."""
+        return bool(earlier and str(earlier) in self.digits[:-1]
+                    and (not current or str(current) == self.digits))
+
     def conflicts(self, entries: list[dict[str, Any]], center_y: float) -> bool:
         for entry in entries:
             if not has_stock_digits([entry], center_y):
@@ -302,7 +307,7 @@ def stock_suffix_to_recheck(
 
 def stock_fragment_offset(
     entries: list[dict[str, Any]], center_y: float, image: Any, top: int,
-    old_lot: int, verified: str, *, full_detection: bool,
+    old_lot: int, verified: str, *, full_detection: bool, new_conflict: bool = False,
 ) -> int | None:
     """Locate a clipped old reading within a separately verified new stock line."""
     fragment = str(old_lot)
@@ -321,10 +326,9 @@ def stock_fragment_offset(
     # A right-aligned reading could be the actual remaining quantity.
     if offset is None or offset + len(fragment) == len(verified):
         return None
-    if offset:
-        # An interior fragment must leave both neighbouring cell centres
-        # outside its box. Require a full detector result as well as the
-        # glyphs and both full-line reads on the new frame.
+    if offset or new_conflict:
+        # A new disagreement needs the same independent detection as an
+        # interior fragment. No neighbouring cell centre may be inside.
         left = 610 - 9 * (len(verified) - offset)
         if (not full_detection or score < .9 or box["x"] <= left - 4.5
                 or box["x"] + box["w"] >= left + 9 * len(fragment) + 4.5):
@@ -334,7 +338,7 @@ def stock_fragment_offset(
         return offset if StockLine(top + 25, verified)._aligned_box(box) else None
     previous = verified_stock_line(image, top)
     if previous is None:
-        return None if offset else 0
+        return None if offset or new_conflict else 0
     return offset if previous.digits == verified else None
 
 
