@@ -325,14 +325,22 @@ def stock_fragment_offset(
     box = boxes[0]
     score = entry_score(box, require_score=True) or 0
     missing = _missing_page_image(image)
-    bottom = top + 20 if missing else _footer(image, top)
-    if bottom is None or score < .7:
+    if score < .7:
         return None
+    if missing:
+        bottom = top + 20
+    else:
+        # A visible footer with a single digit or an unreadable quantity
+        # is not evidence that a short OCR box was clipped.
+        previous = verified_stock_line(image, top)
+        if not previous or previous.digits != verified:
+            return None
+        bottom = previous.bottom
     offset = StockLine(bottom, verified)._box_offset(box)
     # A right-aligned reading could be the actual remaining quantity.
     if offset is None or offset + len(fragment) == len(verified):
         return None
-    if offset or new_conflict:
+    if offset or new_conflict or len(fragment) == 1:
         # A new disagreement needs the same independent detection as an
         # interior fragment. No neighbouring cell centre may be inside.
         left = 610 - 9 * (len(verified) - offset)
@@ -342,10 +350,22 @@ def stock_fragment_offset(
     if missing:
         # The lower endpoint was checked above. Require the upper one too.
         return offset if StockLine(top + 25, verified)._aligned_box(box) else None
-    previous = verified_stock_line(image, top)
-    if previous is None:
-        return None if offset or new_conflict else 0
-    return offset if previous.digits == verified else None
+    return offset
+
+
+def prior_stock_conflict(image: Any, top: int, proposed: int) -> bool:
+    """Earlier pixels can veto a named row even when the old OCR missed it."""
+    if _missing_page_image(image):
+        return False
+    earlier = verified_stock_line(image, top)
+    if earlier is None:
+        # Use a second alignment only as a veto. It cannot supply a lot
+        # or qualify the old box as a fragment of the new reading.
+        earlier = verified_stock_line(image, top, half_pixel=True)
+    if earlier:
+        return earlier.digits != str(proposed)
+    field = shelf_lot(image, top)
+    return bool(field and len(field.ends) == 1 and proposed >= 10)
 
 
 def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
@@ -357,7 +377,7 @@ def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
             if not good:
                 continue
             selection = (row.get("row_lot_ocr") or {}).get("candidate_selection") or {}
-            if selection.get("digit_conflict"):
+            if row.get("prior_digit_conflict") or selection.get("digit_conflict"):
                 pending.add(good)
             elif row.get("buy_lot_trusted") and selection.get("verified_digits") == str(row.get("buy_lot")):
                 pending.discard(good)

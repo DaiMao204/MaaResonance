@@ -100,6 +100,104 @@ class ShelfRescanTest(unittest.TestCase):
                     self.assertEqual(row["earlier_prefix"], 6)
                     self.assertEqual(row["candidate_selection"]["verified_digits"], "61")
 
+    def test_disputed_prefix_cannot_commit_a_lot_against_the_old_bitmap(self):
+        # Reproduce a complete retry from an empty scan. Only the last
+        # glyph is resampled. No template scores or stock decisions are mocked.
+        from maa_resonance.logic.shelf_lot import verified_stock_line
+
+        def shifted(amount, bottom, index):
+            frame = stock_frame(amount, bottom)
+            with np.load(Path(__file__).resolve().parents[1] / "maa_resonance/logic/shelf_digits.npz",
+                         allow_pickle=False) as data:
+                tile = data["glyphs"][data["labels"] == amount % 10][index].astype(np.float32)
+            pad = np.pad(tile, ((1, 0), (1, 0)), mode="edge")
+            soft = np.rint((tile + pad[:-1, 1:] + pad[1:, :-1] + pad[:-1, :-1]) / 4)
+            frame[bottom-13:bottom, 601:610] = soft[..., None]
+            return frame
+
+        def page(i, rows, frame):
+            return SimpleNamespace(custom_action_param={"page_index": i},
+                                   reco_detail=SimpleNamespace(hit=True, all_results=rows, raw_image=frame))
+
+        good = "象拔蚌"
+        initial = stock_frame(61, 267)
+        old_soft, new_soft = shifted(62, 286, 0), shifted(61, 267, 2)
+        for img, top, value in ((old_soft, 263, "62"), (new_soft, 244, "61")):
+            self.assertIsNone(verified_stock_line(img, top))
+            self.assertEqual(verified_stock_line(img, top, half_pixel=True).digits, value)
+        first = page(8, [box(good, [777, 180, 56, 20], .999), box("62", [591, 254, 20, 13], .99)], initial)
+        before = [box(good, [777, 199, 56, 20], .999), box("水泥", [797, 318, 36, 20], .999),
+                  box("6", [593, 274, 11, 10], .98825)]
+        after = [box(good, [777, 180, 56, 20], .999), box("水泥", [797, 299, 36, 20], .999)]
+        other = stock_frame(62, 286)
+        for phase, current in ((False, initial), (True, new_soft)):
+            for kind, previous in (("single", stock_frame(6, 286)), ("different", other),
+                                   ("soft", old_soft), ("matching", stock_frame(61, 286)), ("missing", None),
+                                   ("no_number", other), ("weak", other), ("negative", other),
+                                   ("misread", other), ("soft_no_number", old_soft)):
+                earlier = list(before)
+                if kind in ("no_number", "soft_no_number"):
+                    earlier.pop()
+                if kind in ("weak", "negative", "misread"):
+                    text = {"weak": "62", "negative": "-62", "misread": "61"}[kind]
+                    earlier[-1] = box(text, [591, 273, 20, 13], .699 if kind == "weak" else .99)
+                state = dict(product_scan_city="远星大桥", product_scan_targets=[good],
+                             product_scan_expected_buy_lots={good: 54}, product_scan_tax_rate=.05,
+                             product_scan_city_trade_due=True)
+                lines = []
+
+                def recognize(node, image, override):
+                    rows = []
+                    if node.endswith("Title"):
+                        rows = after
+                    elif node.endswith("Field"):
+                        rows = [box("61", [591, 254, 20, 13], .998)]
+                    elif override[node].get("only_rec"):
+                        lines.append(override[node]["roi"])
+                        rows = [box("61", lines[-1], .998)]
+                    return SimpleNamespace(hit=bool(rows), all_results=rows)
+
+                ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_recognition=recognize)
+                scan = trade.ManualTwoCityBusinessProductScanPageAction()
+                complete = trade.ManualTwoCityBusinessProductScanCompleteAction()
+                retry = trade.ManualTwoCityBusinessProductScanRetryMissingTradeFieldsAction()
+                with (self.subTest(phase=phase, kind=kind), patch.object(trade, "_MANUAL_TWO_CITY_STATE", state),
+                      patch.object(trade, "_manual_two_city_screencap", side_effect=[initial, current]) as grab,
+                      patch.object(trade, "_manual_two_city_direct_digit_lot_ocr", return_value={"buy_lot": 61}),
+                      patch.object(trade, "_manual_two_city_scaled_digit_lot_ocr", return_value={}),
+                      patch.object(trade, "_manual_two_city_update_city_product_statuses", return_value={}),
+                      patch.object(trade, "_manual_two_city_update_city_trade_observation", return_value={}) as save,
+                      patch.object(trade, "_manual_two_city_recalculate_at_station", return_value=True) as recalc,
+                      patch.object(trade, "_manual_two_city_apply_offer_prices", return_value={"goods": [good]}),
+                      patch.object(trade, "_manual_two_city_capture_offer_prices"),
+                      patch.object(trade, "_manual_two_city_active_leg", return_value={}),
+                      patch.object(trade, "_manual_two_city_leg_run_marker", return_value=1),
+                      patch.object(trade, "_manual_two_city_known_account_context", return_value=(None, {}, "", False)),
+                      patch.object(trade, "_manual_two_city_click") as tap,
+                      patch.object(trade, "_append_user_log"), patch.object(trade, "_json_payload")):
+                    self.assertTrue(scan.run(ctx, first))
+                    self.assertFalse(complete.run(ctx, None))
+                    self.assertFalse(save.call_args.kwargs["mark_read"])
+                    self.assertEqual(save.call_args.kwargs["product_buy_lots"], {})
+                    recalc.assert_not_called()
+                    self.assertTrue(retry.run(ctx, None))
+                    self.assertTrue(scan.run(ctx, page(2, earlier, previous)))
+                    ok = kind in ("matching", "missing")
+                    self.assertEqual(complete.run(ctx, None), ok)
+                    self.assertEqual(lines, [[583, 254, 32, 13], [589, 254, 26, 13]])
+                    self.assertEqual(grab.call_count, 2)
+                    self.assertEqual(save.call_count, 2)
+                    self.assertEqual(save.call_args.kwargs["mark_read"], ok)
+                    self.assertEqual(save.call_args.kwargs["product_buy_lots"], {good: 61} if ok else {})
+                    self.assertEqual(recalc.call_count, int(ok))
+                    if kind in ("no_number", "soft_no_number", "weak", "negative", "misread"):
+                        record = next(row for row in state["product_scan_pages"][-1]["records"]
+                                      if row["good"] == good)
+                        self.assertTrue(record["prior_digit_conflict"])
+                        self.assertFalse(record["buy_lot_trusted"])
+                        self.assertNotIn(good, state["product_scan_buy_lots"])
+                    tap.assert_not_called()
+
     def test_half_pixel_bank_includes_both_axes_and_all_four_diagonals(self):
         from maa_resonance.logic.shelf_lot import _shelf_templates
 

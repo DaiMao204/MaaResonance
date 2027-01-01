@@ -41,9 +41,9 @@ from maa_resonance.logic.profile_parser import classify_city_unlock_probe
 from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.numeric_glyphs import matches_numeric_strip, verify_drink_counter
 from maa_resonance.logic.shelf_lot import (
-    ShelfLot, StockLine, conflicting_stock_readings, has_stock_digits, same_stock_card, shelf_lot,
-    shifted_stock_page, stock_fragment_offset, stock_suffix_to_recheck, unresolved_stock_conflicts,
-    verified_stock_line,
+    ShelfLot, StockLine, conflicting_stock_readings, has_stock_digits, prior_stock_conflict,
+    same_stock_card, shelf_lot, shifted_stock_page, stock_fragment_offset, stock_suffix_to_recheck,
+    unresolved_stock_conflicts, verified_stock_line,
 )
 from maa_resonance.logic.numeric_ocr import (
     entry_score, normalize_number, normalize_ratio, parse_amount, parse_cart, parse_fraction, parse_integer,
@@ -15832,6 +15832,18 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 lot = _manual_two_city_positive_int(assignment.get("buy_lot"))
                 if good in stock_cards and lot > 0 and statuses.get(good) == PRODUCT_STATUS_NORMAL:
                     buy_lots[good] = lot
+            # Check the resulting lot after every source, including a named
+            # icon or a retained value. The old OCR need not have a number.
+            for record in records:
+                good = record["good"]
+                old = before_scroll.get(good)
+                proposed = _manual_two_city_positive_int(buy_lots.get(good))
+                if not old or not proposed or good not in stock_cards or not old["unlocked"]:
+                    continue
+                old_roi = _manual_two_city_product_icon_lot_digit_roi(old["center_y"])
+                if old_roi and prior_stock_conflict(raw, old_roi[1], proposed):
+                    record.update(prior_digit_conflict=True, buy_lot_trusted=False, buy_lot_expected_trusted=False)
+                    visible[good]["buy_lot"] = None
             _manual_two_city_reject_conflicting_lots(
                 [*(state.get("product_scan_pages") or []), {"records": records}], buy_lots, expected_buy_lots,
             )
