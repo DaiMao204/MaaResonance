@@ -15,10 +15,10 @@ def _bits(rows) -> int:
 _SAMPLES = {char: tuple({_bits(rows) for rows in variants}) for char, variants in AMOUNT_ROWS.items()}
 
 
-def _digit_agrees(glyph: np.ndarray, expected: str) -> bool:
+def _digit_agrees(glyph: np.ndarray, expected: str) -> bool | None:
     height, width = glyph.shape
     if not 8 <= height <= 18 or not 2 <= width <= 13:
-        return False
+        return None
     bits = _bits(glyph @ (1 << np.arange(width)))
     # Put the reference at (1, 1), and the observation at (0..2, 0..2).
     # Count the union over both complete masks, never crop to their overlap.
@@ -31,26 +31,40 @@ def _digit_agrees(glyph: np.ndarray, expected: str) -> bool:
             union = bits.bit_count() + reference.bit_count() - overlap
             best = max(best, overlap / union)
         scores[char] = best
-    match = scores.pop(expected)
-    return match >= .72 and match - max(scores.values()) >= .08
+    winner = max(scores, key=scores.get)
+    match = scores.pop(winner)
+    if match < .72 or match - max(scores.values()) < .08:
+        return None
+    return winner == expected
 
 
-def matches_sale_amount(area: np.ndarray, digits: str) -> bool:
-    """Require every complete segmentation to agree. Never split touching strokes."""
+def sale_amount_agrees(area: np.ndarray, digits: str) -> bool | None:
+    """Return False only on a clear contradiction from a complete six-digit row.
+
+    An uncertain row cannot qualify for a new read or veto an ordinary
+    confirmation. Never split touching strokes to construct a reading.
+    """
     if len(digits) != 6 or any(c not in _SAMPLES for c in digits) or digits[0] == "0":
-        return False
+        return None
     confirmed = False
+    uncertain = False
     for threshold in (165, 178, 152):
         mask = (area[:, :, 2] > threshold) & (area[:, :, 1] > 130)
         edges = np.flatnonzero(np.diff(np.r_[0, mask.any(axis=0), 0]))
         if len(edges) < 2 * len(digits):
             continue
         if len(edges) != 2 * len(digits):
-            return False
+            uncertain = True
+            continue
+        comparisons = []
         for digit, (left, right) in zip(digits, edges.reshape(-1, 2), strict=True):
             segment = mask[:, left:right]
             rows = np.flatnonzero(segment.any(axis=1))
-            if not _digit_agrees(segment[rows[0]:rows[-1]+1], digit):
-                return False
-        confirmed = True
-    return confirmed
+            comparisons.append(_digit_agrees(segment[rows[0]:rows[-1]+1], digit))
+        if None in comparisons:
+            uncertain = True
+        elif not all(comparisons):
+            return False
+        else:
+            confirmed = True
+    return True if confirmed and not uncertain else None

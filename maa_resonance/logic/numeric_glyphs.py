@@ -224,10 +224,18 @@ def matches_total_coin(
     if (not xs.size or not right < x <= xs.min() <= xs.max() < x + amount["w"] <= end
             or not 0 <= y <= ys.min() <= ys.max() < y + amount["h"] <= row.shape[0]):
         return False
-    if native_sale:
-        from .sale_amount import matches_sale_amount
+    if row_top == 565 and len(digits) == 6:
+        from .sale_amount import sale_amount_agrees
 
-        return row_top == 565 and matches_sale_amount(row[y:y+amount["h"], x:x+amount["w"]], digits)
+        # Two OCR passes can make the same error on these pixels.
+        # Even the ordinary route must honour a clear contradiction.
+        agreement = sale_amount_agrees(row[y:y+amount["h"], x:x+amount["w"]], digits)
+        if native_sale:
+            return agreement is True
+        if agreement is False:
+            return False
+    elif native_sale:
+        return False
     return matches_numeric_strip(row[:, right:end], digits)
 
 
