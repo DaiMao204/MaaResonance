@@ -42,7 +42,8 @@ from maa_resonance.logic.profile_parser import clean_text
 from maa_resonance.logic.numeric_glyphs import matches_numeric_strip, verify_drink_counter
 from maa_resonance.logic.shelf_lot import (
     ShelfLot, StockLine, conflicting_stock_readings, has_stock_digits, last_stock_detection, prior_stock_conflict,
-    same_stock_card, shelf_lot, shifted_stock_page, stock_box_evidence, stock_fragment_offset, stock_suffix_to_recheck,
+    repeated_stock_icon, same_stock_card, shelf_lot, shifted_stock_page, stock_box_evidence,
+    stock_fragment_offset, stock_suffix_to_recheck,
     unresolved_stock_conflicts, verified_stock_line,
 )
 from maa_resonance.logic.numeric_ocr import (
@@ -10291,6 +10292,23 @@ def _confirm_stock_line(
     return reading.value
 
 
+def _confirm_repeated_stock_icon(
+    context: Context, name: str, image: Any, icon: StockLine, selection: dict[str, Any],
+) -> bool:
+    """Require the original direct consensus plus a detector and two full reads."""
+    selected = selection.get("selected") or {}
+    direct = {src for src in selected.get("sources", []) if src.startswith("direct:")}
+    if (len(direct) < 2 or selected.get("value") != int(icon.digits)
+            or selection.get("low_candidates") or len(selection.get("candidates") or []) != 1
+            or _is_stopping(context) or _MANUAL_TWO_CITY_STATE.get("transaction_verification_required")):
+        return False
+    hit, boxes, labels = _manual_two_city_ocr_entries_from_image(
+        context, name + "Field", r".+", image, roi=icon.detector_roi(), include_score=True,
+    )
+    return bool(hit and labels == [icon.digits] and (icon.detector_score(boxes) or 0) >= .9
+                and _confirm_stock_line(context, name, image, icon, fitted=True) == selected["value"])
+
+
 def _manual_two_city_read_product_icon_lot_by_row(
     context: Context,
     page_index: int,
@@ -10444,6 +10462,8 @@ def _manual_two_city_read_product_icon_lot_by_row(
 
     if page_image is not None:
         for attempt_index, digit_roi_item in enumerate(digit_rois, start=1):
+            if _is_stopping(context) or _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
+                return reject_line("interrupted_stock_line")
             direct_digit_ocr = _manual_two_city_direct_digit_lot_ocr(
                 context,
                 f"ManualTwoCityProductScanDigitLot{page_index:03d}_{row_index:02d}_{attempt_index:02d}Direct",
@@ -15719,6 +15739,7 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                 except (TypeError, ValueError):
                     expected_buy_lot_int = 0
                 recheck = good in disputed_lots or suffix_line is not None or fragment_read or rebuilt_prefix
+                direct_icon = None
                 # A stored lot is not a vote. If the rebuilt card has no
                 # usable amount, require a new read. A weak or short number
                 # cannot silently be replaced with the previous page's lot.
@@ -15728,7 +15749,17 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                         reject_card(good, item, "stock_digit_conflict")
                         continue
                     if not line:
-                        recheck = True
+                        # A fresh full icon can retain the ordinary direct
+                        # path even if distant artwork obscures the margin.
+                        # Never bypass a usable half-pixel verification.
+                        old_roi = _manual_two_city_product_icon_lot_digit_roi(previous["center_y"])
+                        if (roi and old_roi and old_lot == held
+                                and verified_stock_line(row_lot_image, roi[1], half_pixel=True) is None):
+                            direct_icon = repeated_stock_icon(
+                                row_lot_image, roi[1], center_y, icon_lot_entries, held, raw, old_roi[1],
+                                prior_page, previous["center_y"],
+                            )
+                        recheck = direct_icon is None
                 if (not recheck
                         and _manual_two_city_product_scan_buy_lot_plausible(existing_buy_lot, expected_buy_lot_int)
                         and not existing_buy_lot > PRODUCT_SCAN_LARGE_LOT_RECHECK_RATIO * expected_buy_lot_int > 0):
@@ -15763,7 +15794,15 @@ class ManualTwoCityBusinessProductScanPageAction(CustomAction):
                     row_buy_lot = int(debug.get("buy_lot") or 0)
                 except (TypeError, ValueError):
                     row_buy_lot = 0
-                if rebuilt_prefix:
+                if direct_icon:
+                    selection = debug.get("candidate_selection") or {}
+                    if (row_buy_lot != int(direct_icon.digits) or not _confirm_repeated_stock_icon(
+                            context, f"ManualTwoCityStock{page_index:03d}_{row_index:02d}Repeat",
+                            row_lot_image, direct_icon, selection)):
+                        reject_card(good, item, "unconfirmed_stock_line")
+                        continue
+                    selection["confirmed_direct_icon"] = True
+                elif rebuilt_prefix:
                     selection = debug.get("candidate_selection") or {}
                     if (not selection.get("verified_detection_roi") or selection.get("verified_digits") != line.digits
                             or row_buy_lot != int(line.digits)):

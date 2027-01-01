@@ -236,3 +236,113 @@ class RebuiltCardTest(unittest.TestCase):
                     with self.subTest(mode=mode, original=original, digit=digit):
                         self.replay(mode, original=original, single=digit)
         self.replay("current_missing", original="missing", adjacent=True)
+
+    def test_scroll_reads_the_new_icon_and_direct_crops_before_discarding_a_repeat(self):
+        # Historical MuMu return, pair 3. Retain the observed quantity boxes,
+        # scores, four title heights and both footers. The images, surrounding
+        # title boxes, low 0 on crop 3 and all mutations are simulated.
+        # The detector and two full reads were measured independently.
+        good = "随身听"
+        before = [box(good, [779, 219, 54, 23], .99), box("折扇", [790, 339, 39, 21], .99),
+                  box("画材", [790, 458, 39, 22], .99), box("纳豆", [790, 578, 39, 21], .99),
+                  box("80", [591, 293, 18, 13], .994923)]
+        after = [box(good, [779, 197, 54, 21], .99), box("折扇", [790, 317, 39, 21], .99),
+                 box("画材", [790, 436, 39, 21], .99), box("纳豆", [790, 554, 39, 22], .99)]
+        for mode in ("ok", "missing", "empty", "other_icon", "weak_icon", "misplaced", "missing_icon",
+                     "near_ink", "wrong_field", "low_field", "wrong_line", "weak_line",
+                     "wrong_pixels", "old_wrong_pixels", "old_short", "old_damaged", "old_off", "old_weak",
+                     "only_one", "other_direct", "old_conflict", "extra_digit", "single", "stop", "pending"):
+            rows = list(before)
+            if mode == "old_conflict":
+                rows.append(box("81", [591, 305, 19, 11], .98))
+            old = stock_frame({"old_wrong_pixels": 81, "old_short": 8}.get(mode, 80), 307)
+            old[[297, 299, 298, 301, 303, 302], [565, 570, 574, 575, 576, 578]] = 255
+            if mode == "old_damaged":
+                old = old[:567]
+            if mode == "missing":
+                old = None
+            if mode == "empty":
+                old = np.empty((0, 0, 3), np.uint8)
+            if mode in ("old_off", "old_weak"):
+                old = None
+                rows[-1] = box("80", [581 if mode == "old_off" else 591, 293, 18, 13],
+                               .899 if mode == "old_weak" else .99)
+            image = stock_frame({"single": 8, "extra_digit": 180, "wrong_pixels": 81}.get(mode, 80), 284)
+            if mode not in ("single", "extra_digit"):
+                image[[274, 276, 275, 278, 280, 279, 274], [565, 570, 574, 575, 576, 578, 577]] = 255
+                if mode == "near_ink":
+                    image[274:279, 586] = 255
+                self.assertIsNone(verified_stock_line(image, 262))
+                self.assertIsNone(verified_stock_line(image, 262, half_pixel=True))
+            arg = NS(custom_action_param={"page_index": 3}, reco_detail=NS(hit=True, all_results=rows, raw_image=old))
+            state = dict(product_scan_city="岚心城", product_scan_targets=[good],
+                         product_scan_expected_buy_lots={good: 80}, product_scan_tax_rate=.05,
+                         product_scan_statuses={good: "normal"}, product_scan_buy_lots={good: 80},
+                         product_scan_city_trade_due=True, product_scan_stock_only=True,
+                         product_scan_pages=[{"records": [dict(good=good, buy_lot=80, buy_lot_trusted=True)]}])
+            crops, lines = [], []
+
+            def recognize(node, frame, override):
+                self.assertIs(frame, image)
+                self.assertEqual(override[node]["action"], "DoNothing")
+                roi = override[node]["roi"]
+                entries = []
+                if node.endswith("Title"):
+                    entries = after
+                elif node.startswith("ManualTwoCityProductScanIconLots"):
+                    if mode != "missing_icon":
+                        entries = [box("81" if mode == "other_icon" else "80",
+                                       [589, 388 if mode == "misplaced" else 268, 18, 16],
+                                       .699 if mode == "weak_icon" else .842435)]
+                elif node.endswith("Direct"):
+                    crops.append(roi)
+                    if roi == [578, 262, 56, 25]:
+                        entries = [box("80", [588, 266, 25, 20], .997424)]
+                        ctx.tasker.stopping = mode == "stop"
+                        state["transaction_verification_required"] = mode == "pending"
+                    if len(crops) == 3:
+                        entries = [box("80", [591, 270, 18, 13], .997487), box("0", [600, 269, 9, 13], .49)]
+                    if roi == [560, 240, 92, 49] and mode != "only_one":
+                        entries = [box("81" if mode == "other_direct" else "80", [593, 272, 13, 10], .884872)]
+                elif node.endswith("Field"):
+                    entries = [box("81" if mode == "wrong_field" else "80", [591, 270, 20, 14],
+                                   .899 if mode == "low_field" else .998413)]
+                elif override[node].get("only_rec"):
+                    lines.append(roi)
+                    value = "81" if mode == "wrong_line" and roi[0] == 589 else "80"
+                    score = .993895 if roi[0] == 583 else (.899 if mode == "weak_line" else .998141)
+                    entries = [box(value, roi, score)]
+                return NS(hit=bool(entries), all_results=entries)
+
+            ctx = NS(tasker=NS(stopping=False), run_recognition=recognize)
+            with (self.subTest(mode=mode), patch.object(trade, "_MANUAL_TWO_CITY_STATE", state),
+                  patch.object(trade, "_manual_two_city_screencap", side_effect=[image]) as grab,
+                  patch.object(trade, "_manual_two_city_scaled_digit_lot_ocr", return_value={}),
+                  patch.object(trade, "_manual_two_city_click") as tap,
+                  patch.object(trade, "_manual_two_city_update_city_product_statuses") as save,
+                  patch.object(trade, "_append_user_log"), patch.object(trade, "_json_payload")):
+                success = trade.ManualTwoCityBusinessProductScanPageAction().run(ctx, arg)
+                tap.assert_not_called()
+                grab.assert_called_once()
+                save.assert_not_called()
+                if mode in ("stop", "pending"):
+                    self.assertFalse(success)
+                    self.assertEqual(len(crops), 1)
+                    self.assertFalse(lines)
+                    self.assertEqual(len(state["product_scan_pages"]), 1)
+                    continue
+                self.assertTrue(success)
+                page = state["product_scan_pages"][-1]
+                self.assertTrue(page["rebuilt_on_icon_frame"])
+                if mode in ("ok", "missing", "empty"):
+                    self.assertEqual(state["product_scan_buy_lots"], {good: 80})
+                    self.assertEqual(page["stop_reason"], "all_targets_observed")
+                    self.assertEqual(len(crops), 4)
+                    self.assertEqual(lines, [[583, 271, 32, 13], [589, 271, 26, 13]])
+                    choice = page["records"][0]["row_lot_ocr"]["candidate_selection"]
+                    self.assertEqual(choice["selected"]["sources"], ["direct:1", "direct:4"])
+                    self.assertNotIn("verified_digits", choice)
+                    self.assertTrue(choice["confirmed_direct_icon"])
+                else:
+                    self.assertNotIn(good, state["product_scan_buy_lots"])
+                    self.assertEqual(page["focus_missing_buy_lot"], [good])

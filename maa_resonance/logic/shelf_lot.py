@@ -254,7 +254,7 @@ def verified_stock_line(image: Any, top: int, *, half_pixel: bool = False) -> St
     return line if line and len(line.digits) >= 2 else None
 
 
-def _stock_pixels(image: Any, top: int, *, half_pixel: bool) -> StockLine | None:
+def _stock_pixels(image: Any, top: int, *, half_pixel: bool, icon_digits: str | None = None) -> StockLine | None:
     """Check the complete row of right-aligned 9 px cells, including unused leading cells."""
     bottom = _footer(image, top)
     if bottom is None:
@@ -282,10 +282,47 @@ def _stock_pixels(image: Any, top: int, *, half_pixel: bool) -> StockLine | None
     # Check both margins. A bright sign, an unrecognized leading stroke
     # or part of another group cannot disappear when the OCR crop changes.
     first = int(active[0])
-    if ((peak[:first] >= .48).any() or (strip[2:11, :5 + 9*first] >= 230).any()
-            or (strip[2:11, 50:53] >= 230).any()):
+    digits = "".join(str(d) for d in best[first:])
+    left = strip[2:11, :5 + 9*first] >= 230
+    if (peak[:first] >= .48).any() or (strip[2:11, 50:53] >= 230).any():
         return None
-    return StockLine(bottom, "".join(str(d) for d in best[first:]))
+    if icon_digits is None:
+        if left.any():
+            return None
+    elif (not first or digits != icon_digits or left[:, :5].any() or left[:, -9:].any()):
+        # Direct crops may have distant highlights on the artwork. The
+        # entire cell before the icon text and both gutters must be clear.
+        return None
+    return StockLine(bottom, digits)
+
+
+def repeated_stock_icon(image: Any, top: int, center_y: float, icons: list[dict[str, Any]],
+                        lot: int, old_image: Any, old_top: int, old_entries: list[dict[str, Any]],
+                        old_y: float) -> StockLine | None:
+    """Only request fresh direct OCR when the complete icon fits both frames."""
+    boxes = [e for e in icons if has_stock_digits([e], center_y)]
+    if len(boxes) != 1 or boxes[0]["text"] != str(lot) or not 2 <= len(str(lot)) <= 4:
+        return None
+
+    def match(frame: Any, y: int) -> StockLine | None:
+        digits = boxes[0]["text"]
+        return (_stock_pixels(frame, y, half_pixel=False, icon_digits=digits)
+                or _stock_pixels(frame, y, half_pixel=True, icon_digits=digits))
+
+    icon = match(image, top)
+    if not icon or (icon.detector_score(boxes) or 0) < .7:
+        return None
+    old_boxes = [e for e in old_entries if has_stock_digits([e], old_y)]
+    if _missing_page_image(old_image):
+        if not all((StockLine(old_top + d, icon.digits).detector_score(old_boxes) or 0) >= .9 for d in (20, 25)):
+            return None
+    else:
+        old = match(old_image, old_top)
+        if not old or (old.detector_score(old_boxes) or 0) < .9:
+            return None
+    if prior_stock_conflict(image, top, lot):
+        return None
+    return icon
 
 
 def has_stock_digits(entries: list[dict[str, Any]], center_y: float) -> bool:
