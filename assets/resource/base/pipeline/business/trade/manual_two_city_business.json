@@ -1749,7 +1749,20 @@
                 }
             }
         },
-        "post_delay": 650,
+        "post_delay": 0,
+        "post_wait_freezes": {
+            "target": [
+                500,
+                105,
+                430,
+                585
+            ],
+            "time": 200,
+            "threshold": 0.98,
+            "method": 5,
+            "rate_limit": 50,
+            "timeout": 800
+        },
         "next": "ManualTwoCityBusinessProductScanPage002",
         "on_error": "RunManualTwoCityBusinessDone"
     },
@@ -1816,7 +1829,20 @@
                 }
             }
         },
-        "post_delay": 650,
+        "post_delay": 0,
+        "post_wait_freezes": {
+            "target": [
+                500,
+                105,
+                430,
+                585
+            ],
+            "time": 200,
+            "threshold": 0.98,
+            "method": 5,
+            "rate_limit": 50,
+            "timeout": 800
+        },
         "next": "ManualTwoCityBusinessProductScanPage003",
         "on_error": "RunManualTwoCityBusinessDone"
     },
@@ -1883,7 +1909,20 @@
                 }
             }
         },
-        "post_delay": 650,
+        "post_delay": 0,
+        "post_wait_freezes": {
+            "target": [
+                500,
+                105,
+                430,
+                585
+            ],
+            "time": 200,
+            "threshold": 0.98,
+            "method": 5,
+            "rate_limit": 50,
+            "timeout": 800
+        },
         "next": "ManualTwoCityBusinessProductScanPage004",
         "on_error": "RunManualTwoCityBusinessDone"
     },
@@ -1950,7 +1989,20 @@
                 }
             }
         },
-        "post_delay": 650,
+        "post_delay": 0,
+        "post_wait_freezes": {
+            "target": [
+                500,
+                105,
+                430,
+                585
+            ],
+            "time": 200,
+            "threshold": 0.98,
+            "method": 5,
+            "rate_limit": 50,
+            "timeout": 800
+        },
         "next": "ManualTwoCityBusinessProductScanPage005",
         "on_error": "RunManualTwoCityBusinessDone"
     },
@@ -2017,7 +2069,20 @@
                 }
             }
         },
-        "post_delay": 650,
+        "post_delay": 0,
+        "post_wait_freezes": {
+            "target": [
+                500,
+                105,
+                430,
+                585
+            ],
+            "time": 200,
+            "threshold": 0.98,
+            "method": 5,
+            "rate_limit": 50,
+            "timeout": 800
+        },
         "next": "ManualTwoCityBusinessProductScanPage006",
         "on_error": "RunManualTwoCityBusinessDone"
     },
@@ -2084,7 +2149,20 @@
                 }
             }
         },
-        "post_delay": 650,
+        "post_delay": 0,
+        "post_wait_freezes": {
+            "target": [
+                500,
+                105,
+                430,
+                585
+            ],
+            "time": 200,
+            "threshold": 0.98,
+            "method": 5,
+            "rate_limit": 50,
+            "timeout": 800
+        },
         "next": "ManualTwoCityBusinessProductScanPage007",
         "on_error": "RunManualTwoCityBusinessDone"
     },
@@ -2151,7 +2229,20 @@
                 }
             }
         },
-        "post_delay": 650,
+        "post_delay": 0,
+        "post_wait_freezes": {
+            "target": [
+                500,
+                105,
+                430,
+                585
+            ],
+            "time": 200,
+            "threshold": 0.98,
+            "method": 5,
+            "rate_limit": 50,
+            "timeout": 800
+        },
         "next": "ManualTwoCityBusinessProductScanPage008",
         "on_error": "RunManualTwoCityBusinessDone"
     },

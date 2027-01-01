@@ -100,6 +100,39 @@ class ScanStopTest(unittest.TestCase):
         self.assertFalse(self.state.get("buy_selection_resume_priority_scan"))
         self.swipe.assert_not_called()
 
+    def test_scan_waits_for_the_list_only_after_the_interruptible_buffer(self):
+        nodes = json.loads((ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json").read_text("utf8"))
+        prefix = "ManualTwoCityBusinessProductScan"
+        scans = {name for name in nodes if name.startswith(prefix + "Scroll")}
+        self.assertEqual(scans, {f"{prefix}Scroll{i:03d}" for i in range(1, 8)})
+        for i in range(1, 8):
+            item = nodes[f"{prefix}Scroll{i:03d}"]
+            self.assertEqual(item["next"], f"{prefix}Page{i+1:03d}")
+            self.assertEqual(item["on_error"], "RunManualTwoCityBusinessDone")
+            params = item["action"]["param"]["custom_action_param"]
+            self.assertEqual(params, {"scan": True, "operation": "scan"})
+            self.assertEqual(item["post_delay"], 0)
+            self.assertEqual(item["post_wait_freezes"], {
+                "target": nodes[item["next"]]["recognition"]["param"]["roi"],
+                "method": 5, "threshold": .98, "time": 200, "rate_limit": 50, "timeout": 800,
+            })
+        action = trade.ManualTwoCityBusinessSwipeShelfAction()
+        arg = NS(custom_action_param=params, reco_detail=self.shelf("红茶"))
+        with patch.object(trade, "_manual_two_city_swipe") as swipe:
+            self.assertTrue(action.run(self.ctx, arg))
+            swipe.assert_called_once_with(self.ctx, trade.PRODUCT_SCAN_PAGE_SCROLL_BEGIN,
+                                          trade.PRODUCT_SCAN_PAGE_SCROLL_END, duration=600, delay=.65)
+
+    def test_stop_in_scan_buffer_cannot_swipe_again(self):
+        action = trade.ManualTwoCityBusinessSwipeShelfAction()
+        arg = NS(custom_action_param={"operation": "scan", "scan": True}, reco_detail=self.shelf("红茶"))
+        with patch.object(trade.time, "sleep", side_effect=lambda _: setattr(self.ctx.tasker, "stopping", True)) as pause:
+            self.assertFalse(action.run(self.ctx, arg))
+            pause.assert_called_once_with(.1)
+            self.assertFalse(action.run(self.ctx, arg))
+        self.swipe.assert_called_once()
+        self.capture.assert_not_called()
+
     def test_pipeline_swipes_require_fresh_shelf_and_stop_ends_the_flow(self):
         nodes = json.loads((ROOT / "assets/resource/base/pipeline/business/trade/manual_two_city_business.json").read_text("utf8"))
         prefix = "ManualTwoCityBusiness"

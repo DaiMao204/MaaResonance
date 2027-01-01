@@ -211,6 +211,22 @@ class StockLine:
             return None
         return entry_score(entries[0], require_score=True)
 
+    def has_rebuilt_prefix(self, titles: list[dict[str, Any]], icons: list[dict[str, Any]],
+                           center_y: float) -> bool:
+        """On one moving card the list may omit the trailing cells seen by the icon reader."""
+        parts = [e for e in titles if has_stock_digits([e], center_y)]
+        full = [e for e in icons if has_stock_digits([e], center_y)]
+        if len(parts) != 1 or (self.detector_score(full) or 0) < .9:
+            return False
+        part = parts[0]
+        left = 610 - 9 * len(self.digits)
+        length = len(part["text"])
+        # A right-aligned remainder or a box covering the next cell is
+        # ambiguous even when the text happens to be a prefix.
+        return (0 < length < len(self.digits) and self._box_offset(part) == 0
+                and (entry_score(part, require_score=True) or 0) >= .9
+                and part["x"] > left - 4.5 and part["x"] + part["w"] < left + 9 * length + 4.5)
+
     def needs_fragment_read(self, earlier: int | None, current: int | None) -> bool:
         """Only request a full read. Geometry and any old pixels still have to agree."""
         return bool(earlier and str(earlier) in self.digits[:-1]
@@ -238,7 +254,7 @@ def verified_stock_line(image: Any, top: int, *, half_pixel: bool = False) -> St
     return line if line and len(line.digits) >= 2 else None
 
 
-def _stock_pixels(image: Any, top: int, *, half_pixel: bool) -> StockLine | None:
+def _stock_pixels(image: Any, top: int, *, half_pixel: bool, icon_digits: str | None = None) -> StockLine | None:
     """Check the complete row of right-aligned 9 px cells, including unused leading cells."""
     bottom = _footer(image, top)
     if bottom is None:
@@ -266,10 +282,47 @@ def _stock_pixels(image: Any, top: int, *, half_pixel: bool) -> StockLine | None
     # Check both margins. A bright sign, an unrecognized leading stroke
     # or part of another group cannot disappear when the OCR crop changes.
     first = int(active[0])
-    if ((peak[:first] >= .48).any() or (strip[2:11, :5 + 9*first] >= 230).any()
-            or (strip[2:11, 50:53] >= 230).any()):
+    digits = "".join(str(d) for d in best[first:])
+    left = strip[2:11, :5 + 9*first] >= 230
+    if (peak[:first] >= .48).any() or (strip[2:11, 50:53] >= 230).any():
         return None
-    return StockLine(bottom, "".join(str(d) for d in best[first:]))
+    if icon_digits is None:
+        if left.any():
+            return None
+    elif (not first or digits != icon_digits or left[:, :5].any() or left[:, -9:].any()):
+        # Direct crops may have distant highlights on the artwork. The
+        # entire cell before the icon text and both gutters must be clear.
+        return None
+    return StockLine(bottom, digits)
+
+
+def repeated_stock_icon(image: Any, top: int, center_y: float, icons: list[dict[str, Any]],
+                        lot: int, old_image: Any, old_top: int, old_entries: list[dict[str, Any]],
+                        old_y: float) -> StockLine | None:
+    """Only request fresh direct OCR when the complete icon fits both frames."""
+    boxes = [e for e in icons if has_stock_digits([e], center_y)]
+    if len(boxes) != 1 or boxes[0]["text"] != str(lot) or not 2 <= len(str(lot)) <= 4:
+        return None
+
+    def match(frame: Any, y: int) -> StockLine | None:
+        digits = boxes[0]["text"]
+        return (_stock_pixels(frame, y, half_pixel=False, icon_digits=digits)
+                or _stock_pixels(frame, y, half_pixel=True, icon_digits=digits))
+
+    icon = match(image, top)
+    if not icon or (icon.detector_score(boxes) or 0) < .7:
+        return None
+    old_boxes = [e for e in old_entries if has_stock_digits([e], old_y)]
+    if _missing_page_image(old_image):
+        if not all((StockLine(old_top + d, icon.digits).detector_score(old_boxes) or 0) >= .9 for d in (20, 25)):
+            return None
+    else:
+        old = match(old_image, old_top)
+        if not old or (old.detector_score(old_boxes) or 0) < .9:
+            return None
+    if prior_stock_conflict(image, top, lot):
+        return None
+    return icon
 
 
 def has_stock_digits(entries: list[dict[str, Any]], center_y: float) -> bool:
@@ -285,6 +338,17 @@ def conflicting_stock_readings(entries: list[dict[str, Any]], center_y: float) -
         for e in entries if has_stock_digits([e], center_y)
         and (entry_score(e, require_score=True) or 0) >= .7
     }) > 1
+
+
+def stock_box_evidence(entries: list[dict[str, Any]], center_y: float) -> list[dict[str, Any]]:
+    """Retain only bounded, local quantity boxes for a rejected scroll."""
+    return [
+        {"text": e["text"], "box": [e[k] for k in ("x", "y", "w", "h")],
+         "score": entry_score(e, require_score=True)}
+        for e in entries if has_stock_digits([e], center_y)
+        and all(isinstance(e.get(k), int) for k in ("x", "y", "w", "h"))
+        and re.fullmatch(r"[×xX+−-]?[0-9]{1,5}", e["text"])
+    ][:4]
 
 
 def _missing_page_image(image: Any) -> bool:
@@ -369,7 +433,7 @@ def stock_fragment_offset(
 
 
 def prior_stock_conflict(image: Any, top: int, proposed: int) -> bool:
-    """Earlier pixels can veto a named row even when the old OCR missed it."""
+    """Either frame's pixels can veto a named row even when OCR missed it."""
     if _missing_page_image(image):
         return False
     # A genuine single remainder can have disconnected bright strokes.
@@ -386,6 +450,21 @@ def prior_stock_conflict(image: Any, top: int, proposed: int) -> bool:
     return bool(field and len(field.ends) == 1 and proposed >= 10)
 
 
+def last_stock_detection(pages: list[dict[str, Any]], good: str, lot: int) -> bool:
+    """A prior full detection can request a new check, never supply its value."""
+    for page in reversed(pages):
+        for row in page.get("records") or []:
+            if row.get("good") != good:
+                continue
+            choice = (row.get("row_lot_ocr") or {}).get("candidate_selection") or {}
+            return bool(row.get("buy_lot_trusted") and row.get("buy_lot") == lot
+                        and not row.get("locked") and not row.get("out_of_stock")
+                        and not row.get("prior_digit_conflict") and not row.get("current_digit_conflict")
+                        and not choice.get("digit_conflict")
+                        and choice.get("verified_detection_roi") and choice.get("verified_digits") == str(lot))
+    return False
+
+
 def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
     """Only a later verified named row can resolve a disputed lot in this scan."""
     pending = set()
@@ -395,7 +474,7 @@ def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:
             if not good:
                 continue
             selection = (row.get("row_lot_ocr") or {}).get("candidate_selection") or {}
-            if row.get("prior_digit_conflict") or selection.get("digit_conflict"):
+            if row.get("prior_digit_conflict") or row.get("current_digit_conflict") or selection.get("digit_conflict"):
                 pending.add(good)
             elif row.get("buy_lot_trusted") and selection.get("verified_digits") == str(row.get("buy_lot")):
                 pending.discard(good)
