@@ -10315,6 +10315,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
     expected = _manual_two_city_positive_int(expected_lot)
     field = shelf_lot(image, digit_roi[1]) if digit_roi and 0 < expected < 10 else None
     line = verified_stock_line(page_image, digit_roi[1]) if digit_roi and expected > 0 else None
+    half_pixel_alignment = False
     line_name = f"ManualTwoCityStock{page_index:03d}_{row_index:02d}"
     confirmed_line = None
     recheck_detection = None
@@ -10356,6 +10357,8 @@ def _manual_two_city_read_product_icon_lot_by_row(
             result["verified_digits"] = line.digits
         if recheck_detection and result.get("verified_digits"):
             result["verified_detection_roi"] = recheck_detection[0]
+            if half_pixel_alignment:
+                result["half_pixel_alignment"] = True
         return result
 
     def selected_digit_result(selection: dict[str, Any], selected_roi: list[int] | None) -> dict[str, Any]:
@@ -10381,7 +10384,14 @@ def _manual_two_city_read_product_icon_lot_by_row(
         return selected_digit_result(candidate_selection, digit_roi)
 
     if recheck and not line:
-        return reject_line("unconfirmed_stock_line")
+        # Only a disputed row can use the second template bank. It still
+        # needs a named, matching card, a full detection and both line reads.
+        if not digit_roi or expected <= 0 or _is_stopping(context):
+            return reject_line("unconfirmed_stock_line")
+        line = verified_stock_line(page_image, digit_roi[1], half_pixel=True)
+        if not line:
+            return reject_line("unconfirmed_stock_line")
+        half_pixel_alignment = True
     if line:
         if _is_stopping(context) or line.conflicts(prior_entries or [], float(center_y)):
             return reject_line("stock_digit_conflict")
@@ -10401,7 +10411,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
             # The card artwork can leave the normal detector with just a
             # letter. Use one fixed taller view before choosing the margins.
             # This replaces the detector vote, never a direct crop or a digit.
-            taller = (line.detector_has_no_number(boxes, labels)
+            taller = (not half_pixel_alignment and line.detector_has_no_number(boxes, labels)
                       and not has_stock_digits(prior_entries or [], float(center_y))
                       and not has_stock_digits(current, float(center_y)))
             if taller:
@@ -10414,7 +10424,7 @@ def _manual_two_city_read_product_icon_lot_by_row(
             score = line.detector_score(boxes)
             if hit and labels == [line.digits] and score is not None and score >= .9:
                 recheck_detection = field_roi, boxes, labels
-            elif taller and not line.detector_has_no_number(boxes, labels):
+            elif half_pixel_alignment or (taller and not line.detector_has_no_number(boxes, labels)):
                 return reject_line("unconfirmed_stock_line")
             confirmed_line = _confirm_stock_line(
                 context, line_name, page_image, line, fitted=recheck_detection is not None,

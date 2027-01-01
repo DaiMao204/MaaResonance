@@ -227,19 +227,20 @@ class StockLine:
         return False
 
 
-@lru_cache(maxsize=1)
-def _shelf_templates() -> DigitTemplates:
-    return DigitTemplates.load(Path(__file__).with_name("shelf_digits.npz"), (13, 9))
+@lru_cache(maxsize=2)
+def _shelf_templates(*, half_pixel: bool = False) -> DigitTemplates:
+    return DigitTemplates.load(Path(__file__).with_name("shelf_digits.npz"), (13, 9), half_pixel=half_pixel)
 
 
-def verified_stock_line(image: Any, top: int) -> StockLine | None:
+def verified_stock_line(image: Any, top: int, *, half_pixel: bool = False) -> StockLine | None:
     """Check the complete row of right-aligned 9 px cells, including unused leading cells."""
     bottom = _footer(image, top)
     if bottom is None:
         return None
     strip = image[bottom-13:bottom, 560:615].min(axis=2)
     cells = strip[:, 5:50].reshape(13, 5, 9).transpose(1, 0, 2)
-    scores = _shelf_templates().similarities(cells)
+    original = _shelf_templates().similarities(cells)
+    scores = _shelf_templates(half_pixel=True).similarities(cells) if half_pixel else original
     order = np.argsort(scores, axis=1)
     best = order[:, -1]
     peak = scores[np.arange(5), best]
@@ -250,6 +251,11 @@ def verified_stock_line(image: Any, top: int) -> StockLine | None:
     if len(active) < 2 or not np.array_equal(active, np.arange(active[0], 5)):
         return None
     if best[active[0]] == 0 or (gap[active] < .10).any():
+        return None
+    # Interpolation can reinforce an existing reading. It cannot change
+    # any winning digit or promote an originally blank leading cell.
+    if half_pixel and (not np.array_equal(original[active].argmax(axis=1), best[active])
+                       or (original[active].max(axis=1) < .48).any()):
         return None
     # Check both margins. A bright sign, an unrecognized leading stroke
     # or part of another group cannot disappear when the OCR crop changes.
