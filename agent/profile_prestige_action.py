@@ -15086,8 +15086,9 @@ class ManualTwoCityBusinessSwipeShelfAction(CustomAction):
                     begin, end = PRODUCT_SCAN_PAGE_SCROLL_BEGIN, PRODUCT_SCAN_PAGE_SCROLL_END
             else:
                 raise RuntimeError("未知的货架操作")
-            # The node owns its original post_delay.
-            _manual_two_city_swipe(context, begin, end, duration=600, delay=0)
+            # The scan's existing buffer must precede the pipeline's
+            # freeze check. A delay after it can miss a late scroll.
+            _manual_two_city_swipe(context, begin, end, duration=600, delay=.65 if operation == "scan" else 0)
             return True
         except (RuntimeError, OSError) as exc:
             return _manual_two_city_stop_checkout(state, f"{city} 货架滑动中止，{exc}。")
