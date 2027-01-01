@@ -748,9 +748,10 @@ class DailyRoutineRevenueLikeAction(CustomAction):
         completed = False
         awaiting_like = False
         limit_seen = False
+        checks = 4
 
         def observe(frame: Any, index: int) -> tuple[str, tuple[int, int] | None] | None:
-            nonlocal limit_seen
+            nonlocal limit_seen, advanced_at, reward_closed
             tag = f"{prefix}Check{step}_{index}"
             if _is_stopping(context):
                 return "abort", None
@@ -758,16 +759,32 @@ class DailyRoutineRevenueLikeAction(CustomAction):
             if _is_stopping(context):
                 return "abort", None
             toast = has_like_limit_toast(_ocr_roi(context, frame, f"{tag}Toast", REVENUE_LIMIT_TOAST_ROI))
+            if _is_stopping(context):
+                return "abort", None
             limit_seen = limit_seen or toast
-            if current is None:
-                if toast:
-                    return "full", None
-                # A reward may arrive *after* the first post-like screenshot.
-                # Dismiss only a recognized popup, then read a fresh badge.
-                if not _dismiss_reward_popup_if_present(context, tag, frame, max_taps=1):
+            if current is None and toast:
+                return "full", None
+
+            # A late reward can cover the buttons while the badge is still legible.
+            overlay = _reward_overlay(context, frame, tag) if awaiting_like or current is None else None
+            if _is_stopping(context):
+                return "abort", None
+            if overlay:
+                if reward_closed:
+                    return None
+                if overlay == "receipt":
+                    closed = _dismiss_reward_popup_if_present(context, tag, frame, max_taps=1)
+                else:
+                    closed = _close_reward(context, frame, tag, overlay)
+                if not closed or _is_stopping(context):
                     return "abort", None
+                reward_closed = True
+                return None
+            if current is None:
                 return None
             if not like_counter_ready(progress, current, pending=awaiting_like, limit_seen=limit_seen):
+                if awaiting_like and (advanced_at is not None or current != progress):
+                    return "conflict", None
                 return None
             title = _ocr_roi(context, frame, f"{tag}Title", REVENUE_REPORT_TITLE_ROI)
             tabs = _ocr_roi(context, frame, f"{tag}Tabs", REVENUE_BOTTOM_TABS_ROI)
@@ -775,17 +792,28 @@ class DailyRoutineRevenueLikeAction(CustomAction):
                 return None
             if current[0] == current[1]:
                 return "full", current
-            return ("ready", current) if is_all_players_tab_selected(frame) else None
+            if not is_all_players_tab_selected(frame):
+                return None
+            # An increment can precede the reward by several frames. With no
+            # popup, require a valid increment on both final observations.
+            if awaiting_like and not reward_closed:
+                stable = index == checks - 1 and advanced_at == index - 1
+                advanced_at = index
+                if not stable:
+                    return None
+            return "ready", current
 
         # At most four confirmed likes and two swipes. Keep the last check
         # observation-only, including when the final reward obscures the count.
         for step in range(8):
+            advanced_at: int | None = None
+            reward_closed = False
             img, status, aborted = _poll_screen(
-                context, observe, initial_delay=0, interval=.35, max_checks=4,
+                context, observe, initial_delay=0, interval=.35, max_checks=checks,
             )
             if aborted or _is_stopping(context) or (status and status[0] == "abort"):
                 return CustomAction.RunResult(success=False)
-            if not status:
+            if not status or status[0] == "conflict":
                 break
             result, progress = status
             if result == "full":

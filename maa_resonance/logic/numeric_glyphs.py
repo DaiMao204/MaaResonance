@@ -105,6 +105,57 @@ def matches_numeric_strip(strip: np.ndarray, expected: str) -> bool:
     return False
 
 
+def _two_closed_loops(glyph: np.ndarray) -> bool:
+    """Require two distinct interior spaces, with the upper one above the lower one."""
+    h, w = glyph.shape
+    if not 8 <= h <= 16 or not 5 <= w <= 11:
+        return False
+    dark = set(zip(*np.nonzero(~glyph)))
+    holes = []
+    while dark:
+        queue = [dark.pop()]
+        touches_edge = False
+        for y, x in queue:
+            if y in (0, h - 1) or x in (0, w - 1):
+                touches_edge = True
+            for point in ((y, x - 1), (y, x + 1), (y - 1, x), (y + 1, x)):
+                if point in dark:
+                    dark.remove(point)
+                    queue.append(point)
+        if not touches_edge:
+            holes.append(queue)
+    if len(holes) != 2 or any(len(hole) < 4 for hole in holes):
+        return False
+    upper, lower = sorted(holes, key=min)
+    return max(y for y, _ in upper) < h / 2 <= min(y for y, _ in lower)
+
+
+def matches_cart_eight(image: np.ndarray, operand: str, overlap: tuple[int, int]) -> bool:
+    """Verify an 8 claimed by OCR, never infer a number from the closest bitmap."""
+    if (not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3)
+            or image.dtype != np.uint8 or not operand.endswith("8")):
+        return False
+    strip = image[382:410, 1095:1206]
+    if not matches_numeric_strip(strip, operand + "/"):
+        return False
+    # A 3 can pass the approximate bitmap check for an 8. The last
+    # digit must have two loops and occupy the disputed area before the
+    # slash, without room for an extra glyph at any of the three cuts.
+    for threshold in (165, 178, 152):
+        mask = (strip[:, :, 2] > threshold) & (strip[:, :, 1] > 130)
+        edges = np.flatnonzero(np.diff(np.r_[0, mask.any(axis=0), 0]))
+        if len(edges) != 2 * (len(operand) + 1):
+            return False
+        left, right, slash, _ = edges[-4:]
+        if not overlap[0] <= 1095 + (left + right) / 2 < overlap[1] <= 1095 + slash:
+            return False
+        glyph = mask[:, left:right]
+        rows = np.flatnonzero(glyph.any(axis=1))
+        if not _two_closed_loops(glyph[rows[0]:rows[-1] + 1]):
+            return False
+    return True
+
+
 def matches_total_coin(
     image: np.ndarray, row_top: int, mark: dict[str, int], amount: dict[str, int], digits: str,
 ) -> bool:

@@ -105,6 +105,16 @@
         "next": "AccountProfilePrestigeTapEye",
         "on_error": "PcManualBusinessRecoveryFailed"
     },
+    "AccountProfileCityUnlockReturnHome": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"duration": 160}
+    },
+    "AccountProfileCityUnlockReturnBack": {
+        "action": "Custom",
+        "custom_action": "guarded_click",
+        "custom_action_param": {"duration": 160}
+    },
     "AccountProfileRoleResonanceStart": {
         "action": "Custom",
         "custom_action": "guarded_click",

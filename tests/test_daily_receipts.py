@@ -123,19 +123,38 @@ class DailyReceiptsTest(unittest.TestCase):
         self.assertFalse(daily.has_like_limit_toast([text("点赞数量不足")]))
         self.assertFalse(daily.has_like_limit_toast([text("体力已达上限")]))
 
-    def run_leaderboard(self, initial, timeline, *, stop_on=None, toast_on=()):
+    def run_leaderboard(self, initial, timeline, *, stop_on=None, toast_on=(), rows=None, reward_on=()):
         # Frames advance in time independently of any tap. The unliked button
         # intentionally remains visible while rewards obscure the counter.
         ranking = daily.DailyRoutineRevenueLikeAction()
         frames = iter(enumerate(timeline))
-        self.snap.side_effect = lambda context: next(frames, (999, ""))
+        self.tap_frames = []
+        self.dismiss_frames = []
+        current_frame = -1
+
+        def capture(context):
+            nonlocal current_frame
+            current_frame, label = next(frames, (999, ""))
+            return current_frame, label
+
+        self.snap.side_effect = capture
+
+        def tap(*args):
+            self.tap_frames.append(current_frame)
+            return True
+
+        def dismiss(ctx, name, frame, **kwargs):
+            self.dismiss_frames.append(frame[0])
+            return True
+
+        self.tap.side_effect = tap
         self.tap.reset_mock()
         self.home.reset_mock()
         self.ctx.tasker.stopping = False
 
         def buttons(frame):
             index, _ = frame
-            row = {1: 356, 4: 419, 6: 481}.get(index, 294)
+            row = (rows or {}).get(index, 294)
             return [(791, row)]
 
         def read(ctx, frame, name, roi):
@@ -150,7 +169,7 @@ class DailyReceiptsTest(unittest.TestCase):
                 if index == stop_on:
                     ctx.tasker.stopping = True
                 return [text(value)] if value else []
-            if roi == daily.REWARD_POPUP_TITLE_ROI and value in ("得物品", "侍物品"):
+            if roi == daily.REWARD_POPUP_TITLE_ROI and (index in reward_on or value in ("得物品", "侍物品")):
                 return [text("获得物品")]
             return []
 
@@ -159,15 +178,89 @@ class DailyReceiptsTest(unittest.TestCase):
               patch.object(daily, "is_all_players_tab_selected", return_value=True),
               patch.object(daily, "find_unliked_leaderboard_points", side_effect=buttons),
               patch.object(daily, "_swipe_points") as swipe,
-              patch.object(daily, "_dismiss_reward_popup_if_present", return_value=True)):
+              patch.object(daily, "_dismiss_reward_popup_if_present", side_effect=dismiss)):
             result = ranking.run(self.ctx, self.args).success
             swipe.assert_not_called()
         return result, [call.args[-1] for call in self.tap.call_args_list]
 
+    def test_advance_precedes_reward_wait_for_a_fresh_ranking_frame(self):
+        # MuMu, 2027-01-01. The second button remained gray. Input was sent
+        # on frame 1 before the first reward covered the badge on frame 2.
+        # The repeated final frame represents an unchanged page, not a receipt.
+        timeline = ["0/4?", "1/4?", "得物品", "1/4?", "1/4?", "1/4?", "1/4?", "1/4?"]
+        rows = {0: 356, 1: 419, 3: 419, 4: 419}
+        result = self.run_leaderboard("0/4?", timeline, rows=rows)
+        self.assertEqual(result, (False, [(791, 356), (791, 419)]))
+        self.assertEqual(self.tap_frames, [0, 3])
+        self.home.assert_called_once()
+
+    def test_stop_while_waiting_for_the_reward_prevents_another_like(self):
+        result = self.run_leaderboard("0/4?", ["0/4?", "1/4?", "得物品"], stop_on=2)
+        self.assertEqual(result, (False, [(791, 294)]))
+        self.home.assert_not_called()
+
+    def test_a_transient_increment_does_not_authorize_the_next_like(self):
+        for rest in (["0/4?"] * 3, ["1/3?"] * 3, [""] * 3):
+            with self.subTest(rest=rest):
+                result = self.run_leaderboard("0/4?", ["0/4?", "1/4?", *rest])
+                self.assertEqual(result, (False, [(791, 294)]))
+                self.assertEqual(self.tap_frames, [0])
+
+    def test_late_reward_can_intercept_a_second_like_after_two_equal_badges(self):
+        # Extend the PC and MuMu chronology by one frame before the overlay.
+        for limit in (3, 4):
+            with self.subTest(limit=limit):
+                start, next_count = f"0/{limit}?", f"1/{limit}?"
+                result = self.run_leaderboard(
+                    start, [start, next_count, next_count, "得物品", next_count],
+                    rows={2: 356, 4: 419},
+                )
+                self.assertEqual(result, (False, [(791, 294), (791, 419)]))
+                self.assertEqual(self.tap_frames, [0, 4])
+                self.assertEqual(self.dismiss_frames, [3])
+
+    def test_readable_badge_under_reward_never_authorizes_a_tap(self):
+        result = self.run_leaderboard(
+            "0/4", ["0/4", "1/4", "1/4", "1/4"], rows={2: 356, 3: 419}, reward_on=(2,),
+        )
+        self.assertEqual(self.dismiss_frames, [2])
+        self.assertEqual(self.tap_frames, [0, 3])
+        self.assertEqual(result, (False, [(791, 294), (791, 419)]))
+
+    def test_no_reward_needs_stable_final_observations(self):
+        result = self.run_leaderboard(
+            "0/3", ["0/3", "1/3", "1/3", "1/3", "1/3"], rows={2: 356, 4: 419},
+        )
+        self.assertEqual(result, (False, [(791, 294), (791, 419)]))
+        self.assertEqual(self.tap_frames, [0, 4])
+        self.assertFalse(self.dismiss_frames)
+        for tail in (["1/3", "1/3", "1/3", "得物品"], ["1/3", "", "", "1/3"]):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.run_leaderboard("0/3", ["0/3", *tail]), (False, [(791, 294)]))
+
+    def test_changed_limit_reversion_or_unexplained_increment_ends_this_attempt(self):
+        for unexpected in ("0/4", "1/3", "2/4", "4/4"):
+            with self.subTest(unexpected=unexpected):
+                result = self.run_leaderboard("0/4", ["0/4", "1/4", unexpected, "1/4", "1/4"])
+                self.assertEqual(result, (False, [(791, 294)]))
+                self.assertEqual(self.tap_frames, [0])
+
+    def test_stop_while_late_reward_is_coming_sends_no_more_input(self):
+        result = self.run_leaderboard("0/4", ["0/4", "1/4", "1/4", "得物品", "1/4"], stop_on=3)
+        self.assertEqual(result, (False, [(791, 294)]))
+        self.assertFalse(self.dismiss_frames)
+        self.home.assert_not_called()
+
     def test_four_likes_delayed_rewards_and_repeat_frame(self):
         # The badge can be hidden by the late reward, even after 4/4 was visible.
-        timeline = ["0/4?", "1/4?", "1/4?", "得物品", "2/4?", "侍物品", "3/4?", "得物品", "4/4?"]
-        self.assertEqual(self.run_leaderboard("0/4?", timeline), (True, [(791, y) for y in (294, 356, 419, 481)]))
+        timeline = [
+            "0/4?", "1/4?", "1/4?", "得物品", "1/4?", "2/4?", "侍物品", "2/4?",
+            "侍物品", "3/4?", "得物品", "4/4?",
+        ]
+        rows = {4: 356, 7: 419, 9: 481}
+        result = self.run_leaderboard("0/4?", timeline, rows=rows)
+        self.assertEqual(result, (True, [(791, y) for y in (294, 356, 419, 481)]))
+        self.assertEqual(self.tap_frames, [0, 4, 7, 9])
         self.home.assert_called_once()
         for limit in ("3/3？", "4/4?"):
             self.assertEqual(self.run_leaderboard(limit, []), (True, []))

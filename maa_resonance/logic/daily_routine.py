@@ -511,8 +511,10 @@ def like_counter_ready(
         return False
     if previous is None:
         return True
-    return (current[1] == previous[1] and current[0] >= previous[0]
-            and (not pending or current[0] > previous[0]))
+    if current[1] != previous[1]:
+        return False
+    # A single pending tap can account for exactly one additional like.
+    return current[0] == previous[0] + 1 if pending else current[0] >= previous[0]
 
 
 def find_all_players_tab_point(bottom_entries: list[dict[str, Any]]) -> tuple[int, int] | None:

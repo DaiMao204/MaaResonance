@@ -10,8 +10,8 @@ from typing import Any
 import numpy as np
 
 from .numeric_glyphs import DigitTemplates
-from .numeric_ocr import NumericReading, entry_score
-from .trade_parser import initial_stock_depleted, visible_product_unlock_status
+from .numeric_ocr import NumericReading, entry_score, normalize_number
+from .trade_parser import initial_stock_depleted, trade_good_clipped_below, visible_product_unlock_status
 
 
 # Bright cores of right-aligned shelf digits, 8x10 pixels on PC and MuMu.
@@ -92,27 +92,92 @@ def shelf_lot(image: Any, top: int) -> ShelfLot | None:
     return ShelfLot(bottom, tuple(ends), tuple(map(int, bits)))
 
 
+def same_stock_card(row: dict[str, Any] | None, center_y: float) -> bool:
+    """A moving list can lose its footer before the title leaves the page."""
+    return bool(row and row["unlocked"] and abs(row["center_y"] - center_y) <= 4)
+
+
+def shifted_stock_page(previous: dict[str, dict[str, Any]], current: dict[str, dict[str, Any]]) -> bool:
+    """Two or more named rows must agree on a short scroll of the same shelf."""
+    if len(previous) < 2 or not previous.keys() <= current.keys():
+        return False
+    shifts = []
+    revealed_lock = False
+    for good, old in previous.items():
+        new = current[good]
+        if old["unlocked"] != new["unlocked"]:
+            # A title can enter the list before its investment requirement.
+            # Only a newly exposed lock on the last row is conclusive. Never
+            # use that row as one of the two anchors, or infer an unlock.
+            if (revealed_lock or not old["unlocked"] or not new.get("locked")
+                    or not trade_good_clipped_below(old["center_y"], 690)
+                    or trade_good_clipped_below(new["center_y"], 690)
+                    or any(row["center_y"] > new["center_y"] for row in current.values())):
+                return False
+            revealed_lock = True
+        shifts.append(new["center_y"] - old["center_y"])
+    if revealed_lock and len(shifts) < 3:
+        return False
+    # Cards are 119px tall. A shift reaching half a card, a single
+    # drifting title, or opposing directions cannot establish continuity.
+    if (max(shifts) - min(shifts) > 4 or max(map(abs, shifts)) >= 59.5
+            or not (min(shifts) > 4 or max(shifts) < -4)):
+        return False
+    appeared = current.keys() - previous.keys()
+    if not appeared:
+        return True
+    if len(appeared) != 1 or max(shifts) >= 0:
+        return False
+    # The new bottom title may enter the OCR region before its stock
+    # field does. It cannot establish the shift or contribute a quantity.
+    last = current[next(iter(appeared))]
+    y = last["center_y"]
+    gap = y - max(current[good]["center_y"] for good in previous)
+    return (last["unlocked"] and trade_good_clipped_below(y, 690)
+            and y - max(shifts) > 671 and 108 <= gap <= 130)
+
+
 @dataclass(frozen=True)
 class StockLine:
     """A visual cross-check. Only a complete OCR result can supply the quantity."""
     bottom: int
     digits: str
 
-    def rois(self) -> tuple[list[int], ...]:
-        return tuple([x, self.bottom - 13, 615 - x, 13] for x in (560, 569))
+    def detector_roi(self, *, taller: bool = False) -> list[int]:
+        """Leave room above and below the complete field for text detection."""
+        if taller:
+            return [560, self.bottom - 32, 92, 40]
+        return [560, self.bottom - 23, 92, 32]
+
+    @staticmethod
+    def detector_has_no_number(entries: list[dict[str, Any]], labels: list[str]) -> bool:
+        """Only an empty result or a lone letter can warrant another detector view."""
+        if len(entries) > 1:
+            return False
+        text = entries[0]["text"].strip() if entries else ""
+        # A label without a corresponding box or a sign is not an empty field.
+        return labels == ([text] if text else []) and (not text or bool(re.fullmatch("[A-Za-z]", text)))
+
+    def rois(self, *, fitted: bool = False) -> tuple[list[int], ...]:
+        # Keep the fixed margins for the ordinary read. On a disputed row
+        # with a separate detector match, leave one cell and one third of a
+        # cell before the first glyph, without ever cropping a leading digit.
+        left = 610 - 9 * len(self.digits)
+        starts = (max(560, left - 9), left - 3) if fitted else (560, min(569, left - 3))
+        return tuple([x, self.bottom - 13, 615 - x, 13] for x in starts)
 
     def matches_card(self, entries: list[dict[str, Any]], good: str, center_y: float) -> bool:
         row = visible_product_unlock_status(entries, [good]).get(good)
-        return bool(row and row["unlocked"] and abs(row["center_y"] - center_y) <= 4
-                    and not initial_stock_depleted(entries) and not self.conflicts(entries, center_y))
+        return (same_stock_card(row, center_y) and not initial_stock_depleted(entries)
+                and not self.conflicts(entries, center_y))
 
-    def check(self, entries: list[dict[str, Any]], roi: list[int]) -> NumericReading[int]:
+    def check(self, entries: list[dict[str, Any]], roi: list[int], *, fitted: bool = False) -> NumericReading[int]:
         texts = tuple(e.get("text", "") for e in entries)
         if not entries:
             return NumericReading("missing")
         if texts != (self.digits,):
             return NumericReading("conflict", texts=texts)
-        if roi not in self.rois() or [entries[0].get(k) for k in ("x", "y", "w", "h")] != roi:
+        if roi not in self.rois(fitted=fitted) or [entries[0].get(k) for k in ("x", "y", "w", "h")] != roi:
             return NumericReading("invalid", texts=texts)
         score = entry_score(entries[0], require_score=True)
         if score is None or score < .9:
@@ -191,6 +256,73 @@ def has_stock_digits(entries: list[dict[str, Any]], center_y: float) -> bool:
     """Weak and conflicting numerals in the named card still veto a fallback."""
     return any(555 <= e["center_x"] <= 640 and 40 <= e["center_y"] - center_y <= 84
                and re.search(r"\d", e["text"]) for e in entries)
+
+
+def conflicting_stock_readings(entries: list[dict[str, Any]], center_y: float) -> bool:
+    """Keep disagreements across regions, ignoring only equivalent stock notation."""
+    return len({
+        re.sub(r"^[×xX]", "", normalize_number(e["text"]))
+        for e in entries if has_stock_digits([e], center_y)
+        and (entry_score(e, require_score=True) or 0) >= .7
+    }) > 1
+
+
+def _missing_page_image(image: Any) -> bool:
+    # MaaFramework can expose a missing raw_image as an empty BGR array.
+    # Do not let a damaged non-empty capture use the missing-image path.
+    return image is None or (isinstance(image, np.ndarray) and image.dtype == np.uint8
+                             and image.shape == (0, 0, 3))
+
+
+def stock_suffix_to_recheck(
+    entries: list[dict[str, Any]], center_y: float, image: Any, top: int, old_lot: int,
+    icons: list[dict[str, Any]], current_y: float, line: StockLine | None,
+) -> bool:
+    """A right-aligned suffix may be a real smaller lot. Only request another observation."""
+    suffix = str(old_lot)
+    if (not line or len(suffix) < 2 or len(line.digits) != len(suffix) + 1
+            or not line.digits.endswith(suffix)):
+        return False
+    current = [e for e in icons if has_stock_digits([e], current_y)]
+    if (line.detector_score(current) or 0) < .9:
+        return False
+    old = [e for e in entries if has_stock_digits([e], center_y)]
+    if (len(old) != 1 or old[0]["text"] != suffix
+            or (entry_score(old[0], require_score=True) or 0) < .9
+            or abs(old[0]["center_x"] - (610 - 4.5 * len(suffix))) >= 4.5):
+        return False
+    if _missing_page_image(image):
+        return all(StockLine(top + offset, line.digits)._aligned_box(old[0]) for offset in (20, 25))
+    previous = verified_stock_line(image, top)
+    return bool(previous and previous.digits == line.digits and previous._aligned_box(old[0]))
+
+
+def explained_stock_prefix(
+    entries: list[dict[str, Any]], center_y: float, image: Any, top: int,
+    old_lot: int, verified: str,
+) -> bool:
+    """Compare one old partial box with an independently verified new amount."""
+    prefix = str(old_lot)
+    if not verified.startswith(prefix) or len(verified) <= len(prefix):
+        return False
+    boxes = [e for e in entries if has_stock_digits([e], center_y)]
+    if (len(boxes) != 1 or boxes[0]["text"] != prefix
+            or (entry_score(boxes[0], require_score=True) or 0) < .7):
+        return False
+    # Compare only the leading cells. A real, right-aligned 13 must not
+    # be explained by the trailing 13 of a larger value such as 1313.
+    x = boxes[0]["x"] + boxes[0]["w"] / 2
+    if abs(x - (610 - 9 * len(verified) + 4.5 * len(prefix))) >= 4.5:
+        return False
+    if _missing_page_image(image):
+        # Without the old bitmap the box must fit every permitted footer
+        # position, even at the two extremes of the title jitter window.
+        return all(StockLine(top + offset, verified)._aligned_box(boxes[0]) for offset in (20, 25))
+    bottom = _footer(image, top)
+    if bottom is None or not StockLine(bottom, verified)._aligned_box(boxes[0]):
+        return False
+    previous = verified_stock_line(image, top)
+    return previous is None or previous.digits == verified
 
 
 def unresolved_stock_conflicts(pages: list[dict[str, Any]]) -> set[str]:

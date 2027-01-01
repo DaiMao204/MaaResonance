@@ -4,11 +4,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .numeric_glyphs import matches_numeric_strip
+from .numeric_glyphs import matches_cart_eight, matches_numeric_strip
 from .numeric_ocr import entry_score, normalize_number, normalize_ratio, parse_cart
 from .profile_parser import clean_text
 
 Cart = tuple[int, int, int]
+BUY_CART_LINE_ROI = (1119, 381, 132, 30)
 
 
 def cart_parts(row: list[dict[str, Any]]) -> list[str]:
@@ -108,3 +109,47 @@ def confirm_cart_probe(row: list[dict[str, Any]], candidate: Cart, *, buying: bo
         return False
     parts = [normalize_number(e["text"]) for e in row]
     return explicit_cart(parts, buying=buying) == candidate
+
+
+def disputed_buy_eight(row: list[dict[str, Any]], image: Any) -> bool:
+    """A narrow reason to re-read the cart, never permission to discard a digit."""
+    if len(row) != 2:
+        return False
+    left, right = row
+    operand, suffix = (normalize_number(e["text"]) for e in row)
+    if (not re.fullmatch(r"[0-9]{1,4}\+[0-9]{0,3}8", operand)
+            or not re.fullmatch(r"3/[0-9]{3,4}", suffix)
+            or not _strong_line([left]) or not .7 <= (entry_score(right, require_score=True) or 0) < .9):
+        return False
+    end = left["x"] + left["w"]
+    unit = left["w"] / len(operand)
+    if (not .5 * unit <= end - right["x"] <= 1.5 * unit
+            or abs(left["center_y"] - right["center_y"]) > 3
+            or any(not 8 <= e["h"] <= 24 or e["y"] < 381 or e["y"] + e["h"] > 411
+                   or e["x"] < 1119 or e["x"] + e["w"] > 1251 for e in row)):
+        return False
+    return matches_cart_eight(image, operand, (right["x"], end))
+
+
+def confirmed_buy_line(
+    row: list[dict[str, Any]], probe: list[dict[str, Any]], line: list[dict[str, Any]],
+    *, initial: int | None, capacity: int | None, selected: int | None,
+) -> bool:
+    """After a verified 8/3 overlap, require two explicit same-frame equations."""
+    if (len(row) != 2 or len(probe) != 2 or not _strong_line(probe)
+            or len(line) != 1 or not _strong_line(line)
+            or tuple(line[0][key] for key in ("x", "y", "w", "h")) != BUY_CART_LINE_ROI):
+        return False
+    if any(abs(a["x"] - b["x"]) > 4 or abs(a["center_y"] - b["center_y"]) > 3
+           or abs((a["x"] + a["w"]) - (b["x"] + b["w"])) > 4 for a, b in zip(row, probe)):
+        return False
+    raw = normalize_number(line[0]["text"])
+    cart = parse_cart(raw, buying=True)
+    if not cart:
+        return False
+    base, delta, cap = cart
+    operand = f"{base}+{delta}"
+    return (base == initial and base + delta == selected and cap == capacity
+            and raw == f"{operand}/{cap}" and operand.endswith("8")
+            and [normalize_number(e["text"]) for e in row] == [operand, f"3/{cap}"]
+            and [normalize_number(e["text"]) for e in probe] == [operand, f"/{cap}"])

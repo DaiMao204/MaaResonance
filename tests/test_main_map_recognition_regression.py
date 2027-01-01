@@ -137,6 +137,33 @@ class MainMapRecognitionRegressionTests(unittest.TestCase):
                 for node in (first, check, pc[retry]):
                     self.assertEqual(node["on_error"], "PcManualBusinessRecoveryFailed")
 
+    def test_pc_city_unlock_restores_window_before_waiting_for_lobby(self):
+        # WindowPos on a dual-monitor desktop left the client mostly off screen
+        # for the entire lobby probe. Both exits must use the current match box.
+        assets = ROOT / "assets/resource"
+        pc = json.loads((assets / "pc/pipeline/pc_manual_business.json").read_text("utf8"))
+        base = json.loads(
+            (assets / "base/pipeline/business/profile/account_profile_city_unlock.json").read_text("utf8")
+        )
+        ready = "AccountProfileCityUnlockMainMapReady"
+        back = "AccountProfileCityUnlockReturnBack"
+        self.assertNotIn(ready, pc)
+        self.assertEqual(base[ready]["recognition"]["param"], {"template": "main_map.png", "threshold": 0.88})
+        for node, template, fallback in (
+            ("AccountProfileCityUnlockReturnHome", "go_home.png", back),
+            (back, "page_back.png", "AccountProfileCityUnlockDone"),
+        ):
+            with self.subTest(node=node):
+                self.assertEqual(base[node]["action"], {"type": "Click"})
+                self.assertEqual(base[node]["recognition"]["param"]["template"], template)
+                self.assertEqual(base[node]["next"], ready)
+                self.assertEqual(base[node]["on_error"], fallback)
+                self.assertEqual(pc.get(node), {
+                    "action": "Custom",
+                    "custom_action": "guarded_click",
+                    "custom_action_param": {"duration": 160},
+                })
+
     def test_pc88_more_info_unexpanded_frame_requires_both_drawer_regions(self):
         pc = json.loads((ROOT / "assets/resource/pc/pipeline/pc_manual_business.json").read_text("utf8"))
 

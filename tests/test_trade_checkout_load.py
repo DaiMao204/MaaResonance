@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from maa_resonance.logic.numeric_glyphs import _ROWS
 from tests.test_trade_live_checkout import params
 from tests.test_trade_runtime_fix import ROOT, isolated_book_account, trade
 
@@ -66,12 +67,18 @@ class CheckoutLoadTests(unittest.TestCase):
         self.capture.reset_mock()
         return sample
 
-    def submit(self, sample, probe=PROBE, stop=False):
+    def submit(self, sample, probe=PROBE, stop=False, *, stop_line=False):
         def observe(node, image, override):
             self.assertIs(image, self.frame)
             if node == "ManualTwoCityCheckoutBuy":
                 return detail(sample["checkout"])
             if node == "ManualTwoCityCheckoutBuyLoad":
+                return detail(sample["line"])
+            if node == "ManualTwoCityCheckoutBuyCargoLine":
+                self.assertTrue(override[node]["only_rec"])
+                self.assertEqual(override[node]["roi"], [1119, 381, 132, 30])
+                if stop_line:
+                    self.ctx.tasker.stopping = True
                 return detail(sample["line"])
             self.assertEqual(override[node]["roi"], trade.BUY_PAGE_CARGO_LOAD_PROBE_ROI)
             self.assertFalse(override[node].get("only_rec"))
@@ -102,6 +109,105 @@ class CheckoutLoadTests(unittest.TestCase):
         self.assertTrue(self.submit(sample))
         self.ctx.run_recognition.assert_called_once()
         self.tap.assert_called_once()
+
+    def disputed_buy(self, digit="8"):
+        # MuMu, 2027-01-01, Mande. Original load boxes and confidence.
+        # The rest of the cart is simulated using the older checkout fixture.
+        # Draw existing reference glyphs, not pixels from the incident.
+        sample = self.prepare()
+        sample["loads"]["刀具"] -= 84
+        self.state["buy_selection_initial_cargo_load"]["used"] = 21
+        self.state["buy_selection_verified_cargo_load"]["used"] = 1179
+        rows = [r for r in sample["checkout"] if r["text"] not in ("12+1242", "2/1254")]
+        rows.extend([
+            dict(text="21+1158", box=[1126, 387, 70, 17], score=.999056),
+            dict(text="3/1254", box=[1187, 386, 57, 17], score=.883952),
+        ])
+        sample["checkout"] = rows
+        sample["line"] = [dict(text="21+1158 / 1254", box=[1119, 381, 132, 30], score=.904451)]
+        probe = [
+            dict(text="21+1158", box=[1126, 388, 67, 15], score=.997472),
+            dict(text="/1254", box=[1189, 388, 55, 15], score=.935817),
+        ]
+        self.frame.fill(0)
+        origins = (1129, 1139, 1147, 1158, 1166, 1175, 1184, 1198, 1208, 1216, 1225, 1235)
+        for char, x in zip("21+115" + digit + "/1254", origins):
+            bits = _ROWS[char]
+            width = max(bits).bit_length()
+            mask = np.asarray(bits)[:, None] >> np.arange(width - 1, -1, -1) & 1
+            y = 395 - len(bits) // 2
+            self.frame[y:y + len(bits), x:x + width] = mask[:, :, None] * 255
+        return sample, probe
+
+    def test_disputed_last_digit_requires_two_explicit_same_frame_readings(self):
+        sample, probe = self.disputed_buy()
+        self.assertTrue(self.submit(sample, probe), self.state.get("terminal_reason"))
+        self.capture.assert_called_once()
+        self.assertEqual([c.args[0] for c in self.ctx.run_recognition.call_args_list], [
+            "ManualTwoCityCheckoutBuy", "ManualTwoCityCheckoutBuyCargoProbe", "ManualTwoCityCheckoutBuyCargoLine",
+        ])
+        self.tap.assert_called_once_with(self.ctx, (1074, 647), 0)
+        self.assertEqual(self.state["trade_preview"]["load"], dict(initial=21, delta=1158, capacity=1254))
+        self.assertEqual(self.state["trade_preview"]["goods"], sample["loads"])
+
+    def test_disputed_last_digit_never_replaces_an_unverified_quantity(self):
+        for kind in ("strong_suffix", "weak_left", "unknown", "misaligned", "no_overlap", "extra", "weak_probe",
+                     "still_split", "wrong_probe", "line_weak", "line_cut", "no_slash", "wrong_cap", "wrong_delta",
+                     "actual_three", "extra_digit", "blank", "stale", "wrong_goods", "no_initial", "pending",
+                     "stop_probe", "stop_line", "amount", "overlay"):
+            with self.subTest(kind=kind):
+                sample, probe = self.disputed_buy("3" if kind == "actual_three" else "8")
+                rows = sample["checkout"]
+                left, right = rows[-2:]
+                line = sample["line"][0]
+                if kind == "strong_suffix":
+                    right["score"] = .90
+                if kind == "weak_left":
+                    left["score"] = .89
+                if kind == "unknown":
+                    del right["score"]
+                if kind == "misaligned":
+                    right["box"][1] += 12
+                if kind == "no_overlap":
+                    right["box"][0] += 10
+                if kind == "extra":
+                    rows.append(dict(right, text="-", score=.21))
+                if kind == "weak_probe":
+                    probe[1]["score"] = .89
+                if kind == "still_split":
+                    probe[1]["text"] = "8/1254"
+                if kind == "wrong_probe":
+                    probe[0]["text"] = "21+1153"
+                if kind == "line_weak":
+                    line["score"] = .89
+                if kind == "line_cut":
+                    line["box"][2] -= 10
+                if kind == "no_slash":
+                    line["text"] = "21+1158 11254"
+                if kind == "wrong_cap":
+                    line["text"] = "21+1158 / 1253"
+                if kind == "wrong_delta":
+                    line["text"] = "21+1153 / 1254"
+                if kind == "extra_digit":
+                    self.frame[390:401, 1194:1196] = 255
+                if kind == "blank":
+                    self.frame.fill(0)
+                if kind == "stale":
+                    self.state["buy_selection_verified_cargo_load"]["used"] -= 1
+                if kind == "wrong_goods":
+                    sample["loads"]["刀具"] -= 1
+                if kind == "no_initial":
+                    self.state.pop("buy_selection_initial_cargo_load")
+                if kind == "pending":
+                    self.state["transaction_verification_required"] = True
+                if kind == "amount":
+                    rows.remove(next(r for r in rows if r["text"] == str(sample["amount"])))
+                if kind == "overlay":
+                    rows.append(dict(left, text="是否确认支付", box=[905, 602, 103, 21]))
+                self.assertFalse(self.submit(sample, probe, stop=kind == "stop_probe", stop_line=kind == "stop_line"))
+                self.assertNotIn("trade_preview", self.state)
+                self.tap.assert_not_called()
+                self.assertLessEqual(self.capture.call_count, 1)
 
     def test_original_restock_then_cancel_and_restart_before_checkout(self):
         traces = json.loads((DATA / "restock_frames.json").read_text("utf8"))
