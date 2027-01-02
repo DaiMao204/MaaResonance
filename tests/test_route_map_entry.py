@@ -67,10 +67,12 @@ class RouteMapEntryTest(unittest.TestCase):
         return RouteMapZoomReady().analyze(self.context, argv) is not None
 
     def test_119_lobby_city_mentions_are_not_a_route_map(self):
+        clipped = [label("栖羽站", [220, 389, 38, 13], .984), label("岚心城", [620, 387, 40, 15], .998)]
         for node in (READY, SCAN, DEPART):
             with self.subTest(node=node):
                 self.assertFalse(self.detect(node, self.image, LOBBY))
                 self.assertFalse(self.detect(node, self.screen("pc_default"), LOBBY))
+                self.assertFalse(self.detect(node, self.screen("pc_default"), clipped))
 
     def test_city_scan_and_trade_recheck_the_frame_used_for_zoom(self):
         for key, rows in (("pc_default", PC), ("pc_default", [NAVIGATION]),

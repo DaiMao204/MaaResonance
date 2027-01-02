@@ -752,7 +752,8 @@ def parse_hq_shop_cards(
         name_rows: list[tuple[int, int, tuple[int, int, int, int], str]] = []
         name_min_x = 740 if col_idx == 0 else 1070
         for box, (cx, cy), cleaned in col_entries:
-            if _is_hq_noise_text(cleaned) or parse_hq_limit_badge(cleaned) is not None:
+            if (_is_hq_noise_text(cleaned) or parse_hq_limit_badge(cleaned) is not None
+                    or cleaned.startswith("每目限购")):
                 continue
             cjk_len = _cjk_count(cleaned)
             is_name_frag = cjk_len >= 2 or (("(" in cleaned or "（" in cleaned) and cjk_len >= 1)
@@ -830,6 +831,75 @@ def parse_hq_shop_cards(
 
     parsed_items.sort(key=lambda item: (item["cy"], item["col"]))
     return parsed_items
+
+
+def _hq_daily_fields(
+    entries: list[dict[str, Any]], card: dict[str, Any], *, original: bool,
+) -> tuple[str, int, int] | None:
+    """Check one card only. A malformed badge can constrain, never supply, its period."""
+    cy, col = card["cy"], card["col"]
+    badge = None
+    names = prices = 0
+    for entry in entries:
+        center = _entry_center(entry)
+        if not center or int(center[0] >= 925) != col:
+            continue
+        x, y = center
+        dy = y - cy
+        if not -42 <= dy <= 58:
+            continue
+        text = _clean(entry.get("text"))
+        if "已售" in text or "SOLDOUT" in text.upper() or "桦石" in text:
+            return None
+        if "限购" in text:
+            prefix = "每目限购" if original else "每日限购"
+            if (badge or not -42 <= dy <= -8 or x < (740 if not col else 1070)
+                    or not re.fullmatch(prefix + r"[0-9]{1,4}/[0-9]{1,4}", text)):
+                return None
+            badge = (text[len(prefix):], x, y)
+        elif abs(dy) <= 10 and normalize_shop_item_name(text) == card["name"]:
+            names += 1
+        elif 14 <= dy <= 58 and x >= (800 if not col else 1130) and re.search(r"\d", text):
+            # A stray stroke on the coin can prefix the first price. Require
+            # clean, unsigned digits from the separate card read.
+            price = str(card["unit_cost"])
+            if text != price and not (original and text == "-" + price):
+                return None
+            prices += 1
+        else:
+            continue
+        if (entry_score(entry, require_score=True) or 0) < .9:
+            return None
+    return badge if names == prices == 1 else None
+
+
+def hq_daily_probe(
+    entries: list[dict[str, Any]], card: dict[str, Any],
+) -> tuple[int, int, int, int] | None:
+    if (card.get("period") != "unlimited" or card.get("sold_out") or not card.get("unit_cost")
+            or card.get("currency") not in ("gold", "ticket") or not _hq_daily_fields(entries, card, original=True)):
+        return None
+    left, right = (580, 925) if card["col"] == 0 else (925, 1275)
+    top, bottom = max(145, card["cy"] - 52), min(650, card["cy"] + 68)
+    return left, top, right - left, bottom - top
+
+
+def confirm_hq_daily_card(
+    entries: list[dict[str, Any]], card: dict[str, Any], reread: list[dict[str, Any]], image: Any,
+) -> dict[str, Any] | None:
+    first = _hq_daily_fields(entries, card, original=True)
+    second = _hq_daily_fields(reread, card, original=False)
+    if (not first or not second or first[0] != second[0]
+            or abs(first[1] - second[1]) > 6 or abs(first[2] - second[2]) > 4):
+        return None
+    matches = parse_hq_shop_cards(reread, image)
+    if len(matches) != 1:
+        return None
+    fresh = matches[0]
+    if (fresh["period"] != "daily" or fresh["sold_out"] or abs(fresh["cy"] - card["cy"]) > 4
+            or any(fresh[key] != card[key] for key in ("name", "col", "currency", "unit_cost"))):
+        return None
+    return fresh
 
 
 def _is_exchange_limit_clock(image: Any, box: tuple[int, int, int, int]) -> bool:
@@ -1287,6 +1357,19 @@ def read_shop_quantity(entries: list[dict[str, Any]], *, local: bool = False) ->
     return None
 
 
+def merged_exchange_slider(popup: dict[str, Any], wide: dict[str, Any]) -> bool:
+    """Two bare reads may request a clearer image. Neither supplies a quantity."""
+    raw = popup.get("quantity_bare") or ""
+    box = _entry_box(wide)
+    if (not box or not popup.get("exchange_quote") or (popup.get("quantity_bare_score") or 0) < .9
+            or (entry_score(wide, require_score=True) or 0) < .8
+            or not re.fullmatch(r"[1-9]1?[1-9]", raw) or _clean(wide.get("text")) != raw):
+        return False
+    x, y, w, h = box
+    # A complete box must straddle the separator and both digit centres.
+    return 609 <= x <= 625 and 653 <= x + w <= 671 and 354 <= y <= 359 and 370 <= y + h <= 376
+
+
 def shop_quantity_left_digit(entry: dict[str, Any]) -> bool:
     """A crop may isolate just the numerator. Keep it only as a veto."""
     box = _entry_box(entry)
@@ -1604,7 +1687,7 @@ def parse_shop_confirm_popup(
         "cancel_pt": cancel_pt or SHOP_POPUP_CANCEL_FALLBACK,
         "confirm_pt": confirm_pt or SHOP_POPUP_CONFIRM_FALLBACK,
     }
-    if shop_kind == "hq" and missing_separator:
+    if shop_kind in ("hq", "fuming") and missing_separator:
         popup["quantity_bare"] = _clean(quantity_entries[0]["text"])
         popup["quantity_bare_score"] = entry_score(quantity_entries[0], require_score=True)
     if shop_kind == "hq" and invalid_qty:

@@ -1,6 +1,7 @@
 """Temporary Win32 WindowPos displacement, including the 41st build's two-monitor coordinates."""
 from contextlib import ExitStack
 from dataclasses import replace
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -8,6 +9,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from agent.utils import input_guard as guard
+from tests.offline_agent import offline_agent_import
+from tools.generate_city_unlock_pipeline import PIPELINE_PATH, generate_pipeline
 
 
 class WindowRestoreTest(unittest.TestCase):
@@ -50,6 +53,31 @@ class WindowRestoreTest(unittest.TestCase):
 
     def tap(self):
         return guard.run_guarded_click(self.ctx, "Tap", 198, 36, wait_release=False)
+
+    def test_city_unlock_releases_window_before_checking_map_controls(self):
+        # PC 2027-01-02 12:24. Actual OCR box and clipped client origin.
+        # Simulate the cursor alignment and a responsive controller release.
+        with offline_agent_import():
+            from agent.guarded_click_action import GuardedClickAction
+        name = "AccountProfileCityUnlockStart"
+        node = json.loads(PIPELINE_PATH.read_text(encoding="utf8"))[name]
+        self.assertEqual(node, generate_pipeline()[name])
+        self.assertEqual(node["next"], "AccountProfileCityUnlockMapReady")
+        self.assertEqual(node["action"], {"type": "Custom", "param": {"custom_action": "guarded_click"}})
+        self.home = replace(self.home, window=(17, 26, 1313, 785), client=(25, 57, 1280, 720),
+                            monitor=(0, 0, 2560, 1080), desktop=(0, 0, 4000, 1080), cursor=(2295, 444))
+        self.current = self.home
+        self.shift = replace(self.home, window=(1097, -249, 2393, 510), client=(1105, -218, 1280, 720))
+        argv = SimpleNamespace(node_name=name, box=[1172, 652, 37, 20], custom_action_param={})
+        action = GuardedClickAction()
+        self.assertTrue(action.run(self.ctx, argv))
+        self.assertEqual(self.current, self.home)
+        self.controller.post_inactive.assert_called_once()
+        self.ctx.run_action.assert_called_once()
+        self.assertEqual(self.ctx.run_action.call_args.args[1], (1190, 662, 1, 1))
+        self.ctx.tasker.stopping = True
+        self.assertFalse(action.run(self.ctx, argv))
+        self.ctx.run_action.assert_called_once()
 
     def test_restore_after_each_click_and_swipe_including_direct_controller_paths(self):
         self.assertTrue(self.tap())

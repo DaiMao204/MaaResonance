@@ -115,6 +115,98 @@ def replay(device, *, unit, prices, budget, limit=2, currency="gold", retry_faul
 
 
 class HeadquartersQuoteTests(unittest.TestCase):
+    def replay_daily_limit(self, fault=""):
+        # PC 2027-01-02 12:23:12. Real grid OCR. The local re-read, colours,
+        # wallet and popup are simulated, as the log contains no shop frame.
+        grid = [
+            entry("自观测胶卷", (810, 192, 89, 21), .999031),
+            entry("每目限购5/5", (815, 170, 76, 14), .964147),
+            entry("-100000", (825, 229, 76, 21), .912300),
+        ]
+        local = [grid[0].copy(), entry("每日限购5/5", (816, 169, 76, 16)), entry(100000, (842, 228, 58, 20))]
+        shelf = np.zeros((720, 1280, 3), np.uint8)
+        shelf[228:249, 816:842] = (45, 175, 230)
+        modal = np.zeros_like(shelf)
+        modal[430:471, 608:640] = (45, 175, 230)
+        if fault == "unchanged":
+            local[1] = grid[1]
+        elif fault == "other_cycle":
+            local[1]["text"] = "每月限购5/5"
+        elif fault == "different_stock":
+            local[1]["text"] = "每日限购4/5"
+        elif fault == "sold":
+            grid.append(entry("已售罄", (697, 210, 54, 20)))
+        elif fault == "other_item":
+            local[0]["text"] = "空白录像带"
+        elif fault == "neighbor":
+            local[1]["box"][0] += 310
+        elif fault == "weak":
+            local[1]["score"] = .89
+        elif fault == "weak_primary":
+            grid[1]["score"] = .89
+        elif fault == "signed_price":
+            local[2]["text"] = "-100000"
+        elif fault == "different_price":
+            local[2]["text"] = "10000"
+        elif fault == "extra_price":
+            local.append(entry("200000", (832, 226, 64, 21), .11))
+        elif fault == "other_currency":
+            modal[430:471, 608:640] = (210, 90, 155)
+        elif fault == "clear":
+            grid = local
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        checks = []
+
+        def read(_ctx, image, name, roi):
+            if roi == shop.HQ_GRID_ROI:
+                return grid
+            if roi == shop.HQ_BALANCE_ROI:
+                return [entry(3500000, (1032, 104, 115, 25))]
+            if roi == shop.SHOP_POPUP_ROI:
+                return [
+                    entry("取消", (322, 519, 53, 32)), entry("确定", (956, 524, 53, 32)),
+                    entry("自观测胶卷", (586, 303, 106, 25)), entry("1/5", (617, 350, 47, 27)),
+                    entry(100000, (651, 443, 64, 26)),
+                ]
+            self.assertIs(image, shelf)
+            checks.append(roi)
+            if fault == "stop":
+                ctx.tasker.stopping = True
+            return local
+
+        rules = logic.parse_shop_buy_rules("自观测胶卷:日*1", default_currency="gold")
+        with (
+            patch.object(shop, "safe_screencap", side_effect=[shelf, shelf, modal]),
+            patch.object(shop, "ocr_roi", side_effect=read),
+            patch.object(shop, "sleep_with_stop", return_value=True),
+            patch.object(shop, "tap_point", return_value=True) as tap,
+            patch.object(shop, "_step_shop_scroll", return_value=(False, 0)),
+            patch.object(shop, "_confirm_shop_receipt", return_value=True) as receipt,
+        ):
+            ok, logs, _, _ = shop._run_black_moon_hq(ctx, "PC", rules, 3000000, False, [], 0)
+        self.assertEqual(receipt.call_count, int(ok))
+        return ok, logs, checks, [call.args[-1] for call in tap.call_args_list]
+
+    def test_only_an_explicit_daily_card_can_recover_a_malformed_period(self):
+        self.assertIsNone(logic.parse_hq_limit_badge("每目限购5/5"))
+        for case in ("", "clear"):
+            with self.subTest(case=case):
+                ok, logs, checks, taps = self.replay_daily_limit(case)
+                self.assertTrue(ok)
+                self.assertEqual(logs, ["自观测胶卷(daily)x1@100000"])
+                self.assertEqual(len(checks), int(not case))
+                self.assertEqual(taps, [(780, 202), (982, 540)])
+
+    def test_badge_reread_cannot_change_card_stock_currency_or_budget(self):
+        for case in ("unchanged", "other_cycle", "different_stock", "sold", "other_item", "neighbor",
+                     "weak", "weak_primary", "signed_price", "different_price", "extra_price", "stop", "other_currency"):
+            with self.subTest(case=case):
+                ok, logs, checks, taps = self.replay_daily_limit(case)
+                self.assertFalse(ok)
+                self.assertEqual(logs, [])
+                self.assertLessEqual(len(checks), 1)
+                self.assertEqual(taps, [(780, 202), (348, 535)] if case == "other_currency" else [])
+
     def check(self, expected, **kwargs):
         for device in LAYOUTS:
             with self.subTest(device=device, **kwargs):

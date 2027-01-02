@@ -11,7 +11,10 @@
             }
         },
         "action": {
-            "type": "Click"
+            "type": "Custom",
+            "param": {
+                "custom_action": "guarded_click"
+            }
         },
         "post_delay": 200,
         "next": "AccountProfileCityUnlockMapReady",

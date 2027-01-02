@@ -141,7 +141,8 @@ def generate_pipeline() -> dict[str, Any]:
     pipeline: dict[str, Any] = {}
     pipeline["AccountProfileCityUnlockStart"] = node(
         reco("OCR", {"expected": ["启程", "START ENGINE", "STARTENGINE"]}),
-        action("Click"),
+        # Release the temporary Win32 displacement before reading the map.
+        custom_action("guarded_click"),
         post_delay=200,
         next_node="AccountProfileCityUnlockMapReady",
         on_error="StateRecoveryStart",

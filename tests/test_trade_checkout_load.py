@@ -67,7 +67,8 @@ class CheckoutLoadTests(unittest.TestCase):
         self.capture.reset_mock()
         return sample
 
-    def submit(self, sample, probe=PROBE, stop=False, *, stop_line=False):
+    def submit(self, sample, probe=PROBE, stop=False, *, stop_line=False, pending_probe=False,
+               reset_line=False, native=None):
         def observe(node, image, override):
             self.assertIs(image, self.frame)
             if node == "ManualTwoCityCheckoutBuy":
@@ -79,11 +80,21 @@ class CheckoutLoadTests(unittest.TestCase):
                 self.assertEqual(override[node]["roi"], [1119, 381, 132, 30])
                 if stop_line:
                     self.ctx.tasker.stopping = True
+                if reset_line:
+                    # Even a new task on the same route with identical data
+                    # cannot own the checkout frame from the previous task.
+                    trade._manual_two_city_state(reset=True).update(deepcopy(self.state))
+                if native:
+                    return native.run_recognition(node, image, override)
                 return detail(sample["line"])
             self.assertEqual(override[node]["roi"], trade.BUY_PAGE_CARGO_LOAD_PROBE_ROI)
             self.assertFalse(override[node].get("only_rec"))
             if stop:
                 self.ctx.tasker.stopping = True
+            if pending_probe:
+                self.state["transaction_verification_required"] = True
+            if native:
+                return native.run_recognition(node, image, override)
             return detail(probe)
 
         self.ctx.run_recognition.side_effect = observe
@@ -129,8 +140,8 @@ class CheckoutLoadTests(unittest.TestCase):
             dict(text="21+1158", box=[1126, 388, 67, 15], score=.997472),
             dict(text="/1254", box=[1189, 388, 55, 15], score=.935817),
         ]
-        self.frame.fill(0)
         origins = (1129, 1139, 1147, 1158, 1166, 1175, 1184, 1198, 1208, 1216, 1225, 1235)
+        self.frame.fill(0)
         for char, x in zip("21+115" + digit + "/1254", origins):
             bits = _ROWS[char]
             width = max(bits).bit_length()
@@ -138,6 +149,146 @@ class CheckoutLoadTests(unittest.TestCase):
             y = 395 - len(bits) // 2
             self.frame[y:y + len(bits), x:x + width] = mask[:, :, None] * 255
         return sample, probe
+
+    def weak_duplicate_buy(self):
+        # MuMu 2027-01-02 12:38:01. Checkout boxes from the failed order.
+        # Probe and line from MaaFW 5.12.1 on the three later error screens
+        # (identical cargo pixels). The rest of the UI uses the older fixture.
+        sample = self.prepare("mumu_013359")
+        sample["loads"]["画材"] = 72
+        self.state["buy_selection_initial_cargo_load"]["used"] = 18
+        rows = [r for r in sample["checkout"] if r["text"] not in ("12+1242", "2/1254", str(sample["amount"]))]
+        sample["amount"] = 1494833
+        rows.extend([
+            dict(text=str(sample["amount"]), box=[1178, 539, 67, 18], score=.999867),
+            dict(text="18+1236", box=[1125, 386, 70, 17], score=.999275),
+            dict(text="6/1254", box=[1188, 387, 57, 18], score=.869007),
+        ])
+        sample["checkout"] = rows
+        sample["line"] = [dict(text="18+1236/1254", box=[1119, 381, 132, 30], score=.982168)]
+        probe = [
+            dict(text="18+1236", box=[1127, 388, 67, 15], score=.999480),
+            dict(text="/1254", box=[1189, 388, 55, 15], score=.940407),
+        ]
+        with np.load(DATA / "checkout_weak_suffix.npz", allow_pickle=False) as fields:
+            self.frame[360:432, 1070:1280] = fields["mumu_123802"]
+        return sample, probe
+
+    def test_weak_repeated_digit_only_requests_independent_checkout_reads(self):
+        # Keep the actual initial wide-area OCR and run the two new reads
+        # natively on the unmodified BGR field from the later error screen.
+        from tests.offline_ocr import OfflineOCR
+        sample, _ = self.weak_duplicate_buy()
+        self.assertTrue(self.submit(sample, native=OfflineOCR(ROOT)), self.state.get("terminal_reason"))
+        self.capture.assert_called_once()
+        self.assertEqual([c.args[0] for c in self.ctx.run_recognition.call_args_list], [
+            "ManualTwoCityCheckoutBuy", "ManualTwoCityCheckoutBuyCargoProbe", "ManualTwoCityCheckoutBuyCargoLine",
+        ])
+        self.tap.assert_called_once_with(self.ctx, (1074, 647), 0)
+        order = self.state["trade_preview"]
+        self.assertEqual(order["load"], dict(initial=18, delta=1236, capacity=1254))
+        self.assertEqual(order["goods"], sample["loads"])
+        self.assertEqual(order["total"], 1494833)
+
+    def test_new_task_with_identical_selection_cannot_submit_old_payment(self):
+        sample, probe = self.weak_duplicate_buy()
+        with patch.object(trade, "_PROFILE_UID", ""):
+            self.assertFalse(self.submit(sample, probe, reset_line=True))
+        replacement = trade._manual_two_city_state()
+        self.assertIsNot(replacement, self.state)
+        self.assertFalse(replacement.get("market_replan_failed"))
+        self.assertFalse(self.state.get("trade_preview"))
+        self.assertFalse(replacement.get("trade_preview"))
+        self.tap.assert_not_called()
+
+    def test_same_wrong_digit_in_both_boxes_does_not_match_the_field(self):
+        sample, _ = self.weak_duplicate_buy()
+        row = trade._ocr_entries_from_detail(detail(sample["checkout"][-2:]), include_score=True)
+        for digit in "0123456789":
+            with self.subTest(digit=digit):
+                row[0]["text"] = "18+123" + digit
+                row[1]["text"] = digit + "/1254"
+                self.assertEqual(trade.weak_buy_overlap(row, self.frame), digit == "6")
+
+    def test_old_field_with_weak_suffix_and_no_literal_slash_stays_blocked(self):
+        # Only the suffix score is simulated. Native OCR of the earlier
+        # fixture reads a confident "12+1242 11254" in the narrow line.
+        from tests.offline_ocr import OfflineOCR
+        sample = self.prepare()
+        next(r for r in sample["checkout"] if r["text"] == "2/1254")["score"] = .86
+        self.assertFalse(self.submit(sample, native=OfflineOCR(ROOT)))
+        self.assertEqual(self.ctx.run_recognition.call_count, 3)
+        self.tap.assert_not_called()
+        self.assertNotIn("trade_preview", self.state)
+
+    def test_weak_overlap_never_approves_a_guess_or_a_stale_order(self):
+        for case in ("no_overlap", "wrong_digit", "low_left", "low_right", "different_row", "extra_box",
+                     "blank", "extra_digit", "weak_probe", "split_probe", "wrong_capacity", "cut_line",
+                     "weak_line", "no_slash", "wrong_line", "stale", "wrong_goods", "transfer",
+                     "overlay", "stop_probe", "stop_line", "pending", "pending_probe", "no_price",
+                     "unknown_score", "nonfinite_score", "missing_probe", "misaligned_probe"):
+            with self.subTest(case=case):
+                sample, probe = self.weak_duplicate_buy()
+                rows = sample["checkout"]
+                left, right = rows[-2:]
+                line = sample["line"][0]
+                if case == "no_overlap":
+                    right["box"][0] += 8
+                elif case == "wrong_digit":
+                    right["text"] = "5/1254"
+                elif case == "low_left":
+                    left["score"] = .89
+                elif case == "low_right":
+                    right["score"] = .69
+                elif case == "unknown_score":
+                    del right["score"]
+                elif case == "nonfinite_score":
+                    right["score"] = float("nan")
+                elif case == "no_price":
+                    rows.remove(next(r for r in rows if r["text"] == str(sample["amount"])))
+                elif case == "different_row":
+                    right["box"][1] += 7
+                elif case == "extra_box":
+                    rows.append(dict(right, text="7", score=.12))
+                elif case == "blank":
+                    self.frame.fill(0)
+                elif case == "extra_digit":
+                    self.frame[390:401, 1194:1196] = 255
+                elif case == "weak_probe":
+                    probe[1]["score"] = .89
+                elif case == "missing_probe":
+                    probe.clear()
+                elif case == "misaligned_probe":
+                    probe[1]["box"][0] += 5
+                elif case == "split_probe":
+                    probe[1]["text"] = right["text"]
+                elif case == "wrong_capacity":
+                    probe[1]["text"] = "/1255"
+                elif case == "cut_line":
+                    line["box"][2] -= 1
+                elif case == "weak_line":
+                    line["score"] = .89
+                elif case == "no_slash":
+                    line["text"] = "18+1236 11254"
+                elif case == "wrong_line":
+                    line["text"] = "18+1235/1254"
+                elif case == "stale":
+                    self.state["buy_selection_initial_cargo_load"]["used"] = 17
+                elif case == "wrong_goods":
+                    sample["loads"]["画材"] = 71
+                elif case == "transfer":
+                    self.state["initial_transfer_pending"] = True
+                elif case == "overlay":
+                    rows.append(dict(left, text="是否确认支付", box=[905, 602, 103, 21]))
+                elif case == "pending":
+                    self.state["transaction_verification_required"] = True
+                self.assertFalse(self.submit(sample, probe, stop=case == "stop_probe", stop_line=case == "stop_line",
+                                             pending_probe=case == "pending_probe"))
+                self.tap.assert_not_called()
+                self.assertNotIn("trade_preview", self.state)
+                self.assertLessEqual(self.capture.call_count, 1)
+                self.assertLessEqual(self.ctx.run_recognition.call_count,
+                                     2 if case in ("stop_probe", "pending_probe") else 3)
 
     def test_disputed_last_digit_requires_two_explicit_same_frame_readings(self):
         sample, probe = self.disputed_buy()
