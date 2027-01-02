@@ -144,29 +144,44 @@ def _two_closed_loops(glyph: np.ndarray) -> bool:
     return max(y for y, _ in upper) < h / 2 <= min(y for y, _ in lower)
 
 
-def matches_cart_eight(image: np.ndarray, operand: str, overlap: tuple[int, int]) -> bool:
-    """Verify an 8 claimed by OCR, never infer a number from the closest bitmap."""
+def matches_cart_overlap(
+    image: np.ndarray, operand: str, overlap: tuple[int, int], *, disputed_eight: bool,
+) -> bool:
+    """Check the disputed position against the whole operand and the visible slash."""
     if (not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3)
-            or image.dtype != np.uint8 or not operand.endswith("8")):
+            or image.dtype != np.uint8 or not operand or not operand[-1].isdigit()
+            or (disputed_eight and not operand.endswith("8"))):
         return False
     strip = image[382:410, 1095:1206]
     if not matches_numeric_strip(strip, operand + "/"):
         return False
-    # A 3 can pass the approximate bitmap check for an 8. The last
-    # digit must have two loops and occupy the disputed area before the
-    # slash, without room for an extra glyph at any of the three cuts.
+    # Do not infer a number. A genuine extra digit before the slash, or a
+    # different digit under the two OCR boxes, must veto a repeated suffix.
+    # A threshold can move one edge of a glyph by a pixel (half a pixel
+    # at its centre). Keep the stricter 8 vs 3 geometry and closed loops.
+    tolerance = 0 if disputed_eight else .5
     for threshold in (165, 178, 152):
         mask = (strip[:, :, 2] > threshold) & (strip[:, :, 1] > 130)
         edges = np.flatnonzero(np.diff(np.r_[0, mask.any(axis=0), 0]))
         if len(edges) != 2 * (len(operand) + 1):
             return False
         left, right, slash, _ = edges[-4:]
-        if not overlap[0] <= 1095 + (left + right) / 2 < overlap[1] <= 1095 + slash:
+        if not overlap[0] - tolerance <= 1095 + (left + right) / 2 < overlap[1] <= 1095 + slash:
             return False
         glyph = mask[:, left:right]
         rows = np.flatnonzero(glyph.any(axis=1))
-        if not _two_closed_loops(glyph[rows[0]:rows[-1] + 1]):
-            return False
+        glyph = glyph[rows[0]:rows[-1] + 1]
+        if disputed_eight:
+            if not _two_closed_loops(glyph):
+                return False
+        else:
+            h, w = glyph.shape
+            if not 8 <= h <= 16 or not 2 <= w <= 13:
+                return False
+            error = np.count_nonzero(glyph != _reference(operand[-1], h, w))
+            if any(np.count_nonzero(glyph != _reference(d, h, w)) <= error
+                   for d in "0123456789" if d != operand[-1]):
+                return False
     return True
 
 

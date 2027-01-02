@@ -105,8 +105,9 @@ from maa_resonance.logic.planner import normalize_city_name
 from maa_resonance.logic.planner import product_buy_lot_trusted
 from maa_resonance.logic.task_log import redact_task_record, rotate_task_logs
 from maa_resonance.logic.trade_cart import (
-    BUY_CART_LINE_ROI, cart_parts, cart_row_conflict, confirm_cart_probe, confirmed_buy_line, disputed_buy_eight,
-    explicit_cart, has_split_suffix, overlapping_cart, repeated_digit_cart,
+    BUY_CART_LINE_ROI, SALE_CART_LINE_ROI, cart_parts, cart_row_conflict, cleanup_cargo_signature,
+    confirm_cart_probe, confirmed_buy_line, confirmed_sale_line, explicit_cart, has_split_suffix,
+    overlapping_cart, repeated_digit_cart, split_sale_separator, verified_cleanup_key, weak_buy_overlap,
 )
 from maa_resonance.logic.trade_parser import (
     SALE_TOTAL_ROI, SaleTotalNeedsCheck, checkout_amount, checkout_overlay, checkout_total_is_suffix,
@@ -11416,9 +11417,13 @@ def _manual_two_city_cancel_haggle_book_popup(
     return not still_open, list(dict.fromkeys(cancel_texts[:20] + verify_texts[:20]))
 
 
-def _manual_two_city_require_input(context: Context) -> None:
+def _manual_two_city_require_input(context: Context, *, checkout_state: dict[str, Any] | None = None) -> None:
     if _is_stopping(context):
         raise RuntimeError("任务正在停止，不再发送交易输入")
+    # A reset replaces the state object even when the account and route
+    # are identical. Never carry a previous task's preview into a new one.
+    if checkout_state is not None and checkout_state is not _MANUAL_TWO_CITY_STATE:
+        raise RuntimeError("跑商任务已重置，停止提交上一任务的订单")
     if _MANUAL_TWO_CITY_STATE.get("transaction_verification_required"):
         raise RuntimeError("交易状态待核实，已停止点击")
 
@@ -14195,7 +14200,7 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
         state["buy_selection_initial_cargo_load"] = dict(cargo_load)
         state["buy_selection_had_cargo"] = cargo_load["used"] > 0
         existing_cargo_limit = False
-        cleanup_signature = f"{state.get('active_leg_index')}|{current_city}|{cargo_load['used']}|{cargo_load['capacity']}"
+        cleanup_signature = cleanup_cargo_signature(state.get("active_leg_index"), current_city, cargo_load)
         skip_signature = state.pop("pre_buy_cleanup_skip_signature", None)
         if skip_signature and cleanup_signature != skip_signature:
             return _manual_two_city_stop_checkout(state, "清仓切回买入页后未能核对原城市及货仓，停止选货。")
@@ -14331,6 +14336,7 @@ class ManualTwoCityBusinessBuyPageReadyAction(CustomAction):
                 state["pre_buy_cleanup"] = True
                 state["pre_buy_cleanup_city"] = buy_city
                 state.pop("pre_buy_cleanup_preview", None)
+                state.pop("sell_page_cargo", None)
                 state["pre_buy_cleanup_raise_percent"] = raise_percent
                 state["pre_buy_cleanup_cargo"] = cargo_load
                 state["pre_buy_cleanup_strength_required"] = cleanup_required
@@ -19532,42 +19538,71 @@ def _manual_two_city_check_sell_screen(entries: list[dict[str, Any]], texts: lis
         raise ValueError(f"卖出页地点与当前城市 {expected} 不符，保留货物")
 
 
-def _manual_two_city_recheck_buy_load(
-    context: Context, observed: list[dict[str, Any]], image: Any,
+def _manual_two_city_recheck_cart_load(
+    context: Context, observed: list[dict[str, Any]], image: Any, side: str,
 ) -> str | None:
     """Read a new complete equation on the original checkout frame, without input."""
     state = _manual_two_city_state()
-    before = state.get("buy_selection_initial_cargo_load") or {}
-    selected = state.get("buy_selection_verified_cargo_load") or {}
-    if (state.get("initial_transfer_pending") or state.get("transaction_verification_required")
-            or not before or not selected or before.get("capacity") != selected.get("capacity")
-            or _is_stopping(context)):
+    if state.get("initial_transfer_pending") or state.get("transaction_verification_required") or _is_stopping(context):
         return None
     row = sorted((e for e in observed if in_exchange_cargo_row(e)), key=lambda e: e["center_x"])
-    if not disputed_buy_eight(row, image):
-        return None
+    cleanup_key = None
+    if side == "buy":
+        before = state.get("buy_selection_initial_cargo_load") or {}
+        selected = state.get("buy_selection_verified_cargo_load") or {}
+        if (not before or not selected or before.get("capacity") != selected.get("capacity")
+                or not weak_buy_overlap(row, image)):
+            return None
+        line_roi = BUY_CART_LINE_ROI
+    else:
+        before = state.get("sell_page_cargo") or {}
+        purchase = state.get("last_verified_purchase") or {}
+        if (not before or (state.get("trade_preview") or {}).get("dispatched")
+                or not split_sale_separator(cart_parts(row))):
+            return None
+        if state.get("pre_buy_cleanup"):
+            cleanup_key = verified_cleanup_key(state)
+            if not cleanup_key:
+                return None
+        elif not purchase or purchase.get("transfer"):
+            return None
+        line_roi = SALE_CART_LINE_ROI
+    prefix = f"ManualTwoCityCheckout{side.title()}Cargo"
     hit, probe, _ = _manual_two_city_ocr_entries_from_image(
-        context, "ManualTwoCityCheckoutBuyCargoProbe", r".+", image,
+        context, prefix + "Probe", r".+", image,
         roi=BUY_PAGE_CARGO_LOAD_PROBE_ROI, include_score=True,
     )
-    if not hit or _is_stopping(context):
+    if not hit or _is_stopping(context) or state.get("transaction_verification_required"):
         return None
     detail = _manual_two_city_ocr_detail_from_image(
-        context, "ManualTwoCityCheckoutBuyCargoLine", r".+", image,
-        roi=list(BUY_CART_LINE_ROI), only_rec=True,
+        context, prefix + "Line", r".+", image, roi=list(line_roi), only_rec=True,
     )
     if not getattr(detail, "hit", False) or _is_stopping(context) or state.get("transaction_verification_required"):
         return None
     line = _ocr_entries_from_detail(detail, include_score=True)
-    if not confirmed_buy_line(
-        row, sorted(probe, key=lambda e: e["center_x"]), line, initial=before.get("used"),
-        capacity=selected.get("capacity"), selected=selected.get("used"),
-    ):
-        return None
-    _json_payload("manual_two_city_checkout_buy_load_rechecked", {
+    probe = sorted(probe, key=lambda e: e["center_x"])
+    if side == "buy":
+        if not confirmed_buy_line(
+            row, probe, line, initial=before.get("used"),
+            capacity=selected.get("capacity"), selected=selected.get("used"),
+        ):
+            return None
+        equation = line[0]["text"]
+    else:
+        equation = confirmed_sale_line(
+            row, probe, line, image, initial=before.get("used"), capacity=before.get("capacity"),
+        )
+        if not equation:
+            return None
+        if cleanup_key:
+            # Identity or the active leg can change while OCR runs.
+            if verified_cleanup_key(state) != cleanup_key:
+                return None
+            _manual_two_city_restock_journal(state, state["pre_buy_cleanup_city"]).check()
+    _json_payload(f"manual_two_city_checkout_{side}_load_rechecked", {
         "original": cart_parts(row), "probe": cart_parts(probe), "line": cart_parts(line),
     })
-    return line[0]["text"]
+    return equation
 
 
 def _manual_two_city_recheck_sale_total(context: Context, source: Any, check: SaleTotalNeedsCheck) -> int:
@@ -19652,9 +19687,13 @@ def _manual_two_city_trade_preview(
     row = sorted((e for e in entries if in_exchange_cargo_row(e)),
                  key=lambda e: e["center_x"])
     fragments = cart_parts(row)
-    if cart_row_conflict(fragments, buying=buying):
-        confirmed = (_manual_two_city_recheck_buy_load(context, observed, image)
-                     if buying and frame is None and snapshot is None and not full_frame else None)
+    # A weak repeated suffix cannot use the normal two-strong-box path.
+    # Let it request independent reads, never reuse the previous selection.
+    weak_suffix = buying and has_split_suffix(fragments) and not trusted_entry(row[1], min_score=.9)
+    sale_split = not buying and split_sale_separator(fragments)
+    if weak_suffix or sale_split or cart_row_conflict(fragments, buying=buying):
+        confirmed = (_manual_two_city_recheck_cart_load(context, observed, image, side)
+                     if (buying or sale_split) and frame is None and snapshot is None and not full_frame else None)
         if not confirmed:
             raise ValueError("交易载货量读数冲突，停止提交")
         fragments = [confirmed]
@@ -20032,7 +20071,7 @@ def _manual_two_city_dispatch_checkout(
     # recorded tax makes up the difference. Never submit an implied negative cost.
     if preview["side"] == "sell" and (preview.get("profit") or 0) > preview["total"]:
         _manual_two_city_estimate_sale_margin(preview, preview["total"])
-    _manual_two_city_require_input(context)
+    _manual_two_city_require_input(context, checkout_state=state)
     if preview["side"] == "buy":
         usage = _manual_two_city_buy_book_usage(state)
         checkpoint = usage.get("checkpoint")
@@ -20048,7 +20087,7 @@ def _manual_two_city_dispatch_checkout(
                 preview["restock_id"] = checkpoint["id"]
             elif journal.check():
                 raise RestockError("当前城市已有其他进货记录，请核对后再买入")
-            _manual_two_city_require_input(context)
+            _manual_two_city_require_input(context, checkout_state=state)
     state["trade_preview"] = preview
     _manual_two_city_click(context, preview["target"], 0)
     preview["dispatched"] = True

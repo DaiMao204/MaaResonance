@@ -52,14 +52,17 @@ from maa_resonance.logic.auto_shop import (
     compute_rule_remaining_quota,
     compute_shop_config_hash,
     compute_shop_next_run,
+    confirm_hq_daily_card,
     current_hq_purchases,
     exact_exchange_debit,
     exchange_balance_after,
     exchange_quote_matches,
     format_shop_buy_rules,
     format_timestamp,
+    hq_daily_probe,
     hq_quote_consistent,
     load_auto_shop_state,
+    merged_exchange_slider,
     read_shop_quantity,
     parse_exchange_shop_rows,
     parse_hq_balances,
@@ -284,6 +287,7 @@ def _hq_slider_pair(
 
 def _local_quantity(
     context: Context, image: Any, name: str, *, maximum: int, hq_popup: dict[str, Any] | None = None,
+    exchange_popup: dict[str, Any] | None = None,
 ) -> tuple[int, int] | None:
     """Retry a missing slash with an isolated crop, never by splitting a digit string."""
     if hq_popup and hq_popup.get("quantity_fragment"):
@@ -302,7 +306,10 @@ def _local_quantity(
         # the wider field reads 214 at 97% even though the display is 2/4.
         regions = (SHOP_QUANTITY_ROI, SHOP_SHORT_QUANTITY_ROI)
     bare: set[str] = set()
+    mode = "binary"
     for idx, roi in enumerate(regions):
+        if is_stopping(context):
+            return None
         entries = ocr_roi(context, image, f"{name}Qty{idx}", roi)
         pair = read_shop_quantity(entries, local=True)
         if pair:
@@ -315,15 +322,21 @@ def _local_quantity(
         if text.isdigit():
             if len(text) > 1:
                 bare.add(text)
+            if (idx == 0 and 1 <= maximum < 10 and exchange_popup
+                    and merged_exchange_slider(exchange_popup, entries[0])):
+                # The short crop can retain only a numerator and a speck of
+                # the denominator. Read the entire original slider instead.
+                mode = "contrast"
+                break
         # On MuMu 6/7 the narrow reread contains a single weak "O".
         # Allow a pixel check in this case, never overriding a fraction.
         elif maximum >= 10 or idx != 1 or text != "O" or trusted_entry(entries[0]):
             return None  # Never discard a conflicting or weak fraction.
-    if maximum >= 10 or (probe := shop_quantity_probe(image)) is None:
+    if maximum >= 10 or is_stopping(context) or (probe := shop_quantity_probe(image, mode=mode)) is None:
         return None
     frame, alike = probe
     enlarged = ocr_roi(context, frame, f"{name}QtyContrast", SHOP_QUANTITY_PROBE_ROI)
-    if len(enlarged) != 1 or not trusted_entry(enlarged[0], min_score=.9):
+    if is_stopping(context) or len(enlarged) != 1 or not trusted_entry(enlarged[0], min_score=.9):
         return None
     pair = read_shop_quantity(enlarged, local=True)
     if not pair or pair[1] != maximum or (pair[0] == pair[1]) != alike:
@@ -345,7 +358,10 @@ def _read_shop_popup(context: Context, name: str, shop_kind: str, *, maximum: in
     if (popup and popup.get("cur_qty") is None
             and (not popup.get("invalid_quantity") or popup.get("quantity_fragment"))):
         pair = _local_quantity(context, image, name, maximum=maximum,
-                               hq_popup=popup if shop_kind == "hq" else None)
+                               hq_popup=popup if shop_kind == "hq" else None,
+                               exchange_popup=popup if shop_kind == "fuming" else None)
+        if is_stopping(context):
+            return None
         if pair and pair[1] == maximum:
             popup.update(cur_qty=pair[0], max_qty=pair[1], invalid_quantity=False)
     return popup
@@ -618,11 +634,25 @@ def _run_black_moon_hq(
     if not active_rules:
         return True, [], set(), False
 
-    def read_page(tag: str, step: int | None = None) -> tuple[dict[str, int | None], list[dict[str, Any]]] | None:
+    def read_page(
+        tag: str, step: int | None = None, rule: ShopBuyRule | None = None,
+    ) -> tuple[dict[str, int | None], list[dict[str, Any]]] | None:
         def ready(frame: Any, idx: int) -> tuple[dict[str, int | None], list[dict[str, Any]]] | None:
             suffix = str(idx) if step is None else str(step) + (f"Retry{idx}" if idx else "")
             bal = parse_hq_balances(ocr_roi(context, frame, f"{tag}Bal{suffix}", HQ_BALANCE_ROI))
-            cards = parse_hq_shop_cards(ocr_roi(context, frame, f"{tag}Grid{suffix}", HQ_GRID_ROI), frame)
+            grid = ocr_roi(context, frame, f"{tag}Grid{suffix}", HQ_GRID_ROI)
+            cards = parse_hq_shop_cards(grid, frame)
+            if rule and rule.period in (None, "daily"):
+                for index, card in enumerate(cards):
+                    if card["name"] != rule.item_name or card["currency"] != (rule.currency or "gold"):
+                        continue
+                    roi = hq_daily_probe(grid, card)
+                    if roi and not is_stopping(context):
+                        local = ocr_roi(context, frame, f"{tag}DailyCard{suffix}", roi)
+                        checked = confirm_hq_daily_card(grid, card, local, frame)
+                        if checked:
+                            cards[index] = checked
+                        break
             # During a tab switch the previous banner can yield plausible names.
             # Require a limit badge or an identifiable shelf currency on this frame.
             if any(c.get("period") in PERIOD_KEYS and c["period"] != "unlimited"
@@ -685,7 +715,7 @@ def _run_black_moon_hq(
             previous = []
             page_step = 0
             while True:
-                page = read_page(f"{prefix}R{rule_idx}", page_step)
+                page = read_page(f"{prefix}R{rule_idx}", page_step, rule)
                 if page is None:
                     print("[AutoShop] 黑月总部列表读取中断，本次检查未完成。", flush=True)
                     return False, bought_logs, matched_periods, partial_due_to_budget

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from maa_resonance.logic.numeric_ocr import normalize_number, parse_amount, unique_value
+from maa_resonance.logic.trade_cart import cleanup_cargo_signature
 from maa_resonance.logic.trade_parser import exchange_tax_rate, trade_amount, verified_exchange_entries
 
 
@@ -73,6 +74,7 @@ def _load_trade_actions(state: dict) -> dict:
         "normalize_number": normalize_number,
         "unique_value": unique_value,
         "verified_exchange_entries": verified_exchange_entries,
+        "cleanup_cargo_signature": cleanup_cargo_signature,
         "trade_amount": trade_amount,
         "exchange_tax_rate": exchange_tax_rate,
         "_manual_two_city_state": lambda: state,

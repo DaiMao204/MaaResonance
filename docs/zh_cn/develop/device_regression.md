@@ -44,7 +44,7 @@
 |商店|总价漏首位，调量后仍是旧报价，余额接近保留值|先核对同一商品、数量、币种与总价，冲突未解除时不付款|test_shop_hq_quote.py|
 |入住与海岛|入住前人数未刷新，回执停留。事项一览里已领取与领取文字重叠|同一回执只计一次，未核实的行为不写成成功|test_prison_checkin_receipt.py、test_island_live_regression.py|
 |导航与作战|菜单连续空白，入口移动。战前和战后出现同一张选关页|补点要重新定位，只有本场确认进入战斗并点击结算后才能使用返回页|test_manual_chamber_navigation.py、test_auto_battle_pollution_settlement.py|
-|路线图|大厅任务提及站名，站点详情遮住地图，画面转黑|城市扫描和跑商共用地图控件判断。缩放前重新核验，错误页面零点击|test_route_map_entry.py|
+|路线图|后台移窗后上沿裁切，大厅任务提及站名，站点详情遮住地图，画面转黑|城市扫描从“启程”进入时经 `guarded_click` 释放临时移窗。城市扫描和跑商共用地图控件判断。缩放前重新核验，错误页面零点击|test_route_map_entry.py、test_window_restore.py|
 |疲劳补给|入口超时后目标才出现，交易页下方已换城，支付弹窗挡住目标|已到目标不补点，同城同状态最多补一次，未决交易禁止输入|test_trade_cross_device.py|
 |途中提示|全图文本行与提示区仅交叠几像素，说明文字与按钮重复|避免把细条送入 OCR，复核原区域与命中位置。双端回放检查峰值和耗时|test_travel_region_ocr.py|
 |手册和攻坚战果|页签点击成功但画面未变，选中态与内容不一致，领取后停留|切页后核对选中项和内容，缺回执不重复领取，不计为检查完成|test_pass_delayed_reward.py、test_combat_progress.py|

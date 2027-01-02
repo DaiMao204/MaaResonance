@@ -65,6 +65,104 @@ class ShopQuantityTest(unittest.TestCase):
         for conflict in (e("2/4", 612, 355), e("2/4", 612, 355, score=.13), e("2", 663, 355)):
             self.assertIsNone(read_shop_quantity([e("1/4", 614, 355), conflict]))
 
+    def replay_full_exchange(self, client, *, fault="", native=None):
+        # 2027-01-02 MuMu. Real popup and crop readings, simulated shelf,
+        # ribbon and confirmation. No original popup pixels were archived.
+        # Construct the equal digits from each client's existing 6/7 crop.
+        from tests.test_shop_slider import frame
+        image = frame(client + "_6")
+        image[353:376, 645:665] = 0
+        image[353:376, 647:661] = image[353:376, 620:634]
+        image[197:214, 452:514] = (215, 115, 52)
+        item = "星云物质(4钛)"
+        row = dict(self.row, name=item, remaining=6,
+                   costs=[dict(balance=11500, unit_cost=100, medal="purple_medal")])
+        rule = shop.ShopBuyRule(item + ":日", item, "daily", max_buy=6)
+        start = offer("1/6", 100, 1)
+        start[2]["text"] = "确认消耗以上素材兑换星云物质（4钛）×1吗？"
+        end = [
+            e("取消", 322, 520, 53, 31), e("最少", 366, 366, 40, 23),
+            e("确认消耗以上素材兑换星云物质（4钛）×6吗？", 425, 430, 417, 24, .952707),
+            e("600", 504, 283, 38, 23, .988863), e("616", 617, 353, 45, 23, .971963),
+            e("最多", 874, 366, 36, 21), e("确定", 956, 520, 52, 31),
+        ]
+        wide = [e("616", 619, 357, 42, 16, .880010)]
+        short = [e("6", 621, 360, 13, 11, .993179), e("。", 647, 363, 10, 7, .117500)]
+        enlarged = [e("6/6", 578, 332, 122, 61)]
+        if fault == "no_slash":
+            image[353:376, 634:646] = 0
+        elif fault == "different_digits":
+            image[350:380, 560:720] = frame(client + "_6")[350:380, 560:720]
+        elif fault == "price":
+            end[3]["text"] = "500"
+        elif fault == "output":
+            end[2]["text"] = end[2]["text"].replace("×6", "×5")
+        elif fault == "currency":
+            image[197:214, 452:514] = (40, 135, 235)
+        elif fault == "full_conflict":
+            end[4]["text"] = "516"
+        elif fault == "extra":
+            wide.append(e("3", 658, 357, 8, 16, .11))
+        elif fault == "weak":
+            enlarged[0]["score"] = .89
+        elif fault == "merged":
+            enlarged[0]["text"] = "616"
+        elif fault == "stale":
+            enlarged[0]["text"] = "5/6"
+        elif fault == "limit":
+            enlarged[0]["text"] = "6/7"
+        full = iter((start, end))
+        reads = []
+
+        def read(ctx, pixels, name, roi):
+            if roi == shop.EXCHANGE_LIST_ROI:
+                return []
+            if roi == shop.SHOP_POPUP_ROI:
+                return next(full)
+            reads.append(roi)
+            if roi == shop.SHOP_QUANTITY_ROI:
+                return wide
+            if roi == shop.SHOP_SHORT_QUANTITY_ROI:
+                return short
+            self.assertEqual(roi, shop.SHOP_QUANTITY_PROBE_ROI)
+            if fault == "stop":
+                ctx.tasker.stopping = True
+            return enlarged if native is None else native(pixels, name, roi)
+
+        with (
+            patch.object(shop, "safe_screencap", side_effect=[self.frame, self.frame, self.frame, image]),
+            patch.object(shop, "sleep_with_stop", return_value=True),
+            patch.object(shop, "parse_exchange_shop_rows", return_value=[row]),
+            patch.object(shop, "ocr_roi", side_effect=read),
+            patch.object(shop, "tap_point", return_value=True) as tap,
+            patch.object(shop, "_confirm_shop_receipt", return_value=True) as receipt,
+        ):
+            self.context.tasker.stopping = False
+            ok, *_ = shop._run_exchange_shop(self.context, "Exchange", [rule], 2000, shop_kind="fuming")
+        self.assertEqual(receipt.call_count, int(ok))
+        self.assertEqual(sum("ConfirmR" in c.args[1] for c in tap.call_args_list), int(ok))
+        return ok, reads, [c.args[-1] for c in tap.call_args_list]
+
+    def test_full_slider_requires_a_real_separator_before_confirming(self):
+        from tests.offline_ocr import OfflineOCR
+        context = OfflineOCR(Path(__file__).resolve().parents[1])
+        ocr = shop.ocr_roi
+        for client in ("adb", "pc"):
+            with self.subTest(client=client):
+                result = self.replay_full_exchange(client, native=lambda *args: ocr(context, *args))
+                self.assertEqual(result, (True, [shop.SHOP_QUANTITY_ROI, shop.SHOP_QUANTITY_PROBE_ROI],
+                                          [(1178, 463), (892, 378), (982, 536)]))
+
+    def test_merged_exchange_digits_are_never_a_quantity_or_a_quote(self):
+        for fault in ("no_slash", "different_digits", "price", "output", "currency", "full_conflict",
+                      "extra", "weak", "merged", "stale", "limit", "stop"):
+            with self.subTest(fault=fault):
+                ok, _, taps = self.replay_full_exchange("adb", fault=fault)
+                self.assertFalse(ok)
+                self.assertNotIn((982, 536), taps)
+                if fault == "stop":
+                    self.assertEqual(len(taps), 2)
+
     def replay(self, *, target=1, local="1/4", first=None, updated=None, after=None):
         full = iter([first or offer(), updated or offer(), after or offer("214", 100, 2)])
 
